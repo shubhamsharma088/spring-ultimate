@@ -1,5 +1,7 @@
 import * as vscode from 'vscode';
 import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { SpringIndex } from '../index/springIndex';
 import { SpringEndpoint } from '../index/javaParser';
@@ -7,12 +9,15 @@ import { evictActuatorCache, fetchActuatorSnapshot, fetchResilienceBrief, setLiv
 import {
   captureJcmdVirtualThreadDump,
   captureJfrPinningTrace,
+  captureThreadDumpToTempFile,
   fetchLiveThreadRadar,
   LiveThreadRadar,
+  parseThreadDumpFile,
 } from '../actuator/threadInspector';
 import { captureClassHistogram, fetchLiveMemoryPulse } from '../actuator/memoryInspector';
 import { SpringRuntimeSessionManager } from '../runtime/springRuntimeManager';
 import { analyzeStackTrace } from '../logs/stackTraceAnalyzer';
+import { writeTempArtifact } from '../utils/tempFileStore';
 import {
   buildGraphData,
   buildHttpPayload,
@@ -45,6 +50,10 @@ export class SpringWorkbenchPanel {
   private activeSection: WorkbenchSection = 'arch';
   private focusBean: string | undefined;
   private pendingRoute: WorkbenchRoute | undefined;
+  private pendingThreadRadar: LiveThreadRadar | undefined;
+  private pendingActuatorInspect:
+    | { title: string; data: unknown; filePath: string; capturedAt: string }
+    | undefined;
   private webviewReady = false;
   private dirty = false;
 
@@ -119,6 +128,41 @@ export class SpringWorkbenchPanel {
       sub: 'graph',
       focusBean,
     });
+  }
+
+  public static async captureAndVisualizeThreadDump(
+    context: vscode.ExtensionContext,
+    index: SpringIndex
+  ): Promise<void> {
+    const inst = SpringWorkbenchPanel.open(context, index, {
+      section: 'concurrency',
+      sub: 'live',
+    });
+    await inst.captureThreadDump(true);
+  }
+
+  public static inspectActuatorPayload(
+    context: vscode.ExtensionContext,
+    index: SpringIndex,
+    title: string,
+    data: unknown
+  ): void {
+    const filePath = writeTempArtifact(title || 'actuator', 'json', JSON.stringify(data, null, 2));
+    const payload = {
+      title: title || path.basename(filePath),
+      data,
+      filePath,
+      capturedAt: new Date().toLocaleTimeString(),
+    };
+    const inst = SpringWorkbenchPanel.open(context, index, {
+      section: 'concurrency',
+      sub: 'health',
+    });
+    if (inst.webviewReady) {
+      void inst.panel.webview.postMessage({ type: 'actuatorInspect', payload });
+    } else {
+      inst.pendingActuatorInspect = payload;
+    }
   }
 
   public static openHttp(
@@ -424,6 +468,16 @@ export class SpringWorkbenchPanel {
         this.pendingRoute = undefined;
         this.applyRoute(route);
       }
+      if (this.pendingThreadRadar) {
+        const radar = this.pendingThreadRadar;
+        this.pendingThreadRadar = undefined;
+        void this.panel.webview.postMessage({ type: 'threadRadar', radar });
+      }
+      if (this.pendingActuatorInspect) {
+        const payload = this.pendingActuatorInspect;
+        this.pendingActuatorInspect = undefined;
+        void this.panel.webview.postMessage({ type: 'actuatorInspect', payload });
+      }
       return;
     }
 
@@ -580,6 +634,13 @@ export class SpringWorkbenchPanel {
       return;
     }
 
+    if (type === 'copyText' && typeof msg.text === 'string') {
+      await vscode.env.clipboard.writeText(msg.text);
+      const label = typeof msg.label === 'string' && msg.label.trim() ? msg.label.trim() : 'Text';
+      vscode.window.showInformationMessage(`Copied ${label} to clipboard.`);
+      return;
+    }
+
     if (type === 'clearFocus') {
       this.focusBean = undefined;
       void this.panel.webview.postMessage(buildGraphData(this.index, undefined));
@@ -621,6 +682,18 @@ export class SpringWorkbenchPanel {
     }
     if (type === 'refreshThreads') {
       await this.pushThreadRadar();
+      return;
+    }
+    if (type === 'captureThreadDump') {
+      await this.captureThreadDump(true);
+      return;
+    }
+    if (type === 'openDumpFile') {
+      if (typeof msg.filePath === 'string' && msg.filePath) {
+        await this.openTempDumpInEditor(msg.filePath);
+      } else {
+        await this.pickAndVisualizeDumpFile();
+      }
       return;
     }
     if (type === 'captureJcmdVt') {
@@ -695,18 +768,27 @@ export class SpringWorkbenchPanel {
       if (r.body.trim() && !['GET', 'HEAD'].includes(method)) {
         lines.push('', r.body);
       }
-      const doc = await vscode.workspace.openTextDocument({ content: lines.join('\n') + '\n', language: 'http' });
-      await vscode.window.showTextDocument(doc, vscode.ViewColumn.One);
+      const urlSlug = r.url.replace(/^https?:\/\/[^/]+/i, '').replace(/[^a-zA-Z0-9]+/g, '-').slice(0, 32) || 'endpoint';
+      const filePath = writeTempArtifact(`request-${method}-${urlSlug}`, 'http', lines.join('\n') + '\n');
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+      await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside);
       return;
     }
 
     if (type === 'diffResponses') {
-      const leftDoc = await vscode.workspace.openTextDocument({ content: String(msg.baseline || ''), language: 'json' });
-      const rightDoc = await vscode.workspace.openTextDocument({ content: String(msg.current || ''), language: 'json' });
+      const formatMaybeJson = (raw: string) => {
+        try {
+          return JSON.stringify(JSON.parse(raw), null, 2) + '\n';
+        } catch {
+          return raw;
+        }
+      };
+      const leftPath = writeTempArtifact('diff-baseline', 'json', formatMaybeJson(String(msg.baseline || '')));
+      const rightPath = writeTempArtifact('diff-current', 'json', formatMaybeJson(String(msg.current || '')));
       await vscode.commands.executeCommand(
         'vscode.diff',
-        leftDoc.uri,
-        rightDoc.uri,
+        vscode.Uri.file(leftPath),
+        vscode.Uri.file(rightPath),
         `Spring Ultimate Diff: ${String(msg.label || 'Baseline vs Latest')}`
       );
       return;
@@ -786,6 +868,10 @@ export class SpringWorkbenchPanel {
       await vscode.commands.executeCommand('springUltimate.runSpringApp');
       return;
     }
+    if (type === 'restartInAttachedTerminal') {
+      await vscode.commands.executeCommand('springUltimate.restartInAttachedTerminal');
+      return;
+    }
     if (type === 'startLoki') {
       const lokiBase = String(msg.lokiBase || 'http://localhost:3100').replace(/\/+$/, '');
       const query = String(msg.query || '{app=~".+"}');
@@ -834,8 +920,10 @@ export class SpringWorkbenchPanel {
       return;
     }
     if (type === 'exportLogs' && typeof msg.text === 'string') {
-      const doc = await vscode.workspace.openTextDocument({ content: msg.text, language: 'log' });
-      await vscode.window.showTextDocument(doc, vscode.ViewColumn.One);
+      const appSlug = this.getAppHints()[0] || 'spring';
+      const filePath = writeTempArtifact(`logs-${appSlug}`, 'log', msg.text);
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+      await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside);
       return;
     }
     if (type === 'analyzeStackTrace' && typeof msg.raw === 'string') {
@@ -887,7 +975,74 @@ export class SpringWorkbenchPanel {
       this.index.getActuatorAuthHeader(),
       this.getAppPackagePrefixes()
     );
-    void this.panel.webview.postMessage({ type: 'threadRadar', radar });
+    if (this.webviewReady) {
+      void this.panel.webview.postMessage({ type: 'threadRadar', radar });
+    } else {
+      this.pendingThreadRadar = radar;
+    }
+  }
+
+  public async captureThreadDump(showToast = true): Promise<void> {
+    const radar = await captureThreadDumpToTempFile({
+      actuatorBaseUrl: this.index.getActuatorBaseUrl(),
+      authHeader: this.index.getActuatorAuthHeader(),
+      appHints: this.getAppHints(),
+      appPackages: this.getAppPackagePrefixes(),
+      appName: this.getAppHints()[0],
+      preferredPid: SpringWorkbenchPanel.runtimeManager?.getPreferredPid(),
+    });
+    if (this.webviewReady) {
+      void this.panel.webview.postMessage({ type: 'threadRadar', radar });
+    } else {
+      this.pendingThreadRadar = radar;
+    }
+    if (!showToast) return;
+    if (!radar.online) {
+      vscode.window.showWarningMessage(radar.error || 'Could not capture thread dump.');
+      return;
+    }
+    if (radar.dumpFilePath) {
+      const fileName = path.basename(radar.dumpFilePath);
+      const action = await vscode.window.showInformationMessage(
+        `Captured ${radar.totalThreads} threads to temp file ${fileName}.`,
+        'Open Temp File'
+      );
+      if (action === 'Open Temp File') {
+        await this.openTempDumpInEditor(radar.dumpFilePath);
+      }
+    }
+  }
+
+  private async openTempDumpInEditor(filePath: string): Promise<void> {
+    if (!fs.existsSync(filePath)) {
+      vscode.window.showWarningMessage(`Thread dump temp file not found: ${filePath}`);
+      return;
+    }
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+    await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preview: true });
+  }
+
+  private async pickAndVisualizeDumpFile(): Promise<void> {
+    const dumpsDir = path.join(os.tmpdir(), 'spring-ultimate-dumps');
+    const defaultUri = fs.existsSync(dumpsDir)
+      ? vscode.Uri.file(dumpsDir)
+      : vscode.workspace.workspaceFolders?.[0]?.uri;
+    const picked = await vscode.window.showOpenDialog({
+      canSelectMany: false,
+      defaultUri,
+      openLabel: 'Visualize Thread Dump',
+      filters: {
+        'Thread Dumps': ['json', 'txt', 'tdump', 'log'],
+        'All Files': ['*'],
+      },
+    });
+    if (!picked || picked.length === 0) return;
+    const radar = parseThreadDumpFile(picked[0].fsPath, this.getAppPackagePrefixes());
+    if (this.webviewReady) {
+      void this.panel.webview.postMessage({ type: 'threadRadar', radar });
+    } else {
+      this.pendingThreadRadar = radar;
+    }
   }
 
   private async pushJcmdVirtualThreadDump(): Promise<void> {

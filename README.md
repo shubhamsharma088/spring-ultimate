@@ -2,7 +2,7 @@
 
 Lightweight, lag-free Spring Boot toolkit for **any VS Code–based IDE** (**VS Code, Antigravity IDE, Cursor, Windsurf, VSCodium** — `vscode ^1.85.0`, zero runtime npm dependencies, ~300 KB VSIX).
 
-Built to make **hidden Spring & JVM mechanics visually obvious** without running a separate language-server JVM — with **zero-overhead auto-detection** so ecosystem features stay idle unless detected in your project, view-scoped **Copy AI** buttons, and a bundled **18-tool Companion MCP Server**.
+Built to make **hidden Spring & JVM mechanics visually obvious** without running a separate language-server JVM — with **zero-overhead auto-detection** so ecosystem features stay idle unless detected in your project, view-scoped **Copy AI** buttons, and a bundled **19-tool Companion MCP Server** (auto-registered in VS Code Copilot + one-click Cursor setup).
 
 ---
 
@@ -21,8 +21,8 @@ Opens full-width by default (configurable via `springUltimate.workbenchOpenMode`
   - **Profiles & Conditions**: `@Profile` / `@ConditionalOn*` `ACTIVE` vs `SKIPPED` matrix + searchable live `/actuator/conditions`.
   - **Security Map**: Servlet `SecurityFilterChain`, WebFlux `SecurityWebFilterChain`, `requestMatchers`/`pathMatchers`, and `@PreAuthorize`/`@Secured`/`@RolesAllowed`.
   - **Data, Cache & Migrations**: Multi-store `@Entity`/`@Document`/`@RedisHash`/JDBC-R2DBC models, derived repository query SQL breakdowns, `@Cacheable`/`@CacheEvict` map, deep `@Transactional` diagnostics, and Flyway/Liquibase schema migration timelines merged with live Actuator status.
-  - **Outbound & Messaging**: `@FeignClient`, Spring 6 `@HttpExchange`, `RestClient`/`WebClient`/`RestTemplate`, Spring Cloud Gateway routes, `@RefreshScope`, and Kafka/RabbitMQ/SQS/JMS/Stream/ApplicationEvent producer ↔ channel ↔ consumer topology.
-  - **Batch, GraphQL, gRPC, Spring AI & Tests**: Spring Batch `Job → Step → Reader/Processor/Writer` flow, GraphQL operations + N+1 checks + `/graphql` runner, gRPC `@GrpcService`/`.proto`, Spring AI `ChatClient`/`@Tool`/`VectorStore`/`Advisor`, Spring Modulith boundaries, and TestContext Cache Audit (`@DirtiesContext`, `@MockitoBean`, Testcontainers).
+  - **Outbound & Messaging**: `@FeignClient`, Spring 6/7 `@HttpExchange` & `@ImportHttpServices` interface groups (with API versioning), `RestClient`/`WebClient`/`RestTemplate`, Spring Cloud Gateway routes, `@RefreshScope`, and Kafka/RabbitMQ/SQS/JMS/Stream/ApplicationEvent producer ↔ channel ↔ consumer topology.
+  - **Batch, GraphQL, gRPC, Spring AI & Tests**: Spring Batch `Job → Step → Reader/Processor/Writer` flow, GraphQL operations + N+1 checks + `/graphql` runner, gRPC `@GrpcService`/`.proto`, Spring AI configured models + model-ID autocomplete/deprecation checks + `ChatClient`/`@Tool`/`VectorStore`/`Advisor`, interactive Spring Modulith SVG architecture diagram (with Mermaid export & Explorer `EX`/`IN` badges), and TestContext Cache Audit (`@DirtiesContext`, `@MockitoBean`, Testcontainers).
 - **Concurrency & Runtime (`Cmd+Alt+T` / `Ctrl+Alt+T`)**:
   - **Pool & Lock Topology** (Tomcat, Netty EventLoop, Virtual Threads, HikariCP, Resilience4j bulkheads, code executors, thread hops, locks, `@Transactional` crossings).
   - **Virtual Threads vs. Platform Threads Simulator**.
@@ -36,7 +36,7 @@ Opens full-width by default (configurable via `springUltimate.workbenchOpenMode`
 - **Spring Beans**: Searchable tree with **All / User-Created Only / Auto-Created Only** filtering, consumer/dependency drill-downs, hover mini-graph SVG, and click-to-open actual class definitions (including JAR classes via Java LS).
 - **Spring Properties (`Cmd+Alt+P` / `Ctrl+Alt+P`)**: YAML-compacted tree uniting supplied config and Spring Boot defaults with search, mode filter, click-to-override, and copy as YAML / `.properties` / AI Summary.
 - **Live Actuator & Services/Docker**: Grouped User vs. Auto live beans, live logger level updates, live cache eviction, multi-module service selector, and Docker Compose controls.
-- **Editor Diagnostics & Intelligence**: Lombok `@RequiredArgsConstructor`/`@AllArgsConstructor` DI, Kotlin parity, derived repository query hovers, inlay hints, Quick Fixes, Run/Debug Test CodeLenses, and 16 Spring diagnostics.
+- **Editor Diagnostics & Intelligence**: Lombok `@RequiredArgsConstructor`/`@AllArgsConstructor` DI, Kotlin parity, `@Inherited` & custom stereotype meta-annotation resolution, embedded JPQL/SQL/SpEL syntax highlighting in Java/Kotlin annotation strings, `@Value("${...}")` / SpEL / `getProperty(...)` / `@ConditionalOnProperty` property autocomplete, Spring AI model-ID completion, Spring Security SpEL (`@PreAuthorize`, `#param`, `@bean`) & context-aware class annotation completions, SpEL `#paramName` mismatch validation, type-filtered `@Qualifier` and `@Bean(initMethod/destroyMethod)` autocomplete & navigation, bi-directional Spring AOP Pointcut ↔ Advised Target navigation & `@Pointcut` click-through, Spring Data `@Query` JPQL field/entity/`:param` Go-to-Definition & alias/parameter occurrence highlights, Spring Framework 7 API-versioned cURL, Spring Boot `latestPatch`/EOL checks in `pom.xml`/`build.gradle` with upgrade Quick Fix, rich `@ConditionalOnProperty` & `@DependsOn` hovers, native YAML/properties Outline symbols & `${...}` placeholder occurrence highlights, derived repository query hovers, inlay hints, Quick Fixes, Run/Debug Test CodeLenses, and 18+ Spring diagnostics.
 
 ---
 
@@ -47,9 +47,9 @@ Every ecosystem module defaults to `"auto"` (idle until detected in your project
 
 ---
 
-## Bundled Companion MCP Server (18 Tools)
+## Bundled Companion MCP Server (19 Tools)
 
-Run **`Spring Ultimate: Setup / Copy MCP Server Config`** to copy stdio MCP config for Antigravity, Cursor, Windsurf, or write `.vscode/mcp.json` (`dist/mcp-server.js`, zero runtime dependencies):
+Automatically registered in VS Code Copilot via the native MCP provider API, or run **`Spring Ultimate: Setup / Copy MCP Server Config`** to copy stdio MCP config for Antigravity, Cursor, Windsurf, or merge into `.vscode/mcp.json` / `.cursor/mcp.json` (`dist/mcp-server.js`, zero runtime dependencies):
 
 | Tool | Purpose |
 | --- | --- |
@@ -71,6 +71,7 @@ Run **`Spring Ultimate: Setup / Copy MCP Server Config`** to copy stdio MCP conf
 | `spring_data_caches_migrations` | Multi-store entities, derived queries, caches, deep `@Transactional` & Flyway/Liquibase |
 | `spring_web_pipeline` | WebFlux status, Filters, Interceptors, `@RestControllerAdvice`, WS, GraphQL & gRPC |
 | `spring_test_context_audit` | Spring TestContext cache groups, `@DirtiesContext` & Testcontainers audit |
+| `spring_modulith_map` | Spring Modulith modules (explicit & implicit), exposed vs internal types, inter-module deps & violations |
 
 ---
 

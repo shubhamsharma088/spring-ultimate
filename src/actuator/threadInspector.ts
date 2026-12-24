@@ -13,6 +13,14 @@ export interface LiveThreadSample {
   lockOwnerName?: string;
   topFrame?: string;
   appFrame?: string;
+  stackLines?: string[];
+}
+
+export interface ThreadStackHotspot {
+  frame: string;
+  count: number;
+  state: string;
+  isAppFrame: boolean;
 }
 
 export interface LiveThreadPoolGroup {
@@ -36,12 +44,16 @@ export interface LockContentionEdge {
 export interface LiveThreadRadar {
   online: boolean;
   fetchedAt: string;
+  source?: 'actuator' | 'jcmd' | 'file';
+  dumpFilePath?: string;
+  pid?: string;
   error?: string;
   totalThreads: number;
   stateTotals: Record<string, number>;
   pools: LiveThreadPoolGroup[];
   contention: LockContentionEdge[];
   deadlocks: string[][];
+  hotStacks?: ThreadStackHotspot[];
   metrics: Record<string, number>;
 }
 
@@ -87,8 +99,323 @@ export interface JcmdVirtualThreadDump {
   jvmVersion?: string;
   totalThreads?: number;
   containerCount?: number;
+  dumpFilePath?: string;
   containers: VirtualThreadContainerSummary[];
   error?: string;
+}
+
+const TEMP_DUMPS_DIR = path.join(os.tmpdir(), 'spring-ultimate-dumps');
+const MAX_TEMP_DUMPS = 12;
+
+function sanitizeFileSegment(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || 'spring-app';
+}
+
+function formatTimestampForFile(d = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+}
+
+function pruneOldTempDumps(): void {
+  try {
+    if (!fs.existsSync(TEMP_DUMPS_DIR)) return;
+    const entries = fs
+      .readdirSync(TEMP_DUMPS_DIR)
+      .map((name) => {
+        const full = path.join(TEMP_DUMPS_DIR, name);
+        const stat = fs.statSync(full);
+        return { full, mtimeMs: stat.mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const stale of entries.slice(MAX_TEMP_DUMPS)) {
+      try {
+        fs.unlinkSync(stale.full);
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // ignore cleanup issues
+  }
+}
+
+export function writeTempDumpFile(prefix: string, ext: 'json' | 'txt', content: string): string {
+  fs.mkdirSync(TEMP_DUMPS_DIR, { recursive: true });
+  const fileName = `${sanitizeFileSegment(prefix)}-${formatTimestampForFile()}.${ext}`;
+  const fullPath = path.join(TEMP_DUMPS_DIR, fileName);
+  fs.writeFileSync(fullPath, content, 'utf8');
+  pruneOldTempDumps();
+  return fullPath;
+}
+
+interface NormalizedRawThread {
+  id: number;
+  name: string;
+  state: string;
+  daemon: boolean;
+  lockName?: string;
+  lockOwnerName?: string;
+  stackLines: string[];
+}
+
+function buildRadarFromNormalizedThreads(
+  threads: NormalizedRawThread[],
+  opts: {
+    fetchedAt: string;
+    source: 'actuator' | 'jcmd' | 'file';
+    appPackages: string[];
+    metrics?: Record<string, number>;
+    dumpFilePath?: string;
+    pid?: string;
+  }
+): LiveThreadRadar {
+  const stateTotals: Record<string, number> = {
+    RUNNABLE: 0,
+    WAITING: 0,
+    TIMED_WAITING: 0,
+    BLOCKED: 0,
+  };
+  const groups = new Map<string, LiveThreadPoolGroup>();
+  const contention: LockContentionEdge[] = [];
+  const hotspotMap = new Map<string, ThreadStackHotspot>();
+
+  for (const t of threads) {
+    const state = t.state || 'UNKNOWN';
+    stateTotals[state] = (stateTotals[state] ?? 0) + 1;
+
+    const topFrame = t.stackLines[0];
+    const appFrame = t.stackLines.find((fr) => opts.appPackages.some((pkg) => pkg && fr.includes(pkg)));
+
+    const hotspotKeyFrame = appFrame || topFrame;
+    if (hotspotKeyFrame) {
+      const hKey = `${hotspotKeyFrame}||${state}`;
+      const existing = hotspotMap.get(hKey);
+      if (existing) existing.count++;
+      else {
+        hotspotMap.set(hKey, {
+          frame: hotspotKeyFrame,
+          count: 1,
+          state,
+          isAppFrame: Boolean(appFrame),
+        });
+      }
+    }
+
+    if (state === 'BLOCKED' && t.lockOwnerName) {
+      contention.push({
+        blockedThread: t.name,
+        ownerThread: t.lockOwnerName,
+        lockName: t.lockName || 'monitor',
+        appFrame: appFrame || topFrame,
+      });
+    }
+
+    const { poolName, category } = classifyPool(t.name);
+    let grp = groups.get(poolName);
+    if (!grp) {
+      grp = {
+        poolName,
+        category,
+        total: 0,
+        runnable: 0,
+        waiting: 0,
+        timedWaiting: 0,
+        blocked: 0,
+        threads: [],
+      };
+      groups.set(poolName, grp);
+    }
+
+    grp.total++;
+    if (state === 'RUNNABLE') grp.runnable++;
+    else if (state === 'WAITING') grp.waiting++;
+    else if (state === 'TIMED_WAITING') grp.timedWaiting++;
+    else if (state === 'BLOCKED') grp.blocked++;
+
+    if (grp.threads.length < 40) {
+      grp.threads.push({
+        id: t.id,
+        name: t.name,
+        state,
+        daemon: t.daemon,
+        lockName: t.lockName,
+        lockOwnerName: t.lockOwnerName,
+        topFrame,
+        appFrame,
+        stackLines: t.stackLines.slice(0, 35),
+      });
+    }
+  }
+
+  const catRank: Record<LiveThreadPoolGroup['category'], number> = {
+    http: 0,
+    carrier: 1,
+    executor: 2,
+    scheduler: 3,
+    database: 4,
+    jvm: 5,
+  };
+  const pools = [...groups.values()].sort(
+    (a, b) => b.blocked - a.blocked || catRank[a.category] - catRank[b.category] || b.total - a.total
+  );
+
+  // Detect deadlock cycles in blockedThread -> ownerThread graph
+  const deadlocks: string[][] = [];
+  if (contention.length > 0) {
+    const nextMap = new Map<string, string>();
+    for (const c of contention) nextMap.set(c.blockedThread, c.ownerThread);
+    const visited = new Set<string>();
+    for (const start of nextMap.keys()) {
+      if (visited.has(start)) continue;
+      const chain: string[] = [];
+      const inChain = new Map<string, number>();
+      let cur: string | undefined = start;
+      while (cur && !visited.has(cur)) {
+        if (inChain.has(cur)) {
+          deadlocks.push([...chain.slice(inChain.get(cur)!), cur]);
+          break;
+        }
+        inChain.set(cur, chain.length);
+        chain.push(cur);
+        cur = nextMap.get(cur);
+      }
+      for (const n of chain) visited.add(n);
+    }
+  }
+
+  const hotStacks = [...hotspotMap.values()]
+    .sort((a, b) => Number(b.isAppFrame) - Number(a.isAppFrame) || b.count - a.count)
+    .slice(0, 8);
+
+  return {
+    online: true,
+    fetchedAt: opts.fetchedAt,
+    source: opts.source,
+    dumpFilePath: opts.dumpFilePath,
+    pid: opts.pid,
+    totalThreads: threads.length,
+    stateTotals,
+    pools,
+    contention,
+    deadlocks,
+    hotStacks,
+    metrics: opts.metrics ?? {},
+  };
+}
+
+function normalizeActuatorThreads(rawThreads: Array<Record<string, unknown>>): NormalizedRawThread[] {
+  return rawThreads.map((t) => {
+    const stack = Array.isArray(t.stackTrace) ? (t.stackTrace as Array<Record<string, unknown>>) : [];
+    const stackLines = stack.map(
+      (f) => `${String(f.className ?? '')}.${String(f.methodName ?? '')}:${String(f.lineNumber ?? '?')}`
+    );
+    return {
+      id: Number(t.threadId ?? 0),
+      name: String(t.threadName ?? 'unknown'),
+      state: String(t.threadState ?? 'UNKNOWN'),
+      daemon: Boolean(t.daemon),
+      lockName: typeof t.lockName === 'string' ? t.lockName : undefined,
+      lockOwnerName: typeof t.lockOwnerName === 'string' ? t.lockOwnerName : undefined,
+      stackLines,
+    };
+  });
+}
+
+function parseJcmdThreadPrint(rawText: string): NormalizedRawThread[] {
+  const blocks = rawText.split(/\r?\n(?=")/);
+  const parsed: Array<NormalizedRawThread & { waitingLockAddr?: string; heldLockAddrs: string[] }> = [];
+  const lockOwners = new Map<string, string>();
+  let fallbackId = 1;
+
+  for (const block of blocks) {
+    const lines = block.split(/\r?\n/);
+    const header = lines[0]?.trim();
+    if (!header || !header.startsWith('"')) continue;
+    const hm = header.match(/^"([^"]+)"\s*(?:#(\d+))?/);
+    if (!hm) continue;
+    const name = hm[1];
+    const id = hm[2] ? Number(hm[2]) : fallbackId++;
+    const daemon = /\bdaemon\b/.test(header);
+    let state = 'RUNNABLE';
+    let lockName: string | undefined;
+    let waitingLockAddr: string | undefined;
+    const heldLockAddrs: string[] = [];
+    const stackLines: string[] = [];
+
+    for (let i = 1; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      const stM = line.match(/^java\.lang\.Thread\.State:\s*([A-Z_]+)/);
+      if (stM) {
+        state = stM[1];
+        continue;
+      }
+      const atM = line.match(/^at\s+([\w.$<>/-]+)\(([^:)]+)(?::(\d+))?\)/);
+      if (atM) {
+        const lineNum = atM[3] || (atM[2] === 'Native Method' ? 'native' : '?');
+        stackLines.push(`${atM[1]}:${lineNum}`);
+        continue;
+      }
+      const waitM = line.match(/^-\s+(?:waiting to lock|parking to wait for|waiting on)\s+<([^>]+)>\s+\(a\s+([^)]+)\)/);
+      if (waitM) {
+        waitingLockAddr = waitM[1];
+        lockName = waitM[2];
+        continue;
+      }
+      const lockM = line.match(/^-\s+locked\s+<([^>]+)>\s+\(a\s+([^)]+)\)/);
+      if (lockM) {
+        heldLockAddrs.push(lockM[1]);
+        lockOwners.set(lockM[1], name);
+      }
+    }
+
+    parsed.push({ id, name, state, daemon, lockName, waitingLockAddr, heldLockAddrs, stackLines });
+  }
+
+  return parsed.map((t) => ({
+    id: t.id,
+    name: t.name,
+    state: t.state,
+    daemon: t.daemon,
+    lockName: t.lockName,
+    lockOwnerName: t.waitingLockAddr ? lockOwners.get(t.waitingLockAddr) : undefined,
+    stackLines: t.stackLines,
+  }));
+}
+
+async function fetchLiveThreadMetrics(
+  actuatorBaseUrl: string,
+  authHeader?: string
+): Promise<Record<string, number>> {
+  const wantedMetrics = [
+    'jvm.threads.live',
+    'jvm.threads.peak',
+    'jvm.threads.daemon',
+    'tomcat.threads.busy',
+    'tomcat.threads.current',
+    'tomcat.threads.config.max',
+    'executor.active',
+    'executor.queued',
+    'executor.pool.size',
+    'hikaricp.connections.active',
+    'hikaricp.connections.pending',
+  ];
+  const metricIndex = await fetchMetricDetail(actuatorBaseUrl, '', authHeader);
+  const availableSet = Array.isArray(metricIndex?.names)
+    ? new Set((metricIndex.names as unknown[]).map(String))
+    : undefined;
+  const toFetch = availableSet
+    ? wantedMetrics.filter((m) => availableSet.has(m))
+    : wantedMetrics.slice(0, 6);
+
+  const metricResults = await Promise.all(
+    toFetch.map(async (m) => [m, extractMetricValue(await fetchMetricDetail(actuatorBaseUrl, m, authHeader))] as const)
+  );
+  const metrics: Record<string, number> = {};
+  for (const [k, v] of metricResults) {
+    if (v !== undefined) metrics[k] = v;
+  }
+  return metrics;
 }
 
 function classifyPool(threadName: string): {
@@ -147,7 +474,7 @@ export async function fetchLiveThreadRadar(
     return {
       online: false,
       fetchedAt,
-      error: 'Actuator /threaddump unavailable (ensure app is running and management.endpoints.web.exposure.include includes threaddump).',
+      error: 'Actuator /threaddump unavailable — click "Capture Thread Dump" to fall back to local jcmd Thread.print or expose management.endpoints.web.exposure.include=threaddump.',
       totalThreads: 0,
       stateTotals: {},
       pools: [],
@@ -157,155 +484,170 @@ export async function fetchLiveThreadRadar(
     };
   }
 
-  const rawThreads = dump.threads as Array<Record<string, unknown>>;
-  const stateTotals: Record<string, number> = {
-    RUNNABLE: 0,
-    WAITING: 0,
-    TIMED_WAITING: 0,
-    BLOCKED: 0,
-  };
-  const groups = new Map<string, LiveThreadPoolGroup>();
-  const contention: LockContentionEdge[] = [];
-
-  for (const t of rawThreads) {
-    const name = String(t.threadName ?? 'unknown');
-    const state = String(t.threadState ?? 'UNKNOWN');
-    stateTotals[state] = (stateTotals[state] ?? 0) + 1;
-
-    const stack = Array.isArray(t.stackTrace) ? (t.stackTrace as Array<Record<string, unknown>>) : [];
-    const formatFrame = (f: Record<string, unknown>) =>
-      `${String(f.className ?? '')}.${String(f.methodName ?? '')}:${String(f.lineNumber ?? '?')}`;
-    const topFrame = stack[0] ? formatFrame(stack[0]) : undefined;
-    const appFrameObj = stack.find((f) => {
-      const cls = String(f.className ?? '');
-      return appPackages.some((pkg) => pkg && cls.startsWith(pkg));
-    });
-    const appFrame = appFrameObj ? formatFrame(appFrameObj) : undefined;
-
-    const lockName = typeof t.lockName === 'string' ? t.lockName : undefined;
-    const lockOwnerName = typeof t.lockOwnerName === 'string' ? t.lockOwnerName : undefined;
-
-    if (state === 'BLOCKED' && lockOwnerName) {
-      contention.push({
-        blockedThread: name,
-        ownerThread: lockOwnerName,
-        lockName: lockName || 'monitor',
-        appFrame: appFrame || topFrame,
-      });
-    }
-
-    const { poolName, category } = classifyPool(name);
-    let grp = groups.get(poolName);
-    if (!grp) {
-      grp = {
-        poolName,
-        category,
-        total: 0,
-        runnable: 0,
-        waiting: 0,
-        timedWaiting: 0,
-        blocked: 0,
-        threads: [],
-      };
-      groups.set(poolName, grp);
-    }
-
-    grp.total++;
-    if (state === 'RUNNABLE') grp.runnable++;
-    else if (state === 'WAITING') grp.waiting++;
-    else if (state === 'TIMED_WAITING') grp.timedWaiting++;
-    else if (state === 'BLOCKED') grp.blocked++;
-
-    if (grp.threads.length < 25) {
-      grp.threads.push({
-        id: Number(t.threadId ?? 0),
-        name,
-        state,
-        daemon: Boolean(t.daemon),
-        lockName,
-        lockOwnerName,
-        topFrame,
-        appFrame,
-      });
-    }
-  }
-
-  // Fetch only metrics actually exposed by /actuator/metrics to avoid needless 404 roundtrips
-  const wantedMetrics = [
-    'jvm.threads.live',
-    'jvm.threads.peak',
-    'jvm.threads.daemon',
-    'tomcat.threads.busy',
-    'tomcat.threads.current',
-    'tomcat.threads.config.max',
-    'executor.active',
-    'executor.queued',
-    'executor.pool.size',
-    'hikaricp.connections.active',
-    'hikaricp.connections.pending',
-  ];
-  const metricIndex = await fetchMetricDetail(actuatorBaseUrl, '', authHeader);
-  const availableSet = Array.isArray(metricIndex?.names)
-    ? new Set((metricIndex.names as unknown[]).map(String))
-    : undefined;
-  const toFetch = availableSet
-    ? wantedMetrics.filter((m) => availableSet.has(m))
-    : wantedMetrics.slice(0, 6);
-
-  const metricResults = await Promise.all(
-    toFetch.map(async (m) => [m, extractMetricValue(await fetchMetricDetail(actuatorBaseUrl, m, authHeader))] as const)
-  );
-  const metrics: Record<string, number> = {};
-  for (const [k, v] of metricResults) {
-    if (v !== undefined) metrics[k] = v;
-  }
-
-  const catRank: Record<LiveThreadPoolGroup['category'], number> = {
-    http: 0,
-    carrier: 1,
-    executor: 2,
-    scheduler: 3,
-    database: 4,
-    jvm: 5,
-  };
-  const pools = [...groups.values()].sort(
-    (a, b) => b.blocked - a.blocked || catRank[a.category] - catRank[b.category] || b.total - a.total
-  );
-
-  // Detect deadlock cycles in blockedThread -> ownerThread graph
-  const deadlocks: string[][] = [];
-  if (contention.length > 0) {
-    const nextMap = new Map<string, string>();
-    for (const c of contention) nextMap.set(c.blockedThread, c.ownerThread);
-    const visited = new Set<string>();
-    for (const start of nextMap.keys()) {
-      if (visited.has(start)) continue;
-      const chain: string[] = [];
-      const inChain = new Map<string, number>();
-      let cur: string | undefined = start;
-      while (cur && !visited.has(cur)) {
-        if (inChain.has(cur)) {
-          deadlocks.push([...chain.slice(inChain.get(cur)!), cur]);
-          break;
-        }
-        inChain.set(cur, chain.length);
-        chain.push(cur);
-        cur = nextMap.get(cur);
-      }
-      for (const n of chain) visited.add(n);
-    }
-  }
-
-  return {
-    online: true,
+  const normalized = normalizeActuatorThreads(dump.threads as Array<Record<string, unknown>>);
+  const metrics = await fetchLiveThreadMetrics(actuatorBaseUrl, authHeader);
+  return buildRadarFromNormalizedThreads(normalized, {
     fetchedAt,
-    totalThreads: rawThreads.length,
-    stateTotals,
-    pools,
-    contention,
-    deadlocks,
+    source: 'actuator',
+    appPackages,
     metrics,
-  };
+  });
+}
+
+export async function captureThreadDumpToTempFile(opts: {
+  actuatorBaseUrl: string;
+  authHeader?: string;
+  appHints: string[];
+  appPackages: string[];
+  appName?: string;
+  preferredPid?: string;
+}): Promise<LiveThreadRadar> {
+  const fetchedAt = new Date().toLocaleTimeString();
+  const appSlug = sanitizeFileSegment(opts.appName || opts.appHints[0] || 'spring-app');
+
+  // 1. Primary: Spring Boot Actuator /threaddump (rich JSON + live pool metrics)
+  const dump = await fetchThreadDump(opts.actuatorBaseUrl, opts.authHeader);
+  if (dump && Array.isArray(dump.threads)) {
+    const dumpFilePath = writeTempDumpFile(`threaddump-${appSlug}`, 'json', JSON.stringify(dump, null, 2));
+    const normalized = normalizeActuatorThreads(dump.threads as Array<Record<string, unknown>>);
+    const metrics = await fetchLiveThreadMetrics(opts.actuatorBaseUrl, opts.authHeader);
+    return buildRadarFromNormalizedThreads(normalized, {
+      fetchedAt,
+      source: 'actuator',
+      appPackages: opts.appPackages,
+      metrics,
+      dumpFilePath,
+    });
+  }
+
+  // 2. Automatic Fallback: local JVM jcmd <pid> Thread.print -l (works without Actuator!)
+  const found = await findLocalSpringPid(opts.appHints, opts.preferredPid);
+  if (!found.ok) {
+    return {
+      online: false,
+      fetchedAt,
+      error: `Actuator /threaddump not reachable at ${opts.actuatorBaseUrl} and jcmd fallback failed: ${found.error}`,
+      totalThreads: 0,
+      stateTotals: {},
+      pools: [],
+      contention: [],
+      deadlocks: [],
+      metrics: {},
+    };
+  }
+
+  try {
+    const rawText = await execFileAsync('jcmd', [found.pid, 'Thread.print', '-l'], 7000);
+    const dumpFilePath = writeTempDumpFile(`threaddump-${appSlug}-pid${found.pid}`, 'txt', rawText);
+    const normalized = parseJcmdThreadPrint(rawText);
+    return buildRadarFromNormalizedThreads(normalized, {
+      fetchedAt,
+      source: 'jcmd',
+      appPackages: opts.appPackages,
+      dumpFilePath,
+      pid: found.pid,
+    });
+  } catch (err) {
+    return {
+      online: false,
+      fetchedAt,
+      error: `jcmd Thread.print failed on PID ${found.pid}: ${err instanceof Error ? err.message : String(err)}`,
+      totalThreads: 0,
+      stateTotals: {},
+      pools: [],
+      contention: [],
+      deadlocks: [],
+      metrics: {},
+    };
+  }
+}
+
+export function parseThreadDumpFile(filePath: string, appPackages: string[] = []): LiveThreadRadar {
+  const fetchedAt = new Date().toLocaleTimeString();
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      // Format A: Spring Boot Actuator /threaddump JSON
+      if (Array.isArray(parsed.threads)) {
+        const normalized = normalizeActuatorThreads(parsed.threads as Array<Record<string, unknown>>);
+        return buildRadarFromNormalizedThreads(normalized, {
+          fetchedAt,
+          source: 'file',
+          appPackages,
+          dumpFilePath: filePath,
+        });
+      }
+      // Format B: JDK 21+ jcmd Thread.dump_to_file -format=json
+      const td = parsed.threadDump as {
+        threadContainers?: Array<{
+          threads?: Array<{ tid?: string; name?: string; stack?: string[] }>;
+        }>;
+      } | undefined;
+      if (td && Array.isArray(td.threadContainers)) {
+        const normalized: NormalizedRawThread[] = [];
+        for (const c of td.threadContainers) {
+          for (const th of c.threads ?? []) {
+            const stack = Array.isArray(th.stack) ? th.stack : [];
+            const top = stack[0] || '';
+            const state = /park|wait|sleep|poll/i.test(top) ? 'WAITING' : 'RUNNABLE';
+            normalized.push({
+              id: Number(th.tid ?? 0),
+              name: String(th.name || `virtual-#${th.tid ?? '?'}`),
+              state,
+              daemon: true,
+              stackLines: stack,
+            });
+          }
+        }
+        return buildRadarFromNormalizedThreads(normalized, {
+          fetchedAt,
+          source: 'file',
+          appPackages,
+          dumpFilePath: filePath,
+        });
+      }
+    }
+
+    // Format C: jcmd Thread.print / jstack text dump
+    const normalized = parseJcmdThreadPrint(raw);
+    if (normalized.length === 0) {
+      return {
+        online: false,
+        fetchedAt,
+        source: 'file',
+        dumpFilePath: filePath,
+        error: `No JVM threads could be parsed from ${path.basename(filePath)}. Supports Actuator /threaddump JSON, JDK 21+ Thread.dump_to_file JSON, and jstack / jcmd Thread.print text.`,
+        totalThreads: 0,
+        stateTotals: {},
+        pools: [],
+        contention: [],
+        deadlocks: [],
+        metrics: {},
+      };
+    }
+    return buildRadarFromNormalizedThreads(normalized, {
+      fetchedAt,
+      source: 'file',
+      appPackages,
+      dumpFilePath: filePath,
+    });
+  } catch (err) {
+    return {
+      online: false,
+      fetchedAt,
+      source: 'file',
+      dumpFilePath: filePath,
+      error: `Failed to read thread dump file: ${err instanceof Error ? err.message : String(err)}`,
+      totalThreads: 0,
+      stateTotals: {},
+      pools: [],
+      contention: [],
+      deadlocks: [],
+      metrics: {},
+    };
+  }
 }
 
 function execFileAsync(cmd: string, args: string[], timeoutMs = 4500): Promise<string> {
@@ -392,11 +734,13 @@ export async function captureJcmdVirtualThreadDump(
     return { ok: false, capturedAt, containers: [], error: found.error };
   }
   const chosen = { pid: found.pid, cmd: found.cmd };
-  const tmpFile = path.join(os.tmpdir(), `spring-ultimate-vtdump-${process.pid}-${Date.now()}.json`);
+  fs.mkdirSync(TEMP_DUMPS_DIR, { recursive: true });
+  const tmpFile = path.join(TEMP_DUMPS_DIR, `vtdump-pid${chosen.pid}-${formatTimestampForFile()}.json`);
 
   try {
     await execFileAsync('jcmd', [chosen.pid, 'Thread.dump_to_file', '-format=json', '-overwrite', tmpFile], 6000);
     const raw = fs.readFileSync(tmpFile, 'utf8');
+    pruneOldTempDumps();
     const parsed = JSON.parse(raw) as {
       threadDump?: {
         runtimeVersion?: string;
@@ -445,9 +789,15 @@ export async function captureJcmdVirtualThreadDump(
       jvmVersion: td?.runtimeVersion,
       totalThreads,
       containerCount: containers.length,
+      dumpFilePath: tmpFile,
       containers,
     };
   } catch (err) {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore cleanup error
+    }
     return {
       ok: false,
       capturedAt,
@@ -456,12 +806,6 @@ export async function captureJcmdVirtualThreadDump(
       containers: [],
       error: `Thread.dump_to_file failed on PID ${chosen.pid} (${err instanceof Error ? err.message : String(err)}). Requires JDK 21+.`,
     };
-  } finally {
-    try {
-      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-    } catch {
-      // ignore cleanup error
-    }
   }
 }
 

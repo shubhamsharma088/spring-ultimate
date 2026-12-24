@@ -1,5 +1,6 @@
 import * as cp from 'child_process';
 import { fetchMetricDetail } from './actuatorClient';
+import { writeTempArtifact } from '../utils/tempFileStore';
 
 export interface LiveMemoryPulse {
   online: boolean;
@@ -31,6 +32,7 @@ export interface ClassHistogramReport {
   pid?: string;
   processName?: string;
   totalMb?: number;
+  dumpFilePath?: string;
   entries: ClassHistogramEntry[];
   error?: string;
 }
@@ -191,6 +193,7 @@ export async function captureClassHistogram(
   const chosen = (preferredPid ? candidates.find((c) => c.pid === preferredPid) : undefined) ?? candidates[0];
   try {
     const out = await execFileAsync('jcmd', [chosen.pid, 'GC.class_histogram'], 7000);
+    const dumpFilePath = writeTempArtifact(`heap-histogram-pid${chosen.pid}`, 'txt', out);
     const entries: ClassHistogramEntry[] = [];
     let totalMb: number | undefined;
     for (const line of out.split(/\r?\n/)) {
@@ -212,6 +215,7 @@ export async function captureClassHistogram(
       pid: chosen.pid,
       processName: chosen.cmd || `PID ${chosen.pid}`,
       totalMb,
+      dumpFilePath,
       entries,
     };
   } catch (err) {

@@ -1,0 +1,134 @@
+{
+  "scopeName": "spring.embedded.injection",
+  "injectionSelector": "L:source.java -comment, L:source.kotlin -comment",
+  "patterns": [
+    { "include": "#spring-query-textblock" },
+    { "include": "#spring-query-string" },
+    { "include": "#spring-spel-annotation" },
+    { "include": "#spring-placeholder-in-string" }
+  ],
+  "repository": {
+    "spring-query-textblock": {
+      "begin": "(@Query\\s*\\([^)]*?)(?=\"\"\")",
+      "beginCaptures": {
+        "1": { "patterns": [{ "include": "source.java" }] }
+      },
+      "end": "(?<=\\))|(?=\\))",
+      "patterns": [
+        {
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "name": "string.quoted.triple.java",
+          "contentName": "meta.embedded.block.sql",
+          "patterns": [{ "include": "#jpql-tokens" }]
+        }
+      ]
+    },
+    "spring-query-string": {
+      "begin": "(@Query\\s*\\([^)]*?)(?=\")",
+      "beginCaptures": {
+        "1": { "patterns": [{ "include": "source.java" }] }
+      },
+      "end": "(?=\\))",
+      "patterns": [
+        {
+          "begin": "\"",
+          "end": "\"",
+          "name": "string.quoted.double.java",
+          "contentName": "meta.embedded.inline.sql",
+          "patterns": [{ "include": "#jpql-tokens" }]
+        }
+      ]
+    },
+    "jpql-tokens": {
+      "patterns": [
+        {
+          "name": "keyword.other.DML.sql",
+          "match": "(?i)\\b(SELECT|DISTINCT|FROM|WHERE|JOIN|INNER|LEFT|RIGHT|OUTER|CROSS|FETCH|ON|AS|AND|OR|NOT|IN|IS|NULL|LIKE|ILIKE|BETWEEN|ORDER\\s+BY|GROUP\\s+BY|HAVING|ASC|DESC|UPDATE|SET|DELETE|INSERT\\s+INTO|VALUES|LIMIT|OFFSET|CASE|WHEN|THEN|ELSE|END|EXISTS|UNION|ALL|NEW|MEMBER\\s+OF|EMPTY|TRUE|FALSE)\\b"
+        },
+        {
+          "name": "support.function.aggregate.sql",
+          "match": "(?i)\\b(COUNT|SUM|AVG|MIN|MAX|LOWER|UPPER|TRIM|CONCAT|SUBSTRING|COALESCE|LENGTH|SIZE|INDEX|KEY|VALUE|TYPE|CURRENT_DATE|CURRENT_TIME|CURRENT_TIMESTAMP)\\b(?=\\s*\\()"
+        },
+        {
+          "name": "variable.parameter.sql",
+          "match": "(:[A-Za-z_][A-Za-z0-9_]*|\\?\\d+)"
+        },
+        {
+          "name": "constant.numeric.sql",
+          "match": "\\b\\d+(?:\\.\\d+)?\\b"
+        }
+      ]
+    },
+    "spring-spel-annotation": {
+      "begin": "(@(?:PreAuthorize|PostAuthorize|PreFilter|PostFilter|Cacheable|CacheEvict|CachePut|ConditionalOnExpression|EventListener|TransactionalEventListener|ApplicationModuleListener)\\s*\\([^)]*?)(?=\")",
+      "beginCaptures": {
+        "1": { "patterns": [{ "include": "source.java" }] }
+      },
+      "end": "(?=\\))",
+      "patterns": [
+        {
+          "begin": "\"",
+          "end": "\"",
+          "name": "string.quoted.double.java",
+          "contentName": "meta.embedded.inline.spel",
+          "patterns": [{ "include": "#spel-tokens" }]
+        }
+      ]
+    },
+    "spring-placeholder-in-string": {
+      "patterns": [
+        {
+          "name": "meta.embedded.expression.spring-placeholder",
+          "match": "(\\\\?\\$\\{)([A-Za-z0-9_.\\-\\[\\]]+)(:[^}]*)?(\\})",
+          "captures": {
+            "1": { "name": "punctuation.definition.template-expression.begin" },
+            "2": { "name": "variable.other.property.spring" },
+            "3": { "name": "constant.other.default-value.spring" },
+            "4": { "name": "punctuation.definition.template-expression.end" }
+          }
+        },
+        {
+          "begin": "(#\\{)",
+          "beginCaptures": { "1": { "name": "punctuation.definition.template-expression.begin" } },
+          "end": "(\\})",
+          "endCaptures": { "1": { "name": "punctuation.definition.template-expression.end" } },
+          "contentName": "meta.embedded.inline.spel",
+          "patterns": [{ "include": "#spel-tokens" }]
+        }
+      ]
+    },
+    "spel-tokens": {
+      "patterns": [
+        {
+          "name": "support.function.security.spel",
+          "match": "\\b(hasRole|hasAnyRole|hasAuthority|hasAnyAuthority|hasPermission|isAuthenticated|isFullyAuthenticated|isAnonymous|isRememberMe|permitAll|denyAll)\\b(?=\\s*\\()"
+        },
+        {
+          "name": "support.variable.security.spel",
+          "match": "\\b(authentication|principal|returnObject|filterObject|root|result|this)\\b"
+        },
+        {
+          "name": "entity.name.type.spel",
+          "match": "\\bT\\s*\\(([A-Za-z0-9_.$]+)\\)"
+        },
+        {
+          "name": "entity.name.function.bean.spel",
+          "match": "@[A-Za-z_][A-Za-z0-9_]*"
+        },
+        {
+          "name": "variable.parameter.spel",
+          "match": "#[A-Za-z_][A-Za-z0-9_]*"
+        },
+        {
+          "name": "keyword.operator.logical.spel",
+          "match": "\\b(and|or|not|eq|ne|lt|le|gt|ge|div|mod|instanceof|matches|between|new|null|true|false)\\b"
+        },
+        {
+          "name": "string.quoted.single.spel",
+          "match": "'[^']*'"
+        }
+      ]
+    }
+  }
+}

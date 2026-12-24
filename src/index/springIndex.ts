@@ -34,6 +34,7 @@ import {
 import {
   ClientNoTimeoutWarning,
   GatewayRouteDef,
+  HttpServiceGroupDef,
   OutboundClientDef,
   parseGatewayRoutesFromProperties,
   RefreshScopeBeanDef,
@@ -56,7 +57,12 @@ import {
   parseGraphQlSchemaFile,
 } from './graphqlParser';
 import { GrpcRpcDef, GrpcServiceImplDef, parseProtoFile } from './grpcParser';
-import { SpringAiBlockingWarning, SpringAiComponentDef } from './springAiParser';
+import {
+  detectSpringAiModelFromProperty,
+  SpringAiBlockingWarning,
+  SpringAiComponentDef,
+  SpringAiConfiguredModel,
+} from './springAiParser';
 import { computeTestContextAudit, SpringTestSuiteDef, TestContextAudit } from './testParser';
 import {
   FEATURE_CATALOG,
@@ -95,6 +101,7 @@ import { ComposeFileDef, parseDockerCompose } from './composeParser';
 import { normalizeServerRoute, parseUiFlows, UiApiCall } from './uiFlowParser';
 import { ParsedBuildFile, parseGradleBuild, parseMavenPom } from './dependencyParser';
 import { JAVA_SPRING_LIB_CATALOG, matchCatalogForDependency } from './javaLibCatalog';
+import { enrichBeansWithMetaAndInherited, readSourceContentsForUris } from './metaAnnotationResolver';
 
 const EXCLUDE_GLOB = '{**/node_modules/**,**/target/**,**/build/**,**/.git/**,**/dist/**,**/spring-ultimate-ext/**}';
 
@@ -270,7 +277,13 @@ export class SpringIndex implements vscode.Disposable {
         files.some((f) => f.grpc.services.length > 0),
       springAi:
         depHay.includes('spring-ai') ||
-        files.some((f) => f.springAi.components.length > 0 || f.springAi.blockingWarnings.length > 0),
+        this.getLeafProperties().some((p) => p.key.toLowerCase().startsWith('spring.ai.')) ||
+        files.some(
+          (f) =>
+            f.springAi.components.length > 0 ||
+            f.springAi.blockingWarnings.length > 0 ||
+            f.springAi.inlineModels.length > 0
+        ),
       testIntelligence: files.some((f) => Boolean(f.testSuite)),
       modulith:
         depHay.includes('spring-modulith') ||
@@ -1035,24 +1048,55 @@ export class SpringIndex implements vscode.Disposable {
 
   private computeOutboundModel(): {
     clients: OutboundClientDef[];
+    httpServiceGroups: HttpServiceGroupDef[];
     gatewayRoutes: GatewayRouteDef[];
     refreshScopeBeans: RefreshScopeBeanDef[];
     configImports: Array<{ value: string; uri: vscode.Uri; line: number }>;
     noTimeoutWarnings: ClientNoTimeoutWarning[];
   } {
     if (!shouldRunParser(this.featureFlags, 'outboundClients')) {
-      return { clients: [], gatewayRoutes: [], refreshScopeBeans: [], configImports: [], noTimeoutWarnings: [] };
+      return {
+        clients: [],
+        httpServiceGroups: [],
+        gatewayRoutes: [],
+        refreshScopeBeans: [],
+        configImports: [],
+        noTimeoutWarnings: [],
+      };
     }
     const clients: OutboundClientDef[] = [];
+    const httpServiceGroups: HttpServiceGroupDef[] = [];
     const gatewayRoutes: GatewayRouteDef[] = [];
     const refreshScopeBeans: RefreshScopeBeanDef[] = [];
     const noTimeoutWarnings: ClientNoTimeoutWarning[] = [];
+    const pkgByClientUri = new Map<string, string>();
     for (const jf of this.javaFiles.values()) {
+      pkgByClientUri.set(jf.uri.toString(), jf.packageName);
       clients.push(...jf.outbound.clients);
+      httpServiceGroups.push(...jf.outbound.httpServiceGroups);
       gatewayRoutes.push(...jf.outbound.gatewayRoutes);
       refreshScopeBeans.push(...jf.outbound.refreshScopeBeans);
       noTimeoutWarnings.push(...jf.outbound.noTimeoutWarnings);
     }
+
+    // Associate @HttpExchange clients with Spring Framework 7 @ImportHttpServices groups
+    const enrichedClients = clients.map((c) => {
+      if (c.kind !== 'HttpExchange' || httpServiceGroups.length === 0) return c;
+      const clientPkg = pkgByClientUri.get(c.uri.toString()) ?? '';
+      const matchedGrp = httpServiceGroups.find(
+        (g) =>
+          g.types.includes(c.name) ||
+          g.basePackages.some((bp) => clientPkg === bp || clientPkg.startsWith(`${bp}.`))
+      );
+      if (!matchedGrp) return c;
+      return {
+        ...c,
+        httpServiceGroup: matchedGrp.group,
+        targetServiceOrUrl:
+          c.targetServiceOrUrl === c.name ? `group:${matchedGrp.group}` : `${c.targetServiceOrUrl} [group:${matchedGrp.group}]`,
+      };
+    });
+
     const yamlRoutes = parseGatewayRoutesFromProperties(this.getLeafProperties());
     gatewayRoutes.push(...yamlRoutes);
 
@@ -1060,7 +1104,14 @@ export class SpringIndex implements vscode.Disposable {
       .filter((p) => p.key === 'spring.config.import' || p.key.startsWith('spring.config.import['))
       .map((p) => ({ value: p.rawValue, uri: p.uri, line: p.line }));
 
-    return { clients, gatewayRoutes, refreshScopeBeans, configImports, noTimeoutWarnings };
+    return {
+      clients: enrichedClients,
+      httpServiceGroups,
+      gatewayRoutes,
+      refreshScopeBeans,
+      configImports,
+      noTimeoutWarnings,
+    };
   }
 
   public getMessagingModel(): ReturnType<SpringIndex['computeMessagingModel']> {
@@ -1204,15 +1255,39 @@ export class SpringIndex implements vscode.Disposable {
   private computeSpringAiModel(): {
     components: SpringAiComponentDef[];
     blockingWarnings: SpringAiBlockingWarning[];
+    configuredModels: SpringAiConfiguredModel[];
   } {
-    if (!shouldRunParser(this.featureFlags, 'springAi')) return { components: [], blockingWarnings: [] };
+    if (!shouldRunParser(this.featureFlags, 'springAi')) {
+      return { components: [], blockingWarnings: [], configuredModels: [] };
+    }
     const components: SpringAiComponentDef[] = [];
     const blockingWarnings: SpringAiBlockingWarning[] = [];
+    const configuredModels: SpringAiConfiguredModel[] = [];
+    const seenModels = new Set<string>();
+
+    for (const prop of this.getLeafProperties()) {
+      const m = detectSpringAiModelFromProperty(prop, this.resolveProperty(prop.key));
+      if (m) {
+        const sig = `${m.propertyKey}:${m.modelId}:${m.uri.toString()}:${m.line}`;
+        if (!seenModels.has(sig)) {
+          seenModels.add(sig);
+          configuredModels.push(m);
+        }
+      }
+    }
+
     for (const jf of this.javaFiles.values()) {
       components.push(...jf.springAi.components);
       blockingWarnings.push(...jf.springAi.blockingWarnings);
+      for (const m of jf.springAi.inlineModels) {
+        const sig = `code:${m.modelId}:${m.uri.toString()}:${m.line}`;
+        if (!seenModels.has(sig)) {
+          seenModels.add(sig);
+          configuredModels.push(m);
+        }
+      }
     }
-    return { components, blockingWarnings };
+    return { components, blockingWarnings, configuredModels };
   }
 
   public getTestContextAudit(): TestContextAudit {
@@ -1235,8 +1310,21 @@ export class SpringIndex implements vscode.Disposable {
   }
 
   private computeModulithAudit(): {
-    modules: ApplicationModuleDef[];
+    modules: Array<
+      ApplicationModuleDef & {
+        declarationKind: 'explicit' | 'implicit';
+        exposedCount: number;
+        internalCount: number;
+      }
+    >;
+    edges: Array<{
+      from: string;
+      to: string;
+      count: number;
+      violation?: 'internal_access' | 'disallowed_dependency';
+    }>;
     violations: Array<{
+      kind: 'internal_access' | 'disallowed_dependency';
       sourceFile: string;
       sourcePackage: string;
       targetModule: string;
@@ -1245,9 +1333,64 @@ export class SpringIndex implements vscode.Disposable {
       line: number;
     }>;
   } {
-    if (!shouldRunParser(this.featureFlags, 'modulith')) return { modules: [], violations: [] };
-    const modules = this.getSpringMagicModel().applicationModules;
+    if (!shouldRunParser(this.featureFlags, 'modulith')) return { modules: [], edges: [], violations: [] };
+    const explicitModules = this.getSpringMagicModel().applicationModules;
+    const hasModulithDep = this.getBuildFiles().some((b) =>
+      b.dependencies.some((d) => `${d.groupId}:${d.artifactId}`.toLowerCase().includes('spring-modulith'))
+    );
+
+    const modByPkg = new Map<
+      string,
+      ApplicationModuleDef & {
+        declarationKind: 'explicit' | 'implicit';
+        exposedCount: number;
+        internalCount: number;
+      }
+    >();
+
+    for (const m of explicitModules) {
+      if (!m.basePackage) continue;
+      modByPkg.set(m.basePackage, {
+        ...m,
+        declarationKind: 'explicit',
+        exposedCount: 0,
+        internalCount: 0,
+      });
+    }
+
+    // Discover implicit top-level modules directly under @SpringBootApplication root package when Modulith is active
+    const bootAppFile = [...this.javaFiles.values()].find((f) => f.springBootApps.length > 0);
+    const bootAppFqn = bootAppFile?.springBootApps[0]?.fqn ?? '';
+    const rootPkg =
+      bootAppFile?.packageName ||
+      (bootAppFqn.includes('.') ? bootAppFqn.slice(0, bootAppFqn.lastIndexOf('.')) : '');
+
+    if ((hasModulithDep || modByPkg.size > 0) && rootPkg) {
+      const rootPrefix = `${rootPkg}.`;
+      for (const jf of this.javaFiles.values()) {
+        if (/[/\\]src[/\\]test[/\\]/i.test(jf.uri.fsPath)) continue;
+        if (!jf.packageName.startsWith(rootPrefix)) continue;
+        const topSeg = jf.packageName.slice(rootPrefix.length).split('.')[0];
+        if (!topSeg) continue;
+        const modPkg = `${rootPkg}.${topSeg}`;
+        if (!modByPkg.has(modPkg)) {
+          modByPkg.set(modPkg, {
+            moduleName: topSeg,
+            basePackage: modPkg,
+            allowedDependencies: [],
+            declarationKind: 'implicit',
+            exposedCount: 0,
+            internalCount: 0,
+            uri: jf.uri,
+            line: 0,
+          });
+        }
+      }
+    }
+
+    const modules = [...modByPkg.values()].sort((a, b) => a.moduleName.localeCompare(b.moduleName));
     const violations: Array<{
+      kind: 'internal_access' | 'disallowed_dependency';
       sourceFile: string;
       sourcePackage: string;
       targetModule: string;
@@ -1255,28 +1398,95 @@ export class SpringIndex implements vscode.Disposable {
       uri: vscode.Uri;
       line: number;
     }> = [];
-    if (modules.length === 0) return { modules, violations };
+    const edgeMap = new Map<
+      string,
+      { from: string; to: string; count: number; violation?: 'internal_access' | 'disallowed_dependency' }
+    >();
+
+    if (modules.length === 0) return { modules, edges: [], violations };
+
+    const findOwner = (pkg: string) => {
+      let best: (typeof modules)[number] | undefined;
+      for (const m of modules) {
+        if (pkg === m.basePackage || pkg.startsWith(`${m.basePackage}.`)) {
+          if (!best || m.basePackage.length > best.basePackage.length) best = m;
+        }
+      }
+      return best;
+    };
 
     for (const jf of this.javaFiles.values()) {
+      if (/[/\\]src[/\\]test[/\\]/i.test(jf.uri.fsPath)) continue;
+      const srcMod = findOwner(jf.packageName);
+      if (srcMod) {
+        const baseName = path.basename(jf.uri.fsPath).replace(/\.(java|kt)$/, '');
+        if (baseName !== 'package-info') {
+          const isInternal =
+            jf.packageName === `${srcMod.basePackage}.internal` ||
+            jf.packageName.startsWith(`${srcMod.basePackage}.internal.`);
+          if (isInternal) srcMod.internalCount++;
+          else srcMod.exposedCount++;
+        }
+      }
+
       for (const imp of jf.imports) {
-        for (const mod of modules) {
-          if (!mod.basePackage) continue;
-          const isInsideMod = jf.packageName === mod.basePackage || jf.packageName.startsWith(`${mod.basePackage}.`);
-          if (isInsideMod) continue;
-          if (imp.startsWith(`${mod.basePackage}.internal.`)) {
-            violations.push({
-              sourceFile: path.basename(jf.uri.fsPath),
-              sourcePackage: jf.packageName,
-              targetModule: mod.moduleName,
-              importedType: imp,
-              uri: jf.uri,
-              line: 0,
+        const impPkg = imp.includes('.') ? imp.slice(0, imp.lastIndexOf('.')) : '';
+        const targetMod = findOwner(impPkg);
+        if (!targetMod) continue;
+        if (srcMod && srcMod.basePackage === targetMod.basePackage) continue;
+
+        const isInternalImport =
+          imp.startsWith(`${targetMod.basePackage}.internal.`) ||
+          impPkg === `${targetMod.basePackage}.internal`;
+        const isDisallowed =
+          Boolean(srcMod) &&
+          srcMod!.allowedDependencies.length > 0 &&
+          !srcMod!.allowedDependencies.some(
+            (a) =>
+              a === targetMod.moduleName ||
+              a.startsWith(`${targetMod.moduleName} ::`) ||
+              a === targetMod.basePackage
+          );
+
+        const violationKind: 'internal_access' | 'disallowed_dependency' | undefined = isInternalImport
+          ? 'internal_access'
+          : isDisallowed
+            ? 'disallowed_dependency'
+            : undefined;
+
+        if (srcMod) {
+          const edgeKey = `${srcMod.moduleName}->${targetMod.moduleName}`;
+          const existing = edgeMap.get(edgeKey);
+          if (existing) {
+            existing.count++;
+            if (violationKind === 'internal_access' || (!existing.violation && violationKind)) {
+              existing.violation = violationKind;
+            }
+          } else {
+            edgeMap.set(edgeKey, {
+              from: srcMod.moduleName,
+              to: targetMod.moduleName,
+              count: 1,
+              violation: violationKind,
             });
           }
         }
+
+        if (violationKind) {
+          violations.push({
+            kind: violationKind,
+            sourceFile: path.basename(jf.uri.fsPath),
+            sourcePackage: jf.packageName,
+            targetModule: targetMod.moduleName,
+            importedType: imp,
+            uri: jf.uri,
+            line: 0,
+          });
+        }
       }
     }
-    return { modules, violations };
+
+    return { modules, edges: [...edgeMap.values()], violations };
   }
 
   public getConcurrencyModel(): ReturnType<SpringIndex['computeConcurrencyModel']> {
@@ -1586,11 +1796,14 @@ export class SpringIndex implements vscode.Disposable {
 
   public getBeans(): SpringBeanDef[] {
     if (this.cachedBeans) return this.cachedBeans;
-    const all: SpringBeanDef[] = [];
+    const raw: SpringBeanDef[] = [];
+    const uris: vscode.Uri[] = [];
     for (const parsed of this.javaFiles.values()) {
-      all.push(...parsed.beans);
+      raw.push(...parsed.beans);
+      uris.push(parsed.uri);
     }
-    this.cachedBeans = all.sort((a, b) => a.typeName.localeCompare(b.typeName));
+    const enriched = enrichBeansWithMetaAndInherited(raw, readSourceContentsForUris(uris));
+    this.cachedBeans = enriched.sort((a, b) => a.typeName.localeCompare(b.typeName));
     return this.cachedBeans;
   }
 
@@ -1687,7 +1900,9 @@ export class SpringIndex implements vscode.Disposable {
   public getBeanByTypeOrName(typeName: string, qualifier?: string): SpringBeanDef[] {
     const all = this.getBeans();
     if (qualifier) {
-      const byQualifier = all.filter((b) => b.beanName === qualifier);
+      const byQualifier = all.filter(
+        (b) => b.beanName === qualifier || (b.qualifiers?.includes(qualifier) ?? false)
+      );
       if (byQualifier.length > 0) return byQualifier;
     }
     return all.filter(

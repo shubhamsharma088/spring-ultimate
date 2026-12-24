@@ -325,6 +325,16 @@ const TOOLS = [
       properties: {},
     },
   },
+  {
+    name: 'spring_modulith_map',
+    description: 'Return Spring Modulith architectural metadata for the workspace: detected application modules (explicit @ApplicationModule and implicit top-level packages), allowedDependencies, exposed vs internal types, inter-module dependencies, event listeners, and boundary violations.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        module: { type: 'string', description: 'Optional case-insensitive filter on module name or base package.' },
+      },
+    },
+  },
 ];
 
 function getWorkspaceArg(): string {
@@ -1202,6 +1212,229 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
         file: path.relative(WORKSPACE, s.uri.fsPath),
         line: s.line + 1,
       })),
+    };
+  }
+
+  if (name === 'spring_modulith_map') {
+    const { javaFiles } = scanWorkspace(WORKSPACE);
+    const modFilter = typeof args.module === 'string' ? args.module.toLowerCase() : '';
+
+    // Check if spring-modulith is present in build files
+    const buildPaths = walkFiles(WORKSPACE, (p) => /(?:^|[/\\])(?:pom\.xml|build\.gradle(?:\.kts)?)$/.test(p));
+    let hasModulithDependency = false;
+    for (const bp of buildPaths) {
+      try {
+        const content = fs.readFileSync(bp, 'utf8');
+        if (/spring-modulith/i.test(content)) {
+          hasModulithDependency = true;
+          break;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // 1. Explicit @ApplicationModule declarations
+    interface ModulithMeta {
+      moduleName: string;
+      basePackage: string;
+      allowedDependencies: string[];
+      declarationKind: 'explicit' | 'implicit';
+      file?: string;
+      line?: number;
+    }
+    const moduleByPkg = new Map<string, ModulithMeta>();
+    for (const jf of javaFiles) {
+      for (const m of jf.magic.applicationModules) {
+        if (!m.basePackage) continue;
+        moduleByPkg.set(m.basePackage, {
+          moduleName: m.moduleName,
+          basePackage: m.basePackage,
+          allowedDependencies: m.allowedDependencies,
+          declarationKind: 'explicit',
+          file: path.relative(WORKSPACE, m.uri.fsPath),
+          line: m.line + 1,
+        });
+      }
+    }
+
+    // 2. Implicit Spring Modulith modules (direct sub-packages of @SpringBootApplication root) when Modulith is used
+    const bootAppFile = javaFiles.find((f) => f.springBootApps.length > 0);
+    const bootAppFqn = bootAppFile?.springBootApps[0]?.fqn ?? '';
+    const rootPkg =
+      bootAppFile?.packageName ||
+      (bootAppFqn.includes('.') ? bootAppFqn.slice(0, bootAppFqn.lastIndexOf('.')) : '');
+    if ((hasModulithDependency || moduleByPkg.size > 0) && rootPkg) {
+      const rootPrefix = `${rootPkg}.`;
+      for (const jf of javaFiles) {
+        if (!jf.packageName.startsWith(rootPrefix)) continue;
+        // Skip test files
+        if (/[/\\]src[/\\]test[/\\]/i.test(jf.uri.fsPath)) continue;
+        const remainder = jf.packageName.slice(rootPrefix.length);
+        const topSegment = remainder.split('.')[0];
+        if (!topSegment) continue;
+        const modPkg = `${rootPkg}.${topSegment}`;
+        if (!moduleByPkg.has(modPkg)) {
+          moduleByPkg.set(modPkg, {
+            moduleName: topSegment,
+            basePackage: modPkg,
+            allowedDependencies: [],
+            declarationKind: 'implicit',
+          });
+        }
+      }
+    }
+
+    const allModules = [...moduleByPkg.values()].sort((a, b) => a.moduleName.localeCompare(b.moduleName));
+    const findOwningModule = (pkg: string): ModulithMeta | undefined => {
+      let best: ModulithMeta | undefined;
+      for (const mod of allModules) {
+        if (pkg === mod.basePackage || pkg.startsWith(`${mod.basePackage}.`)) {
+          if (!best || mod.basePackage.length > best.basePackage.length) {
+            best = mod;
+          }
+        }
+      }
+      return best;
+    };
+
+    const violations: Array<{
+      kind: 'internal_access' | 'disallowed_dependency';
+      sourceModule: string;
+      targetModule: string;
+      importedType: string;
+      file: string;
+      detail: string;
+    }> = [];
+
+    const moduleDetails = allModules.map((mod) => {
+      const exposedTypes: Array<{ name: string; fqn: string; file: string }> = [];
+      const internalTypes: Array<{ name: string; fqn: string; file: string }> = [];
+      const beans: Array<{ beanName: string; typeName: string; stereotype: string; file: string; line: number }> = [];
+      const eventListeners: Array<{ handler: string; eventOrChannel: string; file: string; line: number }> = [];
+      const outboundModules = new Set<string>();
+
+      for (const jf of javaFiles) {
+        if (/[/\\]src[/\\]test[/\\]/i.test(jf.uri.fsPath)) continue;
+        const owner = findOwningModule(jf.packageName);
+        if (owner?.basePackage !== mod.basePackage) continue;
+
+        const relFile = path.relative(WORKSPACE, jf.uri.fsPath);
+        const typeName = path.basename(jf.uri.fsPath).replace(/\.(java|kt)$/, '');
+        const isInternal =
+          jf.packageName === `${mod.basePackage}.internal` ||
+          jf.packageName.startsWith(`${mod.basePackage}.internal.`);
+        if (typeName !== 'package-info') {
+          const entry = { name: typeName, fqn: `${jf.packageName}.${typeName}`, file: relFile };
+          if (isInternal) internalTypes.push(entry);
+          else exposedTypes.push(entry);
+        }
+
+        for (const b of jf.beans) {
+          beans.push({
+            beanName: b.beanName,
+            typeName: b.typeName,
+            stereotype: b.stereotype,
+            file: relFile,
+            line: b.line + 1,
+          });
+        }
+
+        for (const c of jf.messaging.consumers) {
+          if (c.broker === 'event' || /ApplicationModuleListener|EventListener/i.test(c.annotation)) {
+            eventListeners.push({
+              handler: `${c.enclosingClass}.${c.methodName}()`,
+              eventOrChannel: c.channel,
+              file: relFile,
+              line: c.line + 1,
+            });
+          }
+        }
+
+        for (const imp of jf.imports) {
+          const impPkg = imp.includes('.') ? imp.slice(0, imp.lastIndexOf('.')) : '';
+          const targetMod = findOwningModule(impPkg);
+          if (!targetMod || targetMod.basePackage === mod.basePackage) continue;
+          outboundModules.add(targetMod.moduleName);
+
+          if (
+            imp.startsWith(`${targetMod.basePackage}.internal.`) ||
+            impPkg === `${targetMod.basePackage}.internal`
+          ) {
+            violations.push({
+              kind: 'internal_access',
+              sourceModule: mod.moduleName,
+              targetModule: targetMod.moduleName,
+              importedType: imp,
+              file: relFile,
+              detail: `Module '${mod.moduleName}' imports internal type '${imp}' from module '${targetMod.moduleName}'.`,
+            });
+          } else if (
+            mod.allowedDependencies.length > 0 &&
+            !mod.allowedDependencies.some(
+              (a) =>
+                a === targetMod.moduleName ||
+                a.startsWith(`${targetMod.moduleName} ::`) ||
+                a === targetMod.basePackage
+            )
+          ) {
+            violations.push({
+              kind: 'disallowed_dependency',
+              sourceModule: mod.moduleName,
+              targetModule: targetMod.moduleName,
+              importedType: imp,
+              file: relFile,
+              detail: `Module '${mod.moduleName}' imports '${imp}' from '${targetMod.moduleName}', which is not listed in allowedDependencies=[${mod.allowedDependencies.join(', ')}].`,
+            });
+          }
+        }
+      }
+
+      return {
+        moduleName: mod.moduleName,
+        basePackage: mod.basePackage,
+        declarationKind: mod.declarationKind,
+        allowedDependencies: mod.allowedDependencies,
+        outboundModuleDependencies: [...outboundModules].sort(),
+        exposedTypeCount: exposedTypes.length,
+        internalTypeCount: internalTypes.length,
+        exposedTypes: exposedTypes.slice(0, 60),
+        internalTypes: internalTypes.slice(0, 60),
+        beans,
+        eventListeners,
+        file: mod.file,
+        line: mod.line,
+      };
+    });
+
+    const filteredModules = modFilter
+      ? moduleDetails.filter(
+          (m) =>
+            m.moduleName.toLowerCase().includes(modFilter) ||
+            m.basePackage.toLowerCase().includes(modFilter)
+        )
+      : moduleDetails;
+
+    const aiSummary =
+      allModules.length === 0
+        ? `SpringModulithDetected=${hasModulithDependency} | Modules=0 (no @ApplicationModule annotations or spring-modulith dependency found)`
+        : [
+            `SpringModulithDetected=${hasModulithDependency || allModules.length > 0} | RootPackage=${rootPkg || '(unknown)'} | Modules=${allModules.length} | BoundaryViolations=${violations.length}`,
+            ...filteredModules.map(
+              (m) =>
+                `- Module '${m.moduleName}' (${m.basePackage}, ${m.declarationKind}): ${m.exposedTypeCount} exposed, ${m.internalTypeCount} internal, deps=[${m.outboundModuleDependencies.join(', ')}]${m.allowedDependencies.length ? `, allowed=[${m.allowedDependencies.join(', ')}]` : ''}`
+            ),
+            ...violations.slice(0, 10).map((v) => `- VIOLATION [${v.kind}]: ${v.detail} (${v.file})`),
+          ].join('\n');
+
+    return {
+      aiSummary,
+      modulithDependencyDetected: hasModulithDependency,
+      rootPackage: rootPkg || undefined,
+      moduleCount: filteredModules.length,
+      violationCount: violations.length,
+      modules: filteredModules,
+      violations,
     };
   }
 

@@ -534,6 +534,7 @@ export function parseKotlinFile(
                 : ['GET'])
             : [kind];
         const subPath = extractArg(mapAnn.args, ['value', 'path']) ?? '';
+        const apiVersion = extractArg(mapAnn.args, ['version']);
         const fullPath = joinPaths(currentBasePath, subPath);
         const sigLookahead = lines.slice(i, Math.min(lines.length, i + 3)).join(' ');
         const isReactiveFun =
@@ -552,6 +553,7 @@ export function parseKotlinFile(
             methodLine: i,
             params,
             requestBodyType,
+            apiVersion,
             isReactive: isReactiveFun || undefined,
           });
         }
@@ -711,14 +713,16 @@ export function parseKotlinFile(
       : { isReactiveFile: false, exceptionHandlers: [], middlewares: [], webSockets: [], reactiveBlockingCalls: [] },
     outbound: shouldRunParser(featureFlags, 'outboundClients')
       ? parseOutboundClientFacts(uri, content)
-      : { clients: [], gatewayRoutes: [], refreshScopeBeans: [], noTimeoutWarnings: [] },
+      : { clients: [], httpServiceGroups: [], gatewayRoutes: [], refreshScopeBeans: [], noTimeoutWarnings: [] },
     messaging: shouldRunParser(featureFlags, 'messaging')
       ? parseMessagingFacts(uri, content)
       : { producers: [], consumers: [], txEventPhaseWarnings: [], hasKafkaErrorHandler: false },
     batch: shouldRunParser(featureFlags, 'batch') ? parseBatchFacts(uri, content) : { jobs: [], steps: [], components: [] },
     graphql: shouldRunParser(featureFlags, 'graphql') ? parseGraphQlCodeFacts(uri, content) : { operations: [] },
     grpc: shouldRunParser(featureFlags, 'grpc') ? parseGrpcCodeFacts(uri, content) : { services: [] },
-    springAi: shouldRunParser(featureFlags, 'springAi') ? parseSpringAiFacts(uri, content) : { components: [], blockingWarnings: [] },
+    springAi: shouldRunParser(featureFlags, 'springAi')
+      ? parseSpringAiFacts(uri, content)
+      : { components: [], blockingWarnings: [], inlineModels: [] },
     testSuite: shouldRunParser(featureFlags, 'testIntelligence') ? parseSpringTestFile(uri, content) : undefined,
   };
 }

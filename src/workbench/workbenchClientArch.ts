@@ -20,7 +20,6 @@ export function buildArchAndGraphScript(): string {
     const graphEmptyNoteEl = document.getElementById('graph-empty-note');
     const cycleBanner = document.getElementById('graph-cycle-banner');
     const legendBar = document.getElementById('graph-legend-bar');
-    const footerLegend = document.getElementById('graph-footer-legend');
 
     let latestGraph = { nodes: [], edges: [], cycles: [], focusBean: '', hasUiLayer: false, virtualThreadsEnabled: false };
     let showUiLayer = true;
@@ -414,8 +413,7 @@ export function buildArchAndGraphScript(): string {
             }
           },
           true
-        ),
-        mkBtn('Copy AI Context', () => vscode.postMessage({ type: 'copyAiContext', text: buildCompactGraphAiContext(node.id) }))
+        )
       );
       if (node.stereotype !== 'UI') {
         actions.append(
@@ -866,37 +864,25 @@ export function buildArchAndGraphScript(): string {
     colorModeEl.addEventListener('change', () => renderGraph(false));
     toggleUiBtn.addEventListener('click', () => {
       showUiLayer = !showUiLayer;
-      toggleUiBtn.textContent = showUiLayer ? 'UI Layer: ON' : 'UI Layer: OFF';
       toggleUiBtn.setAttribute('aria-pressed', String(showUiLayer));
       renderGraph(true);
     });
     toggleThreadsBtn.addEventListener('click', () => {
       showThreadsLayer = !showThreadsLayer;
-      toggleThreadsBtn.textContent = showThreadsLayer ? 'Threads & Pools: ON' : 'Threads & Pools: OFF';
       toggleThreadsBtn.setAttribute('aria-pressed', String(showThreadsLayer));
       renderGraph(true);
     });
     toggleDocsBtn.addEventListener('click', () => {
       showHoverDocs = !showHoverDocs;
-      toggleDocsBtn.textContent = showHoverDocs ? 'Hover Javadoc: ON' : 'Hover Javadoc: OFF';
       toggleDocsBtn.setAttribute('aria-pressed', String(showHoverDocs));
       if (!showHoverDocs) hideHoverCard();
     });
     toggleLegendBtn.addEventListener('click', () => {
       const next = legendBar.hidden;
-      legendBar.hidden = !next; footerLegend.hidden = !next;
-      toggleLegendBtn.textContent = next ? 'Legend: ON' : 'Legend: OFF';
+      legendBar.hidden = !next;
       toggleLegendBtn.setAttribute('aria-pressed', String(next));
     });
-    document.getElementById('graph-copy-ai').addEventListener('click', () => {
-      const pop = document.getElementById('graph-export-pop');
-      if (pop && pop.hidePopover) try { pop.hidePopover(); } catch {}
-      vscode.postMessage({ type: 'copyAiContext', text: buildCompactGraphAiContext(selectedBeanId || '') });
-      announceStatus('Copied Graph AI Context to clipboard');
-    });
     document.getElementById('graph-copy-mermaid').addEventListener('click', () => {
-      const pop = document.getElementById('graph-export-pop');
-      if (pop && pop.hidePopover) try { pop.hidePopover(); } catch {}
       const { nodes, edges } = getVisibleGraph();
       const lines = ['flowchart LR'];
       for (const n of nodes) lines.push('  ' + n.id + '["' + n.id + ' (@' + n.stereotype + ')"]');
@@ -940,33 +926,32 @@ export function buildArchAndGraphScript(): string {
 
       if (subView.arch === 'map') {
         const hero = document.createElement('div'); hero.className = 'hero-card';
+        const topRow = document.createElement('div'); topRow.className = 'row'; topRow.style.justifyContent = 'space-between';
+        const titleCol = document.createElement('div');
         const ht = document.createElement('strong'); ht.textContent = s.appName + '  (' + s.mainClass + ')';
-        const hd = document.createElement('div'); hd.className = 'muted'; hd.style.marginTop = '4px';
-        hd.textContent = s.beanCount + ' user beans • ' + (s.autoBeanCount || 0) + ' auto-created beans (' + (s.hasLiveBeans ? 'live' : 'inferred') + ') • ' + s.endpointCount + ' HTTP endpoints • port ' + s.port + (s.virtualThreads ? ' • ⚡ Virtual Threads' : '');
-        const btns = document.createElement('div'); btns.className = 'row'; btns.style.marginTop = '10px';
-        const walkBtn = document.createElement('button'); walkBtn.type = 'button'; walkBtn.className = 'primary'; walkBtn.textContent = 'Trace an HTTP Request →';
-        walkBtn.addEventListener('click', () => { subView.arch = 'request'; renderArchWorkspace(); });
-        const graphBtn = document.createElement('button'); graphBtn.type = 'button'; graphBtn.textContent = 'Interactive Bean Graph';
-        graphBtn.addEventListener('click', () => { subView.arch = 'graph'; renderArchWorkspace(); });
-        btns.append(walkBtn, graphBtn);
+        const hd = document.createElement('div'); hd.className = 'muted'; hd.style.marginTop = '2px';
+        hd.textContent = s.beanCount + ' user beans • ' + (s.autoBeanCount || 0) + ' auto-created (' + (s.hasLiveBeans ? 'live' : 'inferred') + ') • ' + s.endpointCount + ' endpoints • :' + s.port + (s.virtualThreads ? ' • ⚡VT' : '');
+        titleCol.append(ht, hd);
+        const rightBtns = document.createElement('div'); rightBtns.className = 'row';
         if (s.mainUri) {
           const mb = document.createElement('button'); mb.type = 'button'; mb.textContent = 'Open ' + s.mainClass;
           mb.addEventListener('click', () => vscode.postMessage({ type: 'jump', uri: s.mainUri, line: s.mainLine }));
-          btns.appendChild(mb);
+          rightBtns.appendChild(mb);
         }
-        const originBar = document.createElement('div'); originBar.className = 'sub-pills'; originBar.style.marginInlineStart = 'auto';
+        const originBar = document.createElement('div'); originBar.className = 'sub-pills';
         [
-          ['all', 'All Beans (' + (s.beanCount + (s.autoBeanCount || 0)) + ')'],
-          ['user', 'User-Created (' + s.beanCount + ')'],
-          ['auto', 'Auto-Created (' + (s.autoBeanCount || 0) + ')'],
+          ['all', 'All (' + (s.beanCount + (s.autoBeanCount || 0)) + ')'],
+          ['user', 'User (' + s.beanCount + ')'],
+          ['auto', 'Auto (' + (s.autoBeanCount || 0) + ')'],
         ].forEach(([modeKey, lbl]) => {
           const ob = document.createElement('button'); ob.type = 'button'; ob.textContent = lbl;
           if (appMapBeanOrigin === modeKey) ob.className = 'active';
           ob.addEventListener('click', () => { appMapBeanOrigin = modeKey; renderArchWorkspace(); });
           originBar.appendChild(ob);
         });
-        btns.appendChild(originBar);
-        hero.append(ht, hd, btns);
+        rightBtns.appendChild(originBar);
+        topRow.append(titleCol, rightBtns);
+        hero.appendChild(topRow);
         body.appendChild(hero);
 
         const grid = document.createElement('div'); grid.className = 'grid-auto';

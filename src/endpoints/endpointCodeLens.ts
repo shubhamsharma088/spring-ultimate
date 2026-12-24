@@ -24,10 +24,11 @@ export class EndpointCodeLensProvider implements vscode.CodeLensProvider {
     for (const ep of endpoints) {
       const range = new vscode.Range(ep.line, 0, ep.line, 0);
 
+      const verSuffix = ep.apiVersion ? ` [v${ep.apiVersion}]` : '';
       lenses.push(
         new vscode.CodeLens(range, {
-          title: `$(play) Run ${ep.httpMethod} ${ep.path}`,
-          tooltip: `Open Spring Ultimate HTTP Runner for ${ep.httpMethod} ${this.index.getBaseUrl()}${ep.path}`,
+          title: `$(play) Run ${ep.httpMethod} ${ep.path}${verSuffix}`,
+          tooltip: `Open Spring Ultimate HTTP Runner for ${ep.httpMethod} ${this.index.getBaseUrl()}${ep.path}${verSuffix}`,
           command: 'springUltimate.openHttpRunner',
           arguments: [ep],
         }),
@@ -106,19 +107,51 @@ export class EndpointCodeLensProvider implements vscode.CodeLensProvider {
 }
 
 export function buildCurlCommand(index: SpringIndex, endpoint: SpringEndpoint): string {
-  const baseUrl = index.getBaseUrl();
-  let resolvedPath = endpoint.path;
+  const baseUrl = index.getBaseUrl().replace(/\/+$/, '');
+  let resolvedPath = endpoint.path.startsWith('/') ? endpoint.path : `/${endpoint.path}`;
+  const cleanApiVersion = endpoint.apiVersion ? endpoint.apiVersion.replace(/\+$/, '').trim() : undefined;
+
+  if (cleanApiVersion && resolvedPath.includes('{version}')) {
+    resolvedPath = resolvedPath.replace(/\{version\}/g, cleanApiVersion);
+  }
 
   for (const p of endpoint.params.filter((x) => x.kind === 'path')) {
-    resolvedPath = resolvedPath.replace(`{${p.name}}`, p.defaultValue || `sample-${p.name}`);
+    if (p.name === 'version' && cleanApiVersion) {
+      resolvedPath = resolvedPath.replace(`{${p.name}}`, cleanApiVersion);
+    } else {
+      resolvedPath = resolvedPath.replace(`{${p.name}}`, p.defaultValue || `sample-${p.name}`);
+    }
   }
 
   const queryParams = endpoint.params
     .filter((x) => x.kind === 'query')
     .map((x) => `${encodeURIComponent(x.name)}=${encodeURIComponent(x.defaultValue || 'sample')}`);
 
+  const versionQueryParam =
+    index.resolveProperty('spring.mvc.apiversion.use.query-parameter') ||
+    index.resolveProperty('spring.webflux.apiversion.use.query-parameter');
+  const versionHeaderName =
+    index.resolveProperty('spring.mvc.apiversion.use.header') ||
+    index.resolveProperty('spring.webflux.apiversion.use.header');
+  const versionMediaParam =
+    index.resolveProperty('spring.mvc.apiversion.use.media-type-parameter') ||
+    index.resolveProperty('spring.webflux.apiversion.use.media-type-parameter');
+
+  const pathEmbeddedVersion = Boolean(endpoint.apiVersion && endpoint.path.includes('{version}'));
+  if (cleanApiVersion && !pathEmbeddedVersion && versionQueryParam) {
+    queryParams.push(`${encodeURIComponent(versionQueryParam)}=${encodeURIComponent(cleanApiVersion)}`);
+  }
+
   const fullUrl = `${baseUrl}${resolvedPath}${queryParams.length > 0 ? '?' + queryParams.join('&') : ''}`;
   const parts = [`curl -i -X ${endpoint.httpMethod} '${fullUrl}'`];
+
+  if (cleanApiVersion && !pathEmbeddedVersion && !versionQueryParam) {
+    if (versionMediaParam) {
+      parts.push(`-H 'Accept: application/json;${versionMediaParam}=${cleanApiVersion}'`);
+    } else {
+      parts.push(`-H '${versionHeaderName || 'API-Version'}: ${cleanApiVersion}'`);
+    }
+  }
 
   for (const h of endpoint.params.filter((x) => x.kind === 'header')) {
     parts.push(`-H '${h.name}: ${h.defaultValue || 'value'}'`);

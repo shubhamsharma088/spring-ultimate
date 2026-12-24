@@ -20,6 +20,7 @@ const EMPTY_WEB_PIPELINE: FileWebPipelineFacts = {
 };
 const EMPTY_OUTBOUND: FileOutboundFacts = {
   clients: [],
+  httpServiceGroups: [],
   gatewayRoutes: [],
   refreshScopeBeans: [],
   noTimeoutWarnings: [],
@@ -33,7 +34,7 @@ const EMPTY_MESSAGING: FileMessagingFacts = {
 const EMPTY_BATCH: FileBatchFacts = { jobs: [], steps: [], components: [] };
 const EMPTY_GRAPHQL: FileGraphQlFacts = { operations: [] };
 const EMPTY_GRPC: FileGrpcCodeFacts = { services: [] };
-const EMPTY_SPRING_AI: FileSpringAiFacts = { components: [], blockingWarnings: [] };
+const EMPTY_SPRING_AI: FileSpringAiFacts = { components: [], blockingWarnings: [], inlineModels: [] };
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'OPTIONS' | 'HEAD';
 
@@ -57,6 +58,7 @@ export interface SpringEndpoint {
   params: EndpointParam[];
   requestBodyType?: string;
   produces?: string;
+  apiVersion?: string;
   isReactive?: boolean;
 }
 
@@ -78,6 +80,7 @@ export interface SpringBeanDef {
   isPrimary?: boolean;
   docComment?: string;
   superTypes: string[];
+  qualifiers?: string[];
   uri: vscode.Uri;
   line: number;
   col: number;
@@ -944,6 +947,7 @@ export function parseJavaFile(
           mappedKind === 'REQUEST' ? extractRequestMethods(mappingAnn.args) : [mappedKind];
         const subPath = extractAnnotationStringArg(mappingAnn.args, ['value', 'path']) ?? '';
         const produces = extractAnnotationStringArg(mappingAnn.args, ['produces']);
+        const apiVersion = extractAnnotationStringArg(mappingAnn.args, ['version']);
         const fullPath = joinPaths(currentBasePath, subPath);
 
         const pathVarMatches = [...fullPath.matchAll(/\{([^}:]+)(?::[^}]+)?\}/g)];
@@ -974,6 +978,7 @@ export function parseJavaFile(
             params,
             requestBodyType,
             produces,
+            apiVersion,
             isReactive: isReactiveReturn || undefined,
           });
         }

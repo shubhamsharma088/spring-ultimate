@@ -548,6 +548,7 @@ export function buildVisualizerState(index: SpringIndex) {
     springAi: {
       components: ai.components.map((c) => ({ ...c, uri: c.uri.toString() })),
       blockingWarnings: ai.blockingWarnings.map((w) => ({ ...w, uri: w.uri.toString() })),
+      configuredModels: ai.configuredModels.map((m) => ({ ...m, uri: m.uri.toString() })),
     },
     testAudit: {
       ...testAudit,
@@ -555,6 +556,7 @@ export function buildVisualizerState(index: SpringIndex) {
     },
     modulith: {
       modules: modulith.modules.map((m) => ({ ...m, uri: m.uri.toString() })),
+      edges: modulith.edges,
       violations: modulith.violations.map((v) => ({ ...v, uri: v.uri.toString() })),
     },
     dependencies: index.getDependenciesExplorerModel(),

@@ -84,6 +84,10 @@ const SPRING_ANNOTATION_HELP: Record<string, string> = {
     'Spring Boot 3.1+ Testcontainers annotation that auto-wires container host/port/credentials without @DynamicPropertySource.',
   DirtiesContext:
     'Forces Spring TestContext to destroy and rebuild the cached ApplicationContext — avoid when possible to keep tests fast.',
+  ConditionalOnProperty:
+    'Conditionally registers this bean or @Configuration only when the specified Spring property matches the expected value (or is present).',
+  DependsOn:
+    'Forces Spring IoC to initialize the named bean(s) before creating this bean, even without a direct constructor/field injection dependency.',
 };
 
 export class SpringHoverProvider implements vscode.HoverProvider {
@@ -253,6 +257,18 @@ export class SpringHoverProvider implements vscode.HoverProvider {
       return new vscode.Hover(md);
     }
 
+    // 4c. @ConditionalOnProperty rich hover (resolved property values + ACTIVE/SKIPPED evaluation)
+    const condPropHover = this.tryBuildConditionalOnPropertyHover(document, position);
+    if (condPropHover) {
+      return condPropHover;
+    }
+
+    // 4d. @DependsOn rich hover (target beans, stereotypes, auto-created status & jump links)
+    const dependsOnHover = this.tryBuildDependsOnHover(document, position);
+    if (dependsOnHover) {
+      return dependsOnHover;
+    }
+
     // 5. Beginner-friendly Spring annotation hover (explains what Spring does behind the scenes)
     const wordRange = document.getWordRangeAtPosition(position, /@[A-Za-z0-9_]+/);
     if (wordRange) {
@@ -267,6 +283,188 @@ export class SpringHoverProvider implements vscode.HoverProvider {
       }
     }
 
+    return undefined;
+  }
+
+  private tryBuildConditionalOnPropertyHover(
+    document: vscode.TextDocument,
+    position: vscode.Position
+  ): vscode.Hover | undefined {
+    const block = this.extractAnnotationBlock(document, position.line, 'ConditionalOnProperty');
+    if (!block) return undefined;
+
+    const args = block.args;
+    const prefixMatch = args.match(/\bprefix\s*=\s*"([^"]*)"/);
+    const prefix = prefixMatch ? prefixMatch[1].replace(/\.+$/, '') : '';
+    const havingMatch = args.match(/\bhavingValue\s*=\s*"([^"]*)"/);
+    const havingValue = havingMatch?.[1];
+    const matchIfMissing = /\bmatchIfMissing\s*=\s*true\b/.test(args);
+
+    const names: string[] = [];
+    const arrayMatch = args.match(/\b(?:name|value)\s*=\s*\{([^}]*)\}/);
+    const singleNamedMatch = args.match(/\b(?:name|value)\s*=\s*"([^"]*)"/);
+    const extractStrs = (raw: string): string[] => {
+      const out: string[] = [];
+      const re = /"([^"]+)"/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(raw)) !== null) out.push(m[1]);
+      return out;
+    };
+
+    if (arrayMatch) {
+      names.push(...extractStrs(arrayMatch[1]));
+    } else if (singleNamedMatch) {
+      names.push(singleNamedMatch[1]);
+    } else {
+      // Positional string or array without named key (strip prefix/havingValue first)
+      const cleaned = args
+        .replace(/\bprefix\s*=\s*"[^"]*"/g, '')
+        .replace(/\bhavingValue\s*=\s*"[^"]*"/g, '');
+      names.push(...extractStrs(cleaned));
+    }
+
+    if (names.length === 0) return undefined;
+
+    const fullKeys = names.map((n) => (prefix ? `${prefix}.${n}` : n));
+    const activeProfile = this.index.getActiveProfile();
+    const evalRows = fullKeys.map((key) => {
+      const val = this.index.resolveProperty(key);
+      const defs = this.index.getPropertyDefinitions(key).filter((d) => d.rawValue !== '');
+      let matched: boolean;
+      let detail: string;
+      if (val === undefined) {
+        matched = matchIfMissing;
+        detail = matchIfMissing
+          ? `_(unset — \`matchIfMissing = true\`)_`
+          : `_(unset in profile \`${activeProfile}\`)_`;
+      } else if (havingValue !== undefined) {
+        matched = val.toLowerCase() === havingValue.toLowerCase();
+        detail = `\`${val}\` (expected \`${havingValue}\`)`;
+      } else {
+        matched = val.toLowerCase() !== 'false';
+        detail = `\`${val}\``;
+      }
+      return { key, val, defs, matched, detail };
+    });
+
+    const overallActive = evalRows.every((r) => r.matched);
+    const md = new vscode.MarkdownString(undefined, true);
+    md.isTrusted = true;
+    md.appendMarkdown(
+      `**Spring \`@ConditionalOnProperty\`** — ${overallActive ? '✅ **ACTIVE**' : '⏭️ **SKIPPED**'} _(profile: \`${activeProfile}\`)_\n\n`
+    );
+
+    for (const r of evalRows) {
+      md.appendMarkdown(`- ${r.matched ? '✅' : '⏭️'} \`${r.key}\` = ${r.detail}\n`);
+      for (const d of r.defs.slice(0, 4)) {
+        md.appendMarkdown(
+          `  - Defined in [${d.fileName}:${d.line + 1}](${jumpCmdUri(d.uri, d.line, d.startCol)}) _(profile: ${d.profile})_ = \`${d.rawValue}\`\n`
+        );
+      }
+    }
+    if (havingValue !== undefined || matchIfMissing) {
+      const flags: string[] = [];
+      if (havingValue !== undefined) flags.push(`havingValue = "${havingValue}"`);
+      if (matchIfMissing) flags.push('matchIfMissing = true');
+      md.appendMarkdown(`\nRule: \`${flags.join(', ')}\`\n`);
+    }
+    md.appendMarkdown(
+      `\n[$(layers) Switch Active Profile](command:springUltimate.switchProfile)  |  [$(layout) Open Workbench](command:springUltimate.openWorkbench)`
+    );
+
+    return new vscode.Hover(md);
+  }
+
+  private tryBuildDependsOnHover(
+    document: vscode.TextDocument,
+    position: vscode.Position
+  ): vscode.Hover | undefined {
+    const block = this.extractAnnotationBlock(document, position.line, 'DependsOn');
+    if (!block) return undefined;
+
+    const beanNames: string[] = [];
+    const re = /"([^"]+)"/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(block.args)) !== null) {
+      beanNames.push(m[1]);
+    }
+    if (beanNames.length === 0) return undefined;
+
+    const userBeans = this.index.getBeans();
+    const autoBeans = this.index.getAutoCreatedBeans();
+
+    const md = new vscode.MarkdownString(undefined, true);
+    md.isTrusted = true;
+    md.appendMarkdown(`**Spring \`@DependsOn\`** — Forces initialization order (${beanNames.length} bean${beanNames.length > 1 ? 's' : ''})\n\n`);
+
+    for (const name of beanNames) {
+      const matchedUser = userBeans.filter((b) => b.beanName === name || b.typeName === name);
+      if (matchedUser.length > 0) {
+        for (const b of matchedUser) {
+          md.appendMarkdown(
+            `- ✅ **\`${name}\`** — \`@${b.stereotype}\` [${b.typeName}:${b.line + 1}](${jumpCmdUri(b.uri, b.line, b.col)}) _(User-Created)_\n`
+          );
+        }
+        continue;
+      }
+      const matchedAuto = autoBeans.filter((ab) => ab.beanName === name || ab.typeName === name);
+      if (matchedAuto.length > 0) {
+        for (const ab of matchedAuto) {
+          const openArgs = encodeURIComponent(JSON.stringify([ab.fqn, ab.typeName, ab]));
+          md.appendMarkdown(
+            `- ✨ **\`${name}\`** — [${ab.typeName}](command:springUltimate.openBeanClass?${openArgs}) _(Auto-Created • ${ab.starterHint})_\n`
+          );
+        }
+        continue;
+      }
+      md.appendMarkdown(
+        `- ⚠️ **\`${name}\`** — _Not found in workspace or auto-config beans (may be registered dynamically or by a library)_\n`
+      );
+    }
+
+    return new vscode.Hover(md);
+  }
+
+  private extractAnnotationBlock(
+    document: vscode.TextDocument,
+    cursorLine: number,
+    annotationName: string
+  ): { startLine: number; endLine: number; args: string } | undefined {
+    const startSearch = Math.max(0, cursorLine - 4);
+    const annRe = new RegExp(`@${annotationName}\\s*\\(`);
+    for (let l = cursorLine; l >= startSearch; l--) {
+      const text = document.lineAt(l).text;
+      const m = annRe.exec(text);
+      if (!m) continue;
+      let depth = 0;
+      let started = false;
+      let args = '';
+      const maxEnd = Math.min(document.lineCount - 1, l + 6);
+      for (let cur = l; cur <= maxEnd; cur++) {
+        const lineStr = document.lineAt(cur).text;
+        const startIdx = cur === l ? m.index + m[0].length - 1 : 0;
+        for (let c = startIdx; c < lineStr.length; c++) {
+          const ch = lineStr[c];
+          if (ch === '(') {
+            depth++;
+            if (!started) {
+              started = true;
+              continue;
+            }
+          } else if (ch === ')') {
+            depth--;
+            if (depth === 0 && started) {
+              if (cursorLine >= l && cursorLine <= cur) {
+                return { startLine: l, endLine: cur, args };
+              }
+              return undefined;
+            }
+          }
+          if (started) args += ch;
+        }
+        if (started) args += ' ';
+      }
+    }
     return undefined;
   }
 

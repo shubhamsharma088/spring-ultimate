@@ -1,5 +1,7 @@
 import * as vscode from 'vscode';
+import * as fs from 'fs';
 import { SpringIndex } from '../index/springIndex';
+import { findInvalidSpelParamRefs } from '../navigation/springCodeHelpers';
 
 export const CODE_UNRESOLVED_PROP = 'spring-unresolved-property';
 export const CODE_DUPLICATE_ROUTE = 'spring-duplicate-route';
@@ -17,6 +19,8 @@ export const CODE_TX_IO_INSIDE = 'spring-tx-io-inside';
 export const CODE_GRAPHQL_N_PLUS_ONE = 'spring-graphql-n-plus-one';
 export const CODE_MODULITH_INTERNAL = 'spring-modulith-internal-import';
 export const CODE_AI_BLOCKING = 'spring-ai-blocking-call';
+export const CODE_AI_DEPRECATED_MODEL = 'spring-ai-deprecated-model';
+export const CODE_SPEL_UNKNOWN_PARAM = 'spring-spel-unknown-param';
 
 function normalizeRoutePath(routePath: string): string {
   return routePath.replace(/\{[^}]+\}/g, '{*}').replace(/\/+$/, '') || '/';
@@ -305,14 +309,50 @@ export class SpringDiagnosticsManager implements vscode.Disposable {
       const modulith = this.index.getModulithAudit();
       for (const v of modulith.violations) {
         const range = new vscode.Range(v.line, 0, v.line, 120);
-        const diag = new vscode.Diagnostic(
-          range,
-          `Spring Modulith boundary violation: '${v.sourceFile}' imports internal type '${v.importedType}' from module '${v.targetModule}'.`,
-          vscode.DiagnosticSeverity.Error
-        );
+        const msg =
+          v.kind === 'disallowed_dependency'
+            ? `Spring Modulith boundary violation: '${v.sourceFile}' imports '${v.importedType}' from module '${v.targetModule}', which is not in allowedDependencies.`
+            : `Spring Modulith boundary violation: '${v.sourceFile}' imports internal type '${v.importedType}' from module '${v.targetModule}'.`;
+        const diag = new vscode.Diagnostic(range, msg, vscode.DiagnosticSeverity.Error);
         diag.source = 'Spring Ultimate';
         diag.code = CODE_MODULITH_INTERNAL;
         pushDiag(v.uri, diag);
+      }
+    }
+
+    if (this.index.isFeatureActive('springAi')) {
+      for (const m of this.index.getSpringAiModel().configuredModels) {
+        if (!m.deprecatedReason) continue;
+        const range = new vscode.Range(m.line, 0, m.line, 120);
+        const diag = new vscode.Diagnostic(
+          range,
+          `Spring AI (${m.provider}): model '${m.modelId}' is deprecated/retired. ${m.deprecatedReason}`,
+          vscode.DiagnosticSeverity.Warning
+        );
+        diag.source = 'Spring Ultimate';
+        diag.code = CODE_AI_DEPRECATED_MODEL;
+        pushDiag(m.uri, diag);
+      }
+    }
+
+    // SpEL #paramName mismatch validation across @Cacheable/@CacheEvict/@PreAuthorize/etc. (#520)
+    for (const jf of this.index.getAllJavaFiles()) {
+      let content: string;
+      try {
+        content = fs.readFileSync(jf.uri.fsPath, 'utf8');
+      } catch {
+        continue;
+      }
+      for (const w of findInvalidSpelParamRefs(content)) {
+        const range = new vscode.Range(w.line, w.startCol, w.line, w.endCol);
+        const diag = new vscode.Diagnostic(
+          range,
+          `Unknown SpEL parameter '#${w.paramName}' in @${w.annotation} — declared method parameters are: ${w.availableParams.join(', ')}.`,
+          vscode.DiagnosticSeverity.Warning
+        );
+        diag.source = 'Spring Ultimate';
+        diag.code = CODE_SPEL_UNKNOWN_PARAM;
+        pushDiag(jf.uri, diag);
       }
     }
 

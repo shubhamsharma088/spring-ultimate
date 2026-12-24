@@ -39,6 +39,7 @@ export function buildWorkbenchHtml(
   <div class="wb-shell">
     <!-- Single Compact Sticky Top Bar (<12% viewport height) -->
     <header class="wb-header">
+      <h1 class="sr-only">Spring Ultimate Workbench</h1>
       <div class="wb-brand">
         <button id="wb-profile-btn" class="wb-profile-btn" type="button" title="Switch active Spring profile">
           <span id="wb-app-name">Spring Ultimate</span>
@@ -59,15 +60,15 @@ export function buildWorkbenchHtml(
         <button id="btn-copy-ai" class="primary" type="button" title="Copy token-efficient summary of the active view for agent chat">Copy AI</button>
         <span role="separator" aria-orientation="vertical"></span>
         <button id="btn-maximize-wb" type="button" aria-label="Maximize or restore Workbench width" title="Toggle full-screen Workbench width">⤢</button>
-        <button id="btn-more-menu" type="button" popovertarget="wb-more-pop" aria-label="More workbench actions" title="More workbench actions">⋯</button>
+        <button id="btn-more-menu" type="button" popovertarget="wb-more-pop" aria-haspopup="menu" aria-expanded="false" aria-label="More workbench actions" title="More workbench actions">⋯</button>
       </div>
 
-      <div id="wb-more-pop" popover="auto" class="wb-menu-pop">
-        <button id="btn-quick-http" type="button">Quick HTTP Drawer</button>
-        <button id="btn-select-module" type="button">Select Service / Module…</button>
-        <button id="btn-configure-features" type="button">Feature Flags (Auto / Disable)…</button>
-        <button id="btn-refresh" type="button">Refresh Workspace Index</button>
-        <button id="btn-pop-out" type="button">Pop Out to New Window ↗</button>
+      <div id="wb-more-pop" popover="auto" class="wb-menu-pop" role="menu" aria-label="More workbench actions">
+        <button id="btn-quick-http" type="button" role="menuitem">Quick HTTP Drawer</button>
+        <button id="btn-select-module" type="button" role="menuitem">Select Service / Module…</button>
+        <button id="btn-configure-features" type="button" role="menuitem">Feature Flags (Auto / Disable)…</button>
+        <button id="btn-refresh" type="button" role="menuitem">Refresh Workspace Index</button>
+        <button id="btn-pop-out" type="button" role="menuitem">Pop Out to New Window ↗</button>
       </div>
     </header>
 
@@ -108,27 +109,22 @@ export function buildWorkbenchHtml(
                 </div>
                 <span role="separator" aria-orientation="vertical"></span>
                 <div role="group" aria-label="Display and export">
-                  <button id="btn-graph-display" type="button" popovertarget="graph-display-pop" title="Configure graph layers and colors">Display ▾</button>
-                  <button id="btn-graph-export" type="button" popovertarget="graph-export-pop" title="Export graph for AI or Mermaid">Export ▾</button>
+                  <button id="btn-graph-display" type="button" popovertarget="graph-display-pop" aria-haspopup="menu" aria-expanded="false" title="Configure graph layers and colors">Display ▾</button>
+                  <button id="graph-copy-mermaid" type="button" title="Copy visible Bean Graph as Mermaid flowchart">Mermaid</button>
                   <button id="graph-clear-focus" type="button" hidden>Show Full Graph</button>
                 </div>
               </div>
             </div>
 
-            <div id="graph-display-pop" popover="auto" class="wb-menu-pop align-start">
+            <div id="graph-display-pop" popover="auto" class="wb-menu-pop align-start" aria-label="Graph display options">
               <select id="graph-color-mode" aria-label="Node color scheme">
                 <option value="stereotype">Color: Layer / Stereotype</option>
                 <option value="package">Color: Package</option>
               </select>
-              <button id="graph-toggle-ui" type="button" aria-pressed="true">UI Layer: ON</button>
-              <button id="graph-toggle-threads" type="button" aria-pressed="true">Threads &amp; Pools: ON</button>
-              <button id="graph-toggle-docs" type="button" aria-pressed="true">Hover Javadoc: ON</button>
-              <button id="graph-toggle-legend" type="button" aria-pressed="false">Legend: OFF</button>
-            </div>
-
-            <div id="graph-export-pop" popover="auto" class="wb-menu-pop align-start">
-              <button id="graph-copy-ai" type="button" class="primary">Copy AI Context (compact)</button>
-              <button id="graph-copy-mermaid" type="button">Copy Mermaid Flowchart</button>
+              <button id="graph-toggle-ui" type="button" aria-pressed="true">UI Layer</button>
+              <button id="graph-toggle-threads" type="button" aria-pressed="true">Threads &amp; Pools</button>
+              <button id="graph-toggle-docs" type="button" aria-pressed="true">Hover Javadoc</button>
+              <button id="graph-toggle-legend" type="button" aria-pressed="false">Legend</button>
             </div>
 
             <div id="graph-legend-bar" class="legend" hidden>
@@ -142,14 +138,14 @@ export function buildWorkbenchHtml(
               <span><span class="dot dot-pool"></span>Thread Pool</span>
               <span><span class="dot dot-channel"></span>Channel/Topic</span>
               <span><span class="dot dot-outbound"></span>Outbound Client</span>
-              <span>• Drag: move • Click: inspect • Dbl-click: jump • Scroll: zoom</span>
+              <span>• <code>in/out</code> links • <code>⚡VT</code> virtual thread • <code>🔒sync</code> lock • Drag: move • Click: inspect • Dbl-click: jump</span>
             </div>
 
             <div id="graph-cycle-banner" class="cycle-banner" hidden></div>
 
             <div id="graph-stage" class="graph-stage">
               <div id="canvas-wrap" class="canvas-wrap">
-                <svg id="graph-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+                <svg id="graph-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Interactive Spring Bean Dependency Graph"></svg>
                 <div id="graph-empty-note" class="graph-empty-note" hidden></div>
                 <div id="hover-card" class="hover-card" popover="hint"></div>
                 <div class="zoom-controls" role="toolbar" aria-orientation="vertical" focusgroup="toolbar wrap block" aria-label="Graph zoom controls" aria-controls="graph-svg">
@@ -161,15 +157,6 @@ export function buildWorkbenchHtml(
                 </div>
               </div>
               <aside id="inspector" class="graph-inspector vt-scope" hidden aria-label="Selected bean inspector"></aside>
-            </div>
-
-            <div id="graph-footer-legend" class="footer-legend" hidden>
-              <strong>Badges:</strong>
-              <span><code>in:N</code> consumers</span>
-              <span><code>out:M</code> targets</span>
-              <span><code>⚡VT</code> virtual thread</span>
-              <span><code>🔒sync</code> singleton lock</span>
-              <span><strong>Arrows:</strong> pink = UI, gold = thread hop, blue = in, green = out, red = cycle</span>
             </div>
           </div>
 
@@ -248,16 +235,18 @@ export function buildWorkbenchHtml(
                 <div id="http-single-status" class="status-strip" role="status" aria-live="polite">
                   Ready — press Send to execute request.
                 </div>
-                <div class="row">
-                  <button id="http-pin-baseline-btn" type="button">Pin Response as Diff Baseline</button>
-                  <button id="http-compare-diff-btn" type="button">Compare Diff (VS Code)</button>
-                  <span id="http-baseline-note" class="muted mono"></span>
-                </div>
                 <div class="field">
-                  <label for="http-response-body">Response Body</label>
-                  <pre id="http-response-body" class="http-resp-pre">(no response yet)</pre>
+                  <div class="row" style="justify-content: space-between;">
+                    <label for="http-response-body">Response Body</label>
+                    <div class="row">
+                      <span id="http-baseline-note" class="muted mono"></span>
+                      <button id="http-pin-baseline-btn" type="button" class="chip" title="Pin current response as diff baseline">Pin Baseline</button>
+                      <button id="http-compare-diff-btn" type="button" class="chip" title="Compare current response against pinned baseline in VS Code diff">Diff</button>
+                    </div>
+                  </div>
+                  <pre id="http-response-body" class="http-resp-pre" tabindex="0">(no response yet)</pre>
                 </div>
-                <details>
+                <details class="mwg-details">
                   <summary>Response Headers</summary>
                   <pre id="http-response-headers">(none)</pre>
                 </details>
@@ -280,7 +269,6 @@ export function buildWorkbenchHtml(
                 </div>
                 <div class="row">
                   <button id="http-burst-btn" class="primary" type="button">Run Burst Test</button>
-                  <button id="http-burst-copy-ai" type="button" hidden>Copy AI Summary</button>
                   <div class="checkbox-row">
                     <input id="http-burst-correlate" type="checkbox" checked />
                     <label for="http-burst-correlate">Correlate Actuator State</label>
@@ -341,13 +329,12 @@ export function buildWorkbenchHtml(
                 <div role="toolbar" focusgroup="toolbar wrap" aria-label="Log stream controls" aria-controls="log-list">
                   <div role="group" aria-label="Stream source">
                     <button id="log-btn-run-spring" class="primary" type="button" title="Attach if Spring Boot is already running, otherwise start it in an auto-attached terminal">▶ Start / Attach</button>
-                    <button id="log-btn-attach" type="button" title="Attach to an already running Spring Boot app, JVM, Actuator, Loki, or log file">Attach</button>
-                    <button id="btn-logs-source" type="button" popovertarget="logs-source-pop" title="Pick log source (Actuator, Loki, Docker, File)">Source ▾</button>
+                    <button id="btn-logs-source" type="button" popovertarget="logs-source-pop" aria-haspopup="menu" aria-expanded="false" title="Attach to running app or pick log source (Actuator, Loki, Docker, File)">Source ▾</button>
                   </div>
                   <span role="separator" aria-orientation="vertical"></span>
                   <div role="group" aria-label="Stream actions">
                     <button id="log-btn-terminal" type="button" title="Focus attached VS Code terminal" hidden>Terminal</button>
-                    <button id="log-btn-stop" type="button" title="Detach / stop active log stream">Detach</button>
+                    <button id="log-btn-stop" type="button" aria-disabled="true" title="Detach / stop active log stream">Detach</button>
                     <button id="log-btn-clear" type="button" title="Clear log buffer">Clear</button>
                     <button id="log-btn-export" class="logs-dock-hide" type="button" title="Export filtered logs to editor">Export</button>
                   </div>
@@ -356,11 +343,12 @@ export function buildWorkbenchHtml(
                        autocorrect="off" autocapitalize="none" spellcheck="false" />
               </div>
 
-              <div id="logs-source-pop" popover="auto" class="wb-menu-pop align-start">
-                <button id="log-btn-actuator-file" type="button">Actuator /logfile</button>
-                <button id="log-btn-loki" type="button" hidden>Loki Live</button>
-                <button id="log-btn-open-file" type="button">Tail Local File…</button>
-                <button id="log-btn-active-editor" type="button">Parse Active Editor Tab</button>
+              <div id="logs-source-pop" popover="auto" class="wb-menu-pop align-start" role="menu" aria-label="Log sources">
+                <button id="log-btn-attach" type="button" role="menuitem">Attach to Running App / JVM…</button>
+                <button id="log-btn-actuator-file" type="button" role="menuitem">Actuator /logfile</button>
+                <button id="log-btn-loki" type="button" role="menuitem" hidden>Loki Live</button>
+                <button id="log-btn-open-file" type="button" role="menuitem">Tail Local File…</button>
+                <button id="log-btn-active-editor" type="button" role="menuitem">Parse Active Editor Tab</button>
                 <select id="log-docker-select" aria-label="Docker Compose service" hidden></select>
               </div>
 
@@ -392,27 +380,18 @@ export function buildWorkbenchHtml(
 
           <div id="logs-detective-host" class="detective-host" hidden>
             <div class="card">
-              <div class="row" style="justify-content: space-between; margin-bottom: 8px;">
-                <div>
-                  <strong style="font-size: 0.98em;">🕵️ Stack Trace Detective &amp; Call-Journey Storyteller</strong>
-                  <div class="muted" style="font-size: 0.84em;">Turns walls of Java/Spring/Proxy stack frames into a whodunit root-cause map linked to your code &amp; connectors.</div>
-                </div>
-                <div class="row">
-                  <button id="st-copy-ai-btn" type="button" hidden>Copy AI Root-Cause Brief</button>
-                </div>
-              </div>
               <div class="row" style="margin-bottom: 8px;">
                 <select id="st-live-exc-select" aria-label="Pick exception from live logs" style="flex: 1;">
                   <option value="">Live Log Exceptions (none captured yet)...</option>
                 </select>
                 <div id="st-sample-btns" class="row"></div>
               </div>
-              <details id="st-paste-details" open>
-                <summary class="muted" style="cursor: pointer; font-size: 0.85em; margin-bottom: 6px;">Paste any Java / Spring stack trace (from terminal, CI, or Slack)</summary>
-                <div class="stack">
-                  <textarea id="st-paste-input" rows="5" placeholder="Paste any Java or Spring Boot stack trace here (including Caused by: chains)..." autocorrect="off" autocapitalize="none" spellcheck="false"></textarea>
+              <details id="st-paste-details" class="mwg-details" open>
+                <summary>Paste Java / Spring stack trace</summary>
+                <div class="stack" style="margin-top: 8px;">
+                  <textarea id="st-paste-input" rows="4" aria-label="Stack trace input" placeholder="Paste any Java or Spring Boot stack trace (including Caused by: chains)..." autocorrect="off" autocapitalize="none" spellcheck="false"></textarea>
                   <div class="row">
-                    <button id="st-analyze-btn" class="primary" type="button">🔍 Investigate Stack Trace</button>
+                    <button id="st-analyze-btn" class="primary" type="button">Investigate</button>
                     <button id="st-clear-btn" type="button">Clear</button>
                   </div>
                 </div>
@@ -486,7 +465,7 @@ export function buildWorkbenchHtml(
   <!-- PHASE 2: NON-MODAL DOCKABLE LIVE LOGS PANEL (<dialog popover="manual">) -->
   <dialog id="logs-dock" class="logs-dock" popover="manual" aria-labelledby="logs-dock-title">
     <div class="logs-dock-head">
-      <h2 id="logs-dock-title">Live Logs (Docked — workspace above stays interactive)</h2>
+      <h2 id="logs-dock-title">Live Logs</h2>
       <div class="row">
         <button id="logs-dock-expand" type="button" title="Expand live logs to full Logs tab without losing scroll or stream state">Full Tab ⤢</button>
         <button id="logs-dock-close" type="button" class="ghost" aria-label="Close docked logs">×</button>
@@ -515,6 +494,7 @@ export function buildWorkbenchHtml(
     let latestRadar = null;
     let latestJcmd = null;
     let latestJfr = null;
+    let latestActuatorInspect = null;
 
     let activeSection = initialRoute.section || 'arch';
     const subView = {
@@ -535,10 +515,14 @@ export function buildWorkbenchHtml(
     let simState = null;
     let simDom = null;
 
+    let lastAnnouncedStatus = '';
     function announceStatus(text) {
-      if (!liveStatusEl) return;
+      if (!liveStatusEl || !text) return;
+      let msg = text;
+      if (msg === lastAnnouncedStatus) msg += '\\u00A0';
+      lastAnnouncedStatus = msg;
       liveStatusEl.textContent = '';
-      requestAnimationFrame(() => { liveStatusEl.textContent = text; });
+      requestAnimationFrame(() => { liveStatusEl.textContent = msg; });
     }
 
     // Phase 3: Element-Scoped View Transitions (never blocks sticky headers or top-layer popovers)
@@ -791,7 +775,8 @@ export function buildWorkbenchHtml(
         }
 
         if (active) {
-          s.tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          try { s.tab.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' }); }
+          catch { s.tab.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
           if (moveFocus) s.tab.focus();
         }
       });
@@ -819,12 +804,12 @@ export function buildWorkbenchHtml(
       }
     });
 
-    // Reliable popover menu positioning: uses native CSS Anchor Positioning where anchored properly,
-    // and automatically falls back to fixed viewport coordinates if anchor positioning is unavailable or off-screen
+    // Reliable popover menu positioning + aria-expanded sync (Modern Web Guidance)
     document.querySelectorAll('[popover].wb-menu-pop').forEach((menu) => {
       menu.addEventListener('toggle', (ev) => {
-        if (ev.newState !== 'open') return;
         const trigger = document.querySelector('[popovertarget="' + menu.id + '"]');
+        if (trigger) trigger.setAttribute('aria-expanded', String(ev.newState === 'open'));
+        if (ev.newState !== 'open') return;
         if (!trigger) return;
         const cssAnchored = CSS.supports('position-area', 'block-end') && CSS.supports('anchor-name', '--a');
         if (cssAnchored) {
@@ -1057,12 +1042,14 @@ export function buildWorkbenchHtml(
         if (subView.concurrency === 'live') {
           const lines = ['# Live JVM Threads / jcmd / JFR (' + s.appName + ')'];
           if (latestRadar && latestRadar.online) {
-            lines.push('Actuator Threads (' + latestRadar.fetchedAt + '): total=' + latestRadar.totalThreads + ' RUN=' + (latestRadar.stateTotals.RUNNABLE || 0) + ' WAIT=' + (latestRadar.stateTotals.WAITING || 0) + ' TIMED=' + (latestRadar.stateTotals.TIMED_WAITING || 0) + ' BLK=' + (latestRadar.stateTotals.BLOCKED || 0));
+            lines.push('Thread Dump (' + (latestRadar.source || 'actuator') + ' @ ' + latestRadar.fetchedAt + '): total=' + latestRadar.totalThreads + ' RUN=' + (latestRadar.stateTotals.RUNNABLE || 0) + ' WAIT=' + (latestRadar.stateTotals.WAITING || 0) + ' TIMED=' + (latestRadar.stateTotals.TIMED_WAITING || 0) + ' BLK=' + (latestRadar.stateTotals.BLOCKED || 0));
+            if (latestRadar.dumpFilePath) lines.push('Temp File: ' + latestRadar.dumpFilePath);
             for (const c of (latestRadar.contention || []).slice(0, 6)) lines.push('- BLOCKED: ' + c.blockedThread + ' -> ' + c.lockName + ' held by ' + c.ownerThread);
+            for (const hs of (latestRadar.hotStacks || []).slice(0, 5)) lines.push('- HOTSPOT (' + hs.count + 'x ' + hs.state + '): ' + hs.frame);
           } else {
-            lines.push('Actuator Threads: not captured yet.');
+            lines.push('Thread Dump: not captured yet.');
           }
-          if (latestJcmd && latestJcmd.ok) lines.push('jcmd VT Dump (PID ' + latestJcmd.pid + '): ' + latestJcmd.totalThreads + ' threads across ' + latestJcmd.containers.length + ' containers');
+          if (latestJcmd && latestJcmd.ok) lines.push('jcmd VT Dump (PID ' + latestJcmd.pid + '): ' + latestJcmd.totalThreads + ' threads across ' + latestJcmd.containers.length + ' containers' + (latestJcmd.dumpFilePath ? ' (' + latestJcmd.dumpFilePath + ')' : ''));
           if (latestJfr && latestJfr.ok) lines.push('JFR Pinning (' + latestJfr.durationSec + 's): pinned=' + latestJfr.pinnedCount + ', monitor=' + latestJfr.monitorContentionCount);
           return lines.join('\\n');
         }
@@ -1222,6 +1209,11 @@ export function buildWorkbenchHtml(
       } else if (msg.type === 'liveSnapshot') {
         latestLive = msg.snap;
         if (activeSection === 'concurrency' && subView.concurrency === 'health') renderConcurrencyWorkspace();
+      } else if (msg.type === 'actuatorInspect') {
+        latestActuatorInspect = msg.payload;
+        subView.concurrency = 'health';
+        if (activeSection !== 'concurrency') selectSection('concurrency', false, false);
+        else renderConcurrencyWorkspace();
       } else if (msg.type === 'memoryPulse') {
         latestMemory = msg.pulse;
         if (activeSection === 'concurrency' && subView.concurrency === 'memory') renderConcurrencyWorkspace();
@@ -1271,7 +1263,6 @@ export function buildWorkbenchHtml(
       } else if (msg.type === 'burstResult') {
         const s = msg.summary;
         latestBurstSummary = s;
-        burstCopyAiBtn.hidden = false;
         burstStatusEl.textContent = '';
         const cls = s.failCount === 0 ? 'ok' : s.okCount > 0 ? 'warn' : 'err';
         burstStatusEl.append(makeStatusBadge(s.okCount + '/' + s.total + ' OK', cls), document.createTextNode('  Wall: ' + s.wallMs + ' ms  •  ' + s.rps + ' req/s  •  Statuses: ' + JSON.stringify(s.statusCounts)));
@@ -1288,56 +1279,51 @@ export function buildWorkbenchHtml(
 
         burstTimelineWrap.textContent = '';
         if (s.threadSnapshots && s.threadSnapshots.length > 0) {
-          const tHead = document.createElement('label'); tHead.textContent = 'Thread & Pool Snapshot Diff (Before → Mid-Burst → After)';
-          const tTable = document.createElement('table'); tTable.style.marginBottom = '10px';
-          const thead = document.createElement('thead'); const hr = document.createElement('tr');
-          ['Phase', 't (ms)', 'Threads', 'RUN / WAIT / TIMED / BLK', 'Pool Metrics & Lock Contention'].forEach((h) => { const th = document.createElement('th'); th.textContent = h; hr.appendChild(th); });
-          thead.appendChild(hr); tTable.appendChild(thead);
-          const tbody = document.createElement('tbody');
-          for (const snap of s.threadSnapshots) {
-            const tr = document.createElement('tr');
-            const c1 = document.createElement('td'); c1.textContent = snap.phase;
-            const c2 = document.createElement('td'); c2.textContent = snap.elapsedMs + ' ms';
-            const c3 = document.createElement('td'); c3.textContent = String(snap.totalThreads);
-            const c4 = document.createElement('td'); c4.textContent = snap.runnable + ' / ' + snap.waiting + ' / ' + snap.timedWaiting + ' / ' + snap.blocked;
-            if (snap.blocked > 0) c4.style.color = 'var(--red)';
-            const c5 = document.createElement('td');
-            const parts = Object.entries(snap.metrics || {}).map(([k, v]) => k + '=' + v);
-            for (const c of snap.contention || []) parts.push('BLOCKED: ' + c.blockedThread + ' -> ' + c.lockName.split('.').pop() + ' (by ' + c.ownerThread + ')');
-            c5.textContent = parts.join('  |  ') || '—';
-            tr.append(c1, c2, c3, c4, c5); tbody.appendChild(tr);
-          }
-          tTable.appendChild(tbody); burstTimelineWrap.append(tHead, tTable);
+          const tHead = document.createElement('h3'); tHead.style.marginBottom = '6px'; tHead.textContent = 'Thread & Pool Snapshot Diff (Before → Mid-Burst → After)';
+          const tWrap = mkResponsiveTable('Thread and pool snapshot diff', ['Phase', 't (ms)', 'Threads', 'RUN / WAIT / TIMED / BLK', 'Pool Metrics & Lock Contention'], (tbody, headers) => {
+            for (const snap of s.threadSnapshots) {
+              const tr = document.createElement('tr');
+              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.textContent = snap.phase;
+              const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.textContent = snap.elapsedMs + ' ms';
+              const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = String(snap.totalThreads);
+              const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.textContent = snap.runnable + ' / ' + snap.waiting + ' / ' + snap.timedWaiting + ' / ' + snap.blocked;
+              if (snap.blocked > 0) c4.style.color = 'var(--red)';
+              const c5 = document.createElement('td'); c5.dataset.label = headers[4];
+              const parts = Object.entries(snap.metrics || {}).map(([k, v]) => k + '=' + v);
+              for (const c of snap.contention || []) parts.push('BLOCKED: ' + c.blockedThread + ' -> ' + c.lockName.split('.').pop() + ' (by ' + c.ownerThread + ')');
+              c5.textContent = parts.join('  |  ') || '—';
+              tr.append(c1, c2, c3, c4, c5); tbody.appendChild(tr);
+            }
+          });
+          tWrap.style.marginBottom = '10px';
+          burstTimelineWrap.append(tHead, tWrap);
         }
         if (s.timeline && s.timeline.length > 0) {
-          const heading = document.createElement('label'); heading.textContent = 'Correlated Actuator State Timeline';
-          const tlTable = document.createElement('table'); const thead = document.createElement('thead'); const hr = document.createElement('tr');
-          ['Phase', 't (ms)', 'Actuator State Snapshot'].forEach((h) => { const th = document.createElement('th'); th.textContent = h; hr.appendChild(th); });
-          thead.appendChild(hr); tlTable.appendChild(thead);
-          const tbody = document.createElement('tbody');
-          for (const entry of s.timeline) {
-            const tr = document.createElement('tr');
-            const c1 = document.createElement('td'); c1.textContent = entry.phase;
-            const c2 = document.createElement('td'); c2.textContent = entry.elapsedMs + ' ms';
-            const c3 = document.createElement('td'); c3.textContent = Object.entries(entry.snapshot).map(([k, v]) => k + '=' + v).join('  |  ');
-            tr.append(c1, c2, c3); tbody.appendChild(tr);
-          }
-          tlTable.appendChild(tbody); burstTimelineWrap.append(heading, tlTable);
+          const heading = document.createElement('h3'); heading.style.marginBottom = '6px'; heading.textContent = 'Correlated Actuator State Timeline';
+          const tlWrap = mkResponsiveTable('Correlated Actuator state timeline', ['Phase', 't (ms)', 'Actuator State Snapshot'], (tbody, headers) => {
+            for (const entry of s.timeline) {
+              const tr = document.createElement('tr');
+              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.textContent = entry.phase;
+              const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.textContent = entry.elapsedMs + ' ms';
+              const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = Object.entries(entry.snapshot).map(([k, v]) => k + '=' + v).join('  |  ');
+              tr.append(c1, c2, c3); tbody.appendChild(tr);
+            }
+          });
+          burstTimelineWrap.append(heading, tlWrap);
         }
 
-        const table = document.createElement('table'); const thead = document.createElement('thead'); const headRow = document.createElement('tr');
-        ['#', 'Status', 'Latency', 'Response / Error'].forEach((h) => { const th = document.createElement('th'); th.textContent = h; headRow.appendChild(th); });
-        thead.appendChild(headRow); table.appendChild(thead);
-        const tbody = document.createElement('tbody');
-        for (const row of s.samples) {
-          const tr = document.createElement('tr');
-          const c1 = document.createElement('td'); c1.textContent = String(row.index);
-          const c2 = document.createElement('td'); c2.textContent = row.error ? 'ERR' : String(row.status);
-          const c3 = document.createElement('td'); c3.textContent = row.durationMs + ' ms';
-          const c4 = document.createElement('td'); c4.textContent = row.error || row.snippet || '';
-          tr.append(c1, c2, c3, c4); tbody.appendChild(tr);
-        }
-        table.appendChild(tbody); burstTableWrap.textContent = ''; burstTableWrap.appendChild(table);
+        burstTableWrap.textContent = '';
+        burstTableWrap.appendChild(mkResponsiveTable('Burst request samples', ['#', 'Status', 'Latency', 'Response / Error'], (tbody, headers) => {
+          s.samples.forEach((row, idx) => {
+            const tr = document.createElement('tr');
+            if (idx >= 12) tr.className = 'defer-row';
+            const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.textContent = String(row.index);
+            const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.textContent = row.error ? 'ERR' : String(row.status);
+            const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = row.durationMs + ' ms';
+            const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.textContent = row.error || row.snippet || '';
+            tr.append(c1, c2, c3, c4); tbody.appendChild(tr);
+          });
+        }));
       } else if (msg.type === 'sseStatus') {
         sseStatusEl.textContent = '';
         sseStatusEl.append(makeStatusBadge(msg.connected ? 'LIVE' : 'OFFLINE', msg.connected ? 'ok' : 'warn'), document.createTextNode(' ' + msg.message + ' (' + sseEvents.length + ' events)'));

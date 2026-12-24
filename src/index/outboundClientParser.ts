@@ -5,6 +5,7 @@ export interface OutboundClientMethod {
   httpMethod: string;
   path: string;
   methodName: string;
+  apiVersion?: string;
   line: number;
 }
 
@@ -16,7 +17,18 @@ export interface OutboundClientDef {
   isLoadBalanced?: boolean;
   fallback?: string;
   configuration?: string;
+  httpServiceGroup?: string;
+  apiVersion?: string;
   methods: OutboundClientMethod[];
+  uri: vscode.Uri;
+  line: number;
+}
+
+export interface HttpServiceGroupDef {
+  group: string;
+  types: string[];
+  basePackages: string[];
+  enclosingClass: string;
   uri: vscode.Uri;
   line: number;
 }
@@ -48,6 +60,7 @@ export interface ClientNoTimeoutWarning {
 
 export interface FileOutboundFacts {
   clients: OutboundClientDef[];
+  httpServiceGroups: HttpServiceGroupDef[];
   gatewayRoutes: GatewayRouteDef[];
   refreshScopeBeans: RefreshScopeBeanDef[];
   noTimeoutWarnings: ClientNoTimeoutWarning[];
@@ -101,17 +114,18 @@ const EXCHANGE_METHODS: Record<string, string> = {
 
 export function parseOutboundClientFacts(uri: vscode.Uri, content: string): FileOutboundFacts {
   const clients: OutboundClientDef[] = [];
+  const httpServiceGroups: HttpServiceGroupDef[] = [];
   const gatewayRoutes: GatewayRouteDef[] = [];
   const refreshScopeBeans: RefreshScopeBeanDef[] = [];
   const noTimeoutWarnings: ClientNoTimeoutWarning[] = [];
 
   // O(1) fast-path exit: skip files with no outbound HTTP client, Gateway, or Cloud Refresh constructs
   if (
-    !/(?:FeignClient|HttpExchange|GetExchange|PostExchange|PutExchange|DeleteExchange|PatchExchange|RestClient|WebClient|RestTemplate|RouteLocator|RefreshScope|LoadBalanced)/.test(
+    !/(?:FeignClient|HttpExchange|GetExchange|PostExchange|PutExchange|DeleteExchange|PatchExchange|ImportHttpServices|HttpServiceGroupConfigurer|RestClient|WebClient|RestTemplate|RouteLocator|RefreshScope|LoadBalanced)/.test(
       content
     )
   ) {
-    return { clients, gatewayRoutes, refreshScopeBeans, noTimeoutWarnings };
+    return { clients, httpServiceGroups, gatewayRoutes, refreshScopeBeans, noTimeoutWarnings };
   }
 
   const lines = content.split(/\r?\n/);
@@ -121,9 +135,9 @@ export function parseOutboundClientFacts(uri: vscode.Uri, content: string): File
   let activeDeclarativeClient: OutboundClientDef | undefined;
   let activeDeclarativeBasePath = '';
   let pendingFeign: { name: string; url: string; fallback?: string; config?: string; line: number } | undefined;
-  let pendingHttpExchange: { basePath: string; line: number } | undefined;
+  let pendingHttpExchange: { basePath: string; apiVersion?: string; line: number } | undefined;
   let pendingLoadBalanced = false;
-  let pendingMethodExchange: { httpMethod: string; path: string; line: number } | undefined;
+  let pendingMethodExchange: { httpMethod: string; path: string; apiVersion?: string; line: number } | undefined;
 
   const hasTimeoutConfigInFile =
     /\b(?:setConnectTimeout|setReadTimeout|connectTimeout|readTimeout|responseTimeout|ChannelOption\.CONNECT_TIMEOUT_MILLIS|ReadTimeoutHandler|SimpleClientHttpRequestFactory|JdkClientHttpRequestFactory|HttpComponentsClientHttpRequestFactory|ReactorClientHttpConnector|HttpClient\.create)\b/.test(
@@ -181,7 +195,39 @@ export function parseOutboundClientFacts(uri: vscode.Uri, content: string): File
       pendingFeign = { name, url, fallback, config, line: i };
     }
 
-    // @HttpExchange (class or method level)
+    // Spring Framework 7: @ImportHttpServices(group = "github", types = { GitHubClient.class })
+    if (/@ImportHttpServices\b/.test(trimmed)) {
+      const slice = lines.slice(i, Math.min(lines.length, i + 6)).join(' ');
+      const impM = slice.match(/@ImportHttpServices\s*\(([^)]*)\)/);
+      if (impM) {
+        const args = impM[1];
+        const group = extractNamedArg(args, ['group']) || 'default';
+        const types: string[] = [];
+        const typeRe = /([A-Za-z_]\w*)\.(?:class|java)/g;
+        let tm: RegExpExecArray | null;
+        while ((tm = typeRe.exec(args)) !== null) {
+          types.push(tm[1]);
+        }
+        const basePackages: string[] = [];
+        const pkgBlock = args.match(/\bbasePackages\s*=\s*(?:\{([^}]*)\}|"([^"]*)")/);
+        if (pkgBlock) {
+          const rawPkgs = pkgBlock[1] ?? `"${pkgBlock[2] ?? ''}"`;
+          const strRe = /"([^"]+)"/g;
+          let sm: RegExpExecArray | null;
+          while ((sm = strRe.exec(rawPkgs)) !== null) basePackages.push(sm[1]);
+        }
+        httpServiceGroups.push({
+          group,
+          types,
+          basePackages,
+          enclosingClass: currentClass,
+          uri,
+          line: i,
+        });
+      }
+    }
+
+    // @HttpExchange (class or method level, including Framework 7 version = "...")
     const exAnnM = trimmed.match(
       /@(HttpExchange|GetExchange|PostExchange|PutExchange|DeleteExchange|PatchExchange|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|RequestMapping)(?:\s*\(([^)]*)\))?/
     );
@@ -189,12 +235,14 @@ export function parseOutboundClientFacts(uri: vscode.Uri, content: string): File
       const annName = exAnnM[1];
       const args = exAnnM[2] ?? '';
       const pathVal = extractNamedArg(args, ['url', 'value', 'path']) ?? '';
+      const apiVer = extractNamedArg(args, ['version']);
       if (annName === 'HttpExchange' && !activeDeclarativeClient) {
-        pendingHttpExchange = { basePath: pathVal, line: i };
+        pendingHttpExchange = { basePath: pathVal, apiVersion: apiVer, line: i };
       } else if (activeDeclarativeClient) {
         pendingMethodExchange = {
           httpMethod: EXCHANGE_METHODS[annName] || 'HTTP',
           path: pathVal,
+          apiVersion: apiVer,
           line: i,
         };
       }
@@ -229,6 +277,7 @@ export function parseOutboundClientFacts(uri: vscode.Uri, content: string): File
           name: currentClass,
           targetServiceOrUrl: pendingHttpExchange.basePath || currentClass,
           enclosingClass: currentClass,
+          apiVersion: pendingHttpExchange.apiVersion,
           methods: [],
           uri,
           line: pendingHttpExchange.line,
@@ -250,6 +299,7 @@ export function parseOutboundClientFacts(uri: vscode.Uri, content: string): File
           httpMethod: pendingMethodExchange.httpMethod,
           path: combined,
           methodName: methM[1],
+          apiVersion: pendingMethodExchange.apiVersion || activeDeclarativeClient.apiVersion,
           line: pendingMethodExchange.line,
         });
         pendingMethodExchange = undefined;
@@ -378,6 +428,7 @@ export function parseOutboundClientFacts(uri: vscode.Uri, content: string): File
 
   return {
     clients,
+    httpServiceGroups,
     gatewayRoutes,
     refreshScopeBeans,
     noTimeoutWarnings,

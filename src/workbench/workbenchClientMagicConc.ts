@@ -8,6 +8,9 @@ export function buildMagicAndConcurrencyScript(): string {
     let liveCondSearchQuery = '';
     let iocBeanOrigin = 'all'; // 'all' | 'user' | 'auto'
     let iocBeanSearch = '';
+    let threadStateFilter = 'ALL'; // 'ALL' | 'RUNNABLE' | 'WAITING' | 'TIMED_WAITING' | 'BLOCKED'
+    let threadOnlyApp = false;
+    let threadSearchQuery = '';
 
     function getFilteredIocBeans() {
       if (!vizState) return [];
@@ -185,20 +188,28 @@ export function buildMagicAndConcurrencyScript(): string {
         renderIocTable();
         body.appendChild(orderCard);
 
-        const gCard = document.createElement('div'); gCard.className = 'card';
-        const gh = document.createElement('h2'); gh.textContent = 'Spring Annotations Linked to Your Repo';
-        gCard.appendChild(gh);
-        const gt = document.createElement('table'); const gb = document.createElement('tbody');
-        for (const item of vizState.annotationGuide) {
-          const tr = document.createElement('tr');
-          const c1 = document.createElement('td'); c1.className = 'mono'; c1.style.fontWeight = '700'; c1.textContent = item.name;
-          const c2 = document.createElement('td'); c2.textContent = item.plainEnglish;
-          const c3 = document.createElement('td');
-          if (item.count > 0 && item.exampleUri) c3.appendChild(mkPill(item.count + '×', () => vscode.postMessage({ type: 'jump', uri: item.exampleUri, line: item.exampleLine || 0 })));
-          else { c3.className = 'muted'; c3.textContent = '0'; }
-          tr.append(c1, c2, c3); gb.appendChild(tr);
-        }
-        gt.appendChild(gb); gCard.appendChild(gt); body.appendChild(gCard);
+        const usedAnnoCnt = (vizState.annotationGuide || []).filter((x) => x.count > 0).length;
+        const gDet = document.createElement('details'); gDet.className = 'mwg-details';
+        const gSum = document.createElement('summary');
+        gSum.append(
+          document.createTextNode('Spring Annotations Reference '),
+          mkBadge(usedAnnoCnt + ' used in repo', 'var(--blue)')
+        );
+        gDet.appendChild(gSum);
+        const gInner = document.createElement('div'); gInner.style.marginTop = '8px';
+        gInner.appendChild(mkResponsiveTable('Spring annotations used in repository', ['Annotation', 'Purpose', 'Occurrences'], (gb, headers) => {
+          for (const item of vizState.annotationGuide) {
+            const tr = document.createElement('tr');
+            const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.style.fontWeight = '700'; c1.textContent = item.name;
+            const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.textContent = item.plainEnglish;
+            const c3 = document.createElement('td'); c3.dataset.label = headers[2];
+            if (item.count > 0 && item.exampleUri) c3.appendChild(mkPill(item.count + '×', () => vscode.postMessage({ type: 'jump', uri: item.exampleUri, line: item.exampleLine || 0 })));
+            else { c3.className = 'muted'; c3.textContent = '0'; }
+            tr.append(c1, c2, c3); gb.appendChild(tr);
+          }
+        }));
+        gDet.appendChild(gInner);
+        body.appendChild(gDet);
 
         // Adaptive Feature Detection & Toggle Overview (Modern Web Guidance <details>)
         if (vizState.features && vizState.features.length) {
@@ -242,11 +253,8 @@ export function buildMagicAndConcurrencyScript(): string {
         }
       } else if (subView.magic === 'conditions') {
         const card = document.createElement('div'); card.className = 'card';
-        const head = document.createElement('div'); head.className = 'row'; head.style.justifyContent = 'space-between'; head.style.marginBottom = '10px';
-        const h2 = document.createElement('h2'); h2.style.margin = '0'; h2.textContent = 'Active Profile: "' + m.activeProfile + '" — @Profile & @ConditionalOn* Matrix';
-        const swBtn = document.createElement('button'); swBtn.type = 'button'; swBtn.textContent = 'Switch Profile…';
-        swBtn.addEventListener('click', () => vscode.postMessage({ type: 'switchProfile' }));
-        head.append(h2, swBtn); card.appendChild(head);
+        const h2 = document.createElement('h2'); h2.textContent = 'Active Profile: "' + m.activeProfile + '" — @Profile & @ConditionalOn* Matrix';
+        card.appendChild(h2);
 
         if (!m.conditions.length) {
           const p = document.createElement('div'); p.className = 'muted';
@@ -308,22 +316,20 @@ export function buildMagicAndConcurrencyScript(): string {
           p.textContent = 'No SecurityFilterChain, requestMatchers, or @PreAuthorize/@Secured rules detected in this workspace.';
           card.appendChild(p);
         } else {
-          const tbl = document.createElement('table'); const thead = document.createElement('thead'); const hr = document.createElement('tr');
-          ['Kind', 'Route / Method', 'Access Policy', 'Declared In'].forEach((h) => { const th = document.createElement('th'); th.textContent = h; hr.appendChild(th); });
-          thead.appendChild(hr); tbl.appendChild(thead);
-          const tb = document.createElement('tbody');
-          for (const r of m.securityRules) {
-            const tr = document.createElement('tr'); tr.style.cursor = 'pointer';
-            tr.addEventListener('click', () => vscode.postMessage({ type: 'jump', uri: r.uri, line: r.line }));
-            const c1 = document.createElement('td'); c1.textContent = r.kind;
-            const c2 = document.createElement('td'); c2.className = 'mono'; c2.textContent = r.pattern;
-            const c3 = document.createElement('td');
-            const color = /permitAll/i.test(r.access) ? 'var(--green)' : /denyAll/i.test(r.access) ? 'var(--red)' : 'var(--blue)';
-            c3.appendChild(mkBadge(r.access, color));
-            const c4 = document.createElement('td'); c4.className = 'mono muted'; c4.textContent = r.enclosingClass + ':' + (r.line + 1);
-            tr.append(c1, c2, c3, c4); tb.appendChild(tr);
-          }
-          tbl.appendChild(tb); card.appendChild(tbl);
+          card.appendChild(mkResponsiveTable('Spring Security filter chain and access rules', ['Kind', 'Route / Method', 'Access Policy', 'Declared In'], (tb, headers) => {
+            m.securityRules.forEach((r, idx) => {
+              const tr = document.createElement('tr'); tr.style.cursor = 'pointer';
+              if (idx >= 12) tr.className = 'defer-row';
+              tr.addEventListener('click', () => vscode.postMessage({ type: 'jump', uri: r.uri, line: r.line }));
+              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.textContent = r.kind;
+              const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.className = 'mono'; c2.textContent = r.pattern;
+              const c3 = document.createElement('td'); c3.dataset.label = headers[2];
+              const color = /permitAll/i.test(r.access) ? 'var(--green)' : /denyAll/i.test(r.access) ? 'var(--red)' : 'var(--blue)';
+              c3.appendChild(mkBadge(r.access, color));
+              const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.className = 'mono muted'; c4.textContent = r.enclosingClass + ':' + (r.line + 1);
+              tr.append(c1, c2, c3, c4); tb.appendChild(tr);
+            });
+          }));
         }
         body.appendChild(card);
       } else if (subView.magic === 'jpa') {
@@ -459,7 +465,7 @@ export function buildMagicAndConcurrencyScript(): string {
             }));
           }
           if (ob.gatewayRoutes.length) {
-            const gwh = document.createElement('h4'); gwh.style.marginTop = '12px'; gwh.textContent = 'Spring Cloud Gateway Routes';
+            const gwh = document.createElement('h3'); gwh.style.marginTop = '12px'; gwh.style.marginBottom = '6px'; gwh.textContent = 'Spring Cloud Gateway Routes';
             obCard.appendChild(gwh);
             obCard.appendChild(mkResponsiveTable('Spring Cloud Gateway routes', ['Route ID', 'Predicates', 'Target URI', 'Filters'], (tb, headers) => {
               for (const r of ob.gatewayRoutes) {
@@ -544,11 +550,24 @@ export function buildMagicAndConcurrencyScript(): string {
           body.appendChild(bCard);
         }
 
-        // 2. Spring AI Pipeline & Tools
-        if (ai.components.length || ai.blockingWarnings.length) {
+        // 2. Spring AI Pipeline, Configured Models & Tools
+        const aiModels = ai.configuredModels || [];
+        if (ai.components.length || ai.blockingWarnings.length || aiModels.length) {
           const aiCard = document.createElement('div'); aiCard.className = 'card';
-          const aih = document.createElement('h2'); aih.textContent = 'Spring AI Pipeline, Advisors & @Tool Functions (' + ai.components.length + ')';
+          const aih = document.createElement('h2');
+          aih.textContent = 'Spring AI Models (' + aiModels.length + '), Pipeline & @Tool Functions (' + ai.components.length + ')';
           aiCard.appendChild(aih);
+          if (aiModels.length) {
+            const mw = document.createElement('div'); mw.className = 'pill-wrap'; mw.style.marginBottom = '10px';
+            for (const m of aiModels) {
+              const label = '🤖 ' + m.provider + ' • ' + m.modelId + ' [' + m.kind + ']' + (m.deprecatedReason ? ' ⚠deprecated' : '');
+              const tip = (m.propertyKey ? m.propertyKey + ' — ' : 'Code — ') + (m.deprecatedReason || 'Click to jump to configuration');
+              const pill = mkPill(label, () => vscode.postMessage({ type: 'jump', uri: m.uri, line: m.line }), tip);
+              if (m.deprecatedReason) pill.style.borderColor = 'var(--orange)';
+              mw.appendChild(pill);
+            }
+            aiCard.appendChild(mw);
+          }
           for (const w of ai.blockingWarnings) {
             const c = document.createElement('div'); c.className = 'callout warn'; c.style.marginBottom = '8px';
             c.textContent = '⚠ ' + w.expression + ' inside ' + w.context + ' method ' + w.enclosingClass + '.' + w.methodName + '()';
@@ -623,15 +642,146 @@ export function buildMagicAndConcurrencyScript(): string {
         }
         body.appendChild(tCard);
 
-        // 5. Spring Modulith Modules
-        const mod = vizState.modulith || { modules: [], violations: [] };
+        // 5. Spring Modulith Modules & Interactive Architecture Diagram (#2017)
+        const mod = vizState.modulith || { modules: [], edges: [], violations: [] };
         if (mod.modules.length) {
           const mCard = document.createElement('div'); mCard.className = 'card';
-          const mh = document.createElement('h2'); mh.textContent = 'Spring Modulith Boundaries (' + mod.modules.length + ' modules • ' + mod.violations.length + ' violations)';
-          mCard.appendChild(mh);
-          const pw = document.createElement('div'); pw.className = 'pill-wrap';
-          for (const md of mod.modules) pw.appendChild(mkPill('@ApplicationModule ' + md.moduleName + ' (' + md.basePackage + ')', () => vscode.postMessage({ type: 'jump', uri: md.uri, line: md.line })));
-          mCard.appendChild(pw);
+          const mHead = document.createElement('div'); mHead.className = 'row'; mHead.style.justifyContent = 'space-between'; mHead.style.marginBottom = '8px';
+          const mh = document.createElement('h2'); mh.style.margin = '0';
+          mh.textContent = 'Spring Modulith Architecture (' + mod.modules.length + ' modules • ' + (mod.edges || []).length + ' dependencies • ' + mod.violations.length + ' violations)';
+          const mCopy = document.createElement('button'); mCopy.type = 'button'; mCopy.textContent = 'Copy Mermaid';
+          mCopy.addEventListener('click', () => {
+            const mLines = ['flowchart LR'];
+            for (const md of mod.modules) {
+              const id = md.moduleName.replace(/[^A-Za-z0-9_]/g, '_');
+              mLines.push('  ' + id + '["' + md.moduleName + ' (' + (md.exposedCount || 0) + ' API / ' + (md.internalCount || 0) + ' internal)"]' );
+            }
+            for (const e of (mod.edges || [])) {
+              const f = e.from.replace(/[^A-Za-z0-9_]/g, '_');
+              const t = e.to.replace(/[^A-Za-z0-9_]/g, '_');
+              const arrow = e.violation ? '-. "⚠ ' + e.violation + ' (' + e.count + ')" .->' : '-->|' + e.count + '|';
+              mLines.push('  ' + f + ' ' + arrow + ' ' + t);
+            }
+            vscode.postMessage({ type: 'copyText', text: mLines.join('\\n'), label: 'Spring Modulith Mermaid diagram' });
+            announceStatus('Copied Spring Modulith Mermaid diagram');
+          });
+          mHead.append(mh, mCopy);
+          mCard.appendChild(mHead);
+
+          // Theme-aware, keyboard-accessible SVG Module Dependency Diagram
+          const ns = 'http://www.w3.org/2000/svg';
+          const mods = mod.modules;
+          const cols = Math.min(4, Math.max(1, mods.length));
+          const boxW = 196, boxH = 62, gapX = 56, gapY = 48, pad = 20;
+          const rows = Math.ceil(mods.length / cols);
+          const svgW = pad * 2 + cols * boxW + (cols - 1) * gapX;
+          const svgH = pad * 2 + rows * boxH + (rows - 1) * gapY + 10;
+          const svg = document.createElementNS(ns, 'svg');
+          svg.setAttribute('viewBox', '0 0 ' + svgW + ' ' + svgH);
+          svg.setAttribute('role', 'img');
+          svg.setAttribute('aria-label', 'Spring Modulith dependency diagram with ' + mods.length + ' modules and ' + (mod.edges || []).length + ' dependencies');
+          svg.style.width = '100%';
+          svg.style.maxHeight = '320px';
+          svg.style.display = 'block';
+          svg.style.marginBottom = mod.violations.length ? '10px' : '0';
+          svg.style.background = 'var(--surface)';
+          svg.style.border = '1px solid var(--border-soft)';
+          svg.style.borderRadius = '8px';
+
+          const defs = document.createElementNS(ns, 'defs');
+          const mkMarker = (id, fill) => {
+            const mk = document.createElementNS(ns, 'marker');
+            mk.setAttribute('id', id); mk.setAttribute('markerWidth', '8'); mk.setAttribute('markerHeight', '8');
+            mk.setAttribute('refX', '7'); mk.setAttribute('refY', '4'); mk.setAttribute('orient', 'auto');
+            const p = document.createElementNS(ns, 'path'); p.setAttribute('d', 'M0,1 L7,4 L0,7 Z'); p.setAttribute('fill', fill);
+            mk.appendChild(p); return mk;
+          };
+          defs.append(mkMarker('modArrowOk', 'var(--green)'), mkMarker('modArrowErr', 'var(--red)'));
+          svg.appendChild(defs);
+
+          const posByName = {};
+          mods.forEach((md, idx) => {
+            const col = idx % cols;
+            const row = Math.floor(idx / cols);
+            const x = pad + col * (boxW + gapX);
+            const y = pad + row * (boxH + gapY);
+            posByName[md.moduleName] = { x, y, cx: x + boxW / 2, cy: y + boxH / 2, md };
+          });
+
+          // Draw dependency edges first
+          for (const e of (mod.edges || [])) {
+            const src = posByName[e.from];
+            const dst = posByName[e.to];
+            if (!src || !dst) continue;
+            const dx = dst.cx - src.cx;
+            const dy = dst.cy - src.cy;
+            const x1 = src.cx + (Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? boxW / 2 : -boxW / 2) : 0);
+            const y1 = src.cy + (Math.abs(dy) > Math.abs(dx) ? (dy > 0 ? boxH / 2 : -boxH / 2) : 0);
+            const x2 = dst.cx - (Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? boxW / 2 : -boxW / 2) : 0);
+            const y2 = dst.cy - (Math.abs(dy) > Math.abs(dx) ? (dy > 0 ? boxH / 2 : -boxH / 2) : 0);
+            const mx = (x1 + x2) / 2;
+            const my = (y1 + y2) / 2 - (Math.abs(dy) < 10 ? 18 : 0);
+            const pathEl = document.createElementNS(ns, 'path');
+            pathEl.setAttribute('d', 'M ' + x1 + ' ' + y1 + ' Q ' + mx + ' ' + my + ' ' + x2 + ' ' + y2);
+            pathEl.setAttribute('fill', 'none');
+            pathEl.setAttribute('stroke', e.violation ? 'var(--red)' : 'var(--green)');
+            pathEl.setAttribute('stroke-width', e.violation ? '2.2' : '1.6');
+            if (e.violation) pathEl.setAttribute('stroke-dasharray', '5,3');
+            pathEl.setAttribute('marker-end', e.violation ? 'url(#modArrowErr)' : 'url(#modArrowOk)');
+            const eTitle = document.createElementNS(ns, 'title');
+            eTitle.textContent = e.from + ' → ' + e.to + ' (' + e.count + (e.violation ? ', violation: ' + e.violation : '') + ')';
+            pathEl.appendChild(eTitle);
+            svg.appendChild(pathEl);
+          }
+
+          // Draw keyboard-accessible module boxes (replaces duplicate module pill list)
+          mods.forEach((md) => {
+            const p = posByName[md.moduleName];
+            const hasViolation = mod.violations.some((v) => v.targetModule === md.moduleName || v.sourcePackage.startsWith(md.basePackage));
+            const g = document.createElementNS(ns, 'g');
+            g.setAttribute('class', 'modulith-node');
+            g.setAttribute('role', 'button');
+            g.setAttribute('tabindex', '0');
+            g.setAttribute('aria-label', (md.declarationKind === 'explicit' ? '@ApplicationModule ' : 'Module ') + md.moduleName + ' (' + md.basePackage + '), ' + (md.exposedCount || 0) + ' API, ' + (md.internalCount || 0) + ' internal');
+            const jumpToMod = () => vscode.postMessage({ type: 'jump', uri: md.uri, line: md.line });
+            g.addEventListener('click', jumpToMod);
+            g.addEventListener('keydown', (ev) => {
+              if (ev.key === 'Enter') { ev.preventDefault(); jumpToMod(); }
+              else if (ev.key === ' ') { ev.preventDefault(); }
+            });
+            g.addEventListener('keyup', (ev) => {
+              if (ev.key === ' ') jumpToMod();
+            });
+            const mTitle = document.createElementNS(ns, 'title');
+            mTitle.textContent = md.basePackage + ' — Click or press Enter to jump';
+            const rect = document.createElementNS(ns, 'rect');
+            rect.setAttribute('x', String(p.x)); rect.setAttribute('y', String(p.y));
+            rect.setAttribute('width', String(boxW)); rect.setAttribute('height', String(boxH));
+            rect.setAttribute('rx', '8');
+            rect.setAttribute('fill', 'var(--surface-alt)');
+            rect.setAttribute('stroke', hasViolation ? 'var(--red)' : md.declarationKind === 'explicit' ? 'var(--blue)' : 'var(--border)');
+            rect.setAttribute('stroke-width', '1.6');
+            const t1 = document.createElementNS(ns, 'text');
+            t1.setAttribute('x', String(p.x + 12)); t1.setAttribute('y', String(p.y + 24));
+            t1.setAttribute('fill', 'var(--fg)'); t1.setAttribute('font-size', '12.5'); t1.setAttribute('font-weight', '700');
+            t1.textContent = md.moduleName + (md.declarationKind === 'explicit' ? ' ★' : '');
+            const t2 = document.createElementNS(ns, 'text');
+            t2.setAttribute('x', String(p.x + 12)); t2.setAttribute('y', String(p.y + 44));
+            t2.setAttribute('fill', 'var(--muted)'); t2.setAttribute('font-size', '10.5');
+            t2.textContent = (md.exposedCount || 0) + ' API • ' + (md.internalCount || 0) + ' internal';
+            g.append(mTitle, rect, t1, t2);
+            svg.appendChild(g);
+          });
+          mCard.appendChild(svg);
+
+          for (const v of mod.violations.slice(0, 8)) {
+            const c = document.createElement('button'); c.type = 'button'; c.className = 'callout warn';
+            c.style.width = '100%'; c.style.textAlign = 'start'; c.style.marginBottom = '6px';
+            c.textContent = '⚠ [' + (v.kind || 'violation') + '] ' + v.sourceFile + ' → ' + v.importedType + ' (module ' + v.targetModule + ')';
+            c.addEventListener('click', () => vscode.postMessage({ type: 'jump', uri: v.uri, line: v.line }));
+            mCard.appendChild(c);
+          }
+
           body.appendChild(mCard);
         }
       }
@@ -639,37 +789,35 @@ export function buildMagicAndConcurrencyScript(): string {
 
     function renderDependenciesExplorer(body, depModel) {
       const cats = vizState.libCategories || {};
-      const hero = document.createElement('div'); hero.className = 'hero-card';
+      const hero = document.createElement('div'); hero.className = 'card';
       const topRow = document.createElement('div'); topRow.className = 'row'; topRow.style.justifyContent = 'space-between';
-      const titleBox = document.createElement('div');
-      const ht = document.createElement('strong'); ht.textContent = '📦 Java & Spring Dependencies & Connectors Explorer';
-      const hd = document.createElement('div'); hd.className = 'muted'; hd.style.marginTop = '3px';
+      const hd = document.createElement('div'); hd.className = 'muted';
       const metaBits = [
         depModel.projectDeps.length + ' workspace deps',
-        depModel.catalog.length + ' ecosystem field-guide profiles',
+        depModel.catalog.length + ' catalog profiles',
       ];
       if (depModel.springBootVersion) metaBits.push('Spring Boot ' + depModel.springBootVersion);
       if (depModel.javaVersion) metaBits.push('Java ' + depModel.javaVersion);
       if (depModel.buildTools && depModel.buildTools.length) metaBits.push(depModel.buildTools.join(' + ').toUpperCase());
       hd.textContent = metaBits.join(' • ');
-      titleBox.append(ht, hd);
 
-      const modeBtns = document.createElement('div'); modeBtns.className = 'row';
+      const modeBtns = document.createElement('div'); modeBtns.className = 'sub-pills';
       const projBtn = document.createElement('button'); projBtn.type = 'button';
-      projBtn.className = depViewMode === 'project' ? 'primary' : '';
+      projBtn.className = depViewMode === 'project' ? 'active' : '';
       projBtn.textContent = 'My Project (' + depModel.projectDeps.length + ')';
       projBtn.addEventListener('click', () => { depViewMode = 'project'; depCategoryFilter = 'all'; renderMagicWorkspace(); });
 
       const guideBtn = document.createElement('button'); guideBtn.type = 'button';
-      guideBtn.className = depViewMode === 'guide' ? 'primary' : '';
-      guideBtn.textContent = 'Field Guide (' + depModel.catalog.length + ' Libs & Connectors)';
+      guideBtn.className = depViewMode === 'guide' ? 'active' : '';
+      guideBtn.textContent = 'Field Guide (' + depModel.catalog.length + ')';
       guideBtn.addEventListener('click', () => { depViewMode = 'guide'; depCategoryFilter = 'all'; renderMagicWorkspace(); });
       modeBtns.append(projBtn, guideBtn);
-      topRow.append(titleBox, modeBtns);
+      topRow.append(hd, modeBtns);
 
       // Search + Category Ribbon
-      const controls = document.createElement('div'); controls.className = 'row'; controls.style.marginTop = '10px';
+      const controls = document.createElement('div'); controls.className = 'row'; controls.style.marginTop = '8px';
       const searchIn = document.createElement('input'); searchIn.type = 'search'; searchIn.style.flex = '1';
+      searchIn.setAttribute('aria-label', 'Search dependencies and connectors');
       searchIn.placeholder = 'Search library, connector, protocol (HTTP, JDBC, Kafka, Redis, AOP), gotcha, or exception...';
       searchIn.value = depSearchQuery;
       controls.appendChild(searchIn);
@@ -1104,13 +1252,18 @@ export function buildMagicAndConcurrencyScript(): string {
       } else if (subView.concurrency === 'live') {
         const card = document.createElement('div'); card.className = 'card';
         const bar = document.createElement('div'); bar.className = 'row'; bar.style.marginBottom = '10px';
-        const rBtn = document.createElement('button'); rBtn.type = 'button'; rBtn.className = 'primary'; rBtn.textContent = 'Refresh Actuator Threads';
-        rBtn.addEventListener('click', () => vscode.postMessage({ type: 'refreshThreads' }));
-        const jBtn = document.createElement('button'); jBtn.id = 'btn-jcmd-vt'; jBtn.type = 'button'; jBtn.textContent = '⚡ Virtual Thread Tree (jcmd)';
+        const capBtn = document.createElement('button'); capBtn.id = 'btn-capture-td'; capBtn.type = 'button'; capBtn.className = 'primary';
+        capBtn.textContent = 'Capture Thread Dump';
+        capBtn.title = 'Capture thread dump via Actuator or local jcmd into a temporary file and visualize it';
+        capBtn.addEventListener('click', () => { capBtn.textContent = 'Capturing…'; vscode.postMessage({ type: 'captureThreadDump' }); });
+        const openBtn = document.createElement('button'); openBtn.type = 'button'; openBtn.textContent = 'Open Dump File…';
+        openBtn.title = 'Visualize an existing .json or .txt thread dump file';
+        openBtn.addEventListener('click', () => vscode.postMessage({ type: 'openDumpFile' }));
+        const jBtn = document.createElement('button'); jBtn.id = 'btn-jcmd-vt'; jBtn.type = 'button'; jBtn.textContent = '⚡ Virtual Threads (jcmd)';
         jBtn.addEventListener('click', () => { jBtn.textContent = 'Capturing…'; vscode.postMessage({ type: 'captureJcmdVt' }); });
-        const fBtn = document.createElement('button'); fBtn.id = 'btn-jfr-pin'; fBtn.type = 'button'; fBtn.textContent = '🔥 Record 6s VT Pinning (JFR)';
+        const fBtn = document.createElement('button'); fBtn.id = 'btn-jfr-pin'; fBtn.type = 'button'; fBtn.textContent = '🔥 6s VT Pinning (JFR)';
         fBtn.addEventListener('click', () => { fBtn.textContent = 'Recording 6s…'; fBtn.disabled = true; vscode.postMessage({ type: 'captureJfrPinning', durationSec: 6 }); });
-        bar.append(rBtn, jBtn, fBtn); card.appendChild(bar);
+        bar.append(capBtn, openBtn, jBtn, fBtn); card.appendChild(bar);
         const rHost = document.createElement('div'); rHost.id = 'live-radar-host';
         const jHost = document.createElement('div'); jHost.id = 'jcmd-vt-host'; jHost.style.marginTop = '10px';
         const fHost = document.createElement('div'); fHost.id = 'jfr-pin-host'; fHost.style.marginTop = '10px';
@@ -1132,6 +1285,9 @@ export function buildMagicAndConcurrencyScript(): string {
         body.appendChild(bar);
 
         if (subView.concurrency === 'health') {
+          if (latestActuatorInspect) {
+            body.appendChild(buildActuatorInspectCard(latestActuatorInspect));
+          }
           const card = document.createElement('div'); card.className = 'card';
           if (latestLive === null) {
             const h2 = document.createElement('h2'); h2.textContent = 'Checking Live Actuator…';
@@ -1238,18 +1394,30 @@ export function buildMagicAndConcurrencyScript(): string {
           }
           if (latestHistogram) {
             const hCard = document.createElement('div'); hCard.className = 'card';
-            const hh = document.createElement('h2');
+            const hHead = document.createElement('div'); hHead.className = 'row'; hHead.style.justifyContent = 'space-between'; hHead.style.marginBottom = '8px';
+            const hh = document.createElement('h2'); hh.style.margin = '0';
             hh.textContent = latestHistogram.ok ? 'Top Heap Allocators (jcmd PID ' + latestHistogram.pid + ' • total ' + (latestHistogram.totalMb || '?') + ' MB)' : 'Heap Class Histogram Unavailable';
-            hCard.appendChild(hh);
+            hHead.appendChild(hh);
+            if (latestHistogram.ok && latestHistogram.dumpFilePath) {
+              const openHistBtn = document.createElement('button'); openHistBtn.type = 'button'; openHistBtn.className = 'chip';
+              openHistBtn.textContent = 'Open Temp File';
+              openHistBtn.title = latestHistogram.dumpFilePath;
+              openHistBtn.addEventListener('click', () => vscode.postMessage({ type: 'openDumpFile', filePath: latestHistogram.dumpFilePath }));
+              hHead.appendChild(openHistBtn);
+            }
+            hCard.appendChild(hHead);
             if (!latestHistogram.ok) { const p = document.createElement('div'); p.className = 'muted'; p.textContent = latestHistogram.error || ''; hCard.appendChild(p); }
             else {
-              const tbl = document.createElement('table'); const tb = document.createElement('tbody');
-              for (const e of latestHistogram.entries) {
-                const tr = document.createElement('tr');
-                ['#' + e.rank, e.bytesMb + ' MB', e.instances.toLocaleString() + ' inst', e.className].forEach((v) => { const td = document.createElement('td'); td.className = 'mono'; td.textContent = v; tr.appendChild(td); });
-                tb.appendChild(tr);
-              }
-              tbl.appendChild(tb); hCard.appendChild(tbl);
+              hCard.appendChild(mkResponsiveTable('Top JVM heap allocators', ['Rank', 'Size', 'Instances', 'Class'], (tb, headers) => {
+                latestHistogram.entries.forEach((e, idx) => {
+                  const tr = document.createElement('tr');
+                  if (idx >= 12) tr.className = 'defer-row';
+                  ['#' + e.rank, e.bytesMb + ' MB', e.instances.toLocaleString() + ' inst', e.className].forEach((v, ci) => {
+                    const td = document.createElement('td'); td.dataset.label = headers[ci]; td.className = 'mono'; td.textContent = v; tr.appendChild(td);
+                  });
+                  tb.appendChild(tr);
+                });
+              }));
             }
             body.appendChild(hCard);
           }
@@ -1257,25 +1425,234 @@ export function buildMagicAndConcurrencyScript(): string {
       }
     }
 
+    function buildActuatorInspectCard(payload) {
+      const card = document.createElement('div'); card.className = 'hero-card';
+      const head = document.createElement('div'); head.className = 'row'; head.style.justifyContent = 'space-between'; head.style.marginBottom = '8px';
+      const left = document.createElement('div'); left.className = 'row';
+      const title = document.createElement('strong'); title.textContent = payload.title || 'Actuator Payload';
+      const meta = document.createElement('span'); meta.className = 'muted mono';
+      const fname = payload.filePath ? payload.filePath.split(/[\\\\/]/).pop() : '';
+      meta.textContent = (fname ? fname + ' • ' : '') + (payload.capturedAt || '');
+      if (payload.filePath) meta.title = payload.filePath;
+      left.append(title, meta);
+
+      const right = document.createElement('div'); right.className = 'row';
+      if (payload.filePath) {
+        const openBtn = document.createElement('button'); openBtn.type = 'button'; openBtn.className = 'chip';
+        openBtn.textContent = 'Open Temp File';
+        openBtn.addEventListener('click', () => vscode.postMessage({ type: 'openDumpFile', filePath: payload.filePath }));
+        const copyBtn = document.createElement('button'); copyBtn.type = 'button'; copyBtn.className = 'chip';
+        copyBtn.textContent = 'Copy Path';
+        copyBtn.addEventListener('click', () => {
+          vscode.postMessage({ type: 'copyText', text: payload.filePath, label: 'Actuator temp file path' });
+          announceStatus('Copied temp file path');
+        });
+        right.append(openBtn, copyBtn);
+      }
+      const closeBtn = document.createElement('button'); closeBtn.type = 'button'; closeBtn.className = 'ghost';
+      closeBtn.setAttribute('aria-label', 'Close Actuator inspector');
+      closeBtn.textContent = '×';
+      closeBtn.addEventListener('click', () => { latestActuatorInspect = null; renderConcurrencyWorkspace(); });
+      right.appendChild(closeBtn);
+      head.append(left, right);
+      card.appendChild(head);
+
+      const data = payload.data;
+      const summarizeVal = (v) => {
+        if (v === null || v === undefined) return '—';
+        if (typeof v !== 'object') return String(v);
+        if (Array.isArray(v)) return '[' + v.length + ' items]';
+        if ('value' in v && Object.keys(v).length <= 3) return String(v.value);
+        if ('status' in v && Object.keys(v).length <= 3) return String(v.status);
+        const s = JSON.stringify(v);
+        return s.length > 140 ? s.slice(0, 138) + '…' : s;
+      };
+
+      const rows = [];
+      const scalarPills = [];
+      if (Array.isArray(data)) {
+        data.slice(0, 200).forEach((item, idx) => {
+          if (item && typeof item === 'object') {
+            const nameKey = ['name', 'id', 'beanName', 'uri', 'key', 'script', 'type'].find((k) => k in item);
+            const label = nameKey ? String(item[nameKey]) : '#' + (idx + 1);
+            const rest = Object.entries(item).filter(([k]) => k !== nameKey).map(([k, v]) => k + '=' + summarizeVal(v)).join(' • ');
+            rows.push([label, rest || summarizeVal(item)]);
+          } else {
+            rows.push(['#' + (idx + 1), String(item)]);
+          }
+        });
+      } else if (data && typeof data === 'object') {
+        const entries = Object.entries(data);
+        const nestedMap = entries.find(([, v]) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length > 0 && (entries.length <= 4));
+        for (const [k, v] of entries) {
+          if (v === null || typeof v !== 'object') {
+            scalarPills.push([k, String(v)]);
+          } else if (nestedMap && k === nestedMap[0]) {
+            for (const [nk, nv] of Object.entries(v).slice(0, 200)) {
+              rows.push([nk, summarizeVal(nv)]);
+            }
+          } else if (Array.isArray(v)) {
+            v.slice(0, 120).forEach((el, i) => rows.push([k + '[' + i + ']', summarizeVal(el)]));
+          } else {
+            rows.push([k, summarizeVal(v)]);
+          }
+        }
+      }
+
+      if (scalarPills.length) {
+        const pw = document.createElement('div'); pw.className = 'pill-wrap'; pw.style.marginBottom = '8px';
+        for (const [k, v] of scalarPills) {
+          const col = k === 'status' ? (v === 'UP' ? 'var(--green)' : 'var(--red)') : 'var(--blue)';
+          pw.appendChild(mkBadge(k + ': ' + v, col));
+        }
+        card.appendChild(pw);
+      }
+
+      if (rows.length) {
+        let qStr = '';
+        const tblHost = document.createElement('div');
+        if (rows.length > 8) {
+          const searchIn = document.createElement('input'); searchIn.type = 'search';
+          searchIn.style.width = '100%'; searchIn.style.marginBottom = '6px';
+          searchIn.setAttribute('aria-label', 'Filter inspected Actuator fields');
+          searchIn.placeholder = 'Filter ' + rows.length + ' entries...';
+          searchIn.addEventListener('input', () => { qStr = searchIn.value.trim().toLowerCase(); drawRows(); });
+          card.appendChild(searchIn);
+        }
+        const drawRows = () => {
+          tblHost.textContent = '';
+          const matched = qStr ? rows.filter(([k, v]) => (k + ' ' + v).toLowerCase().includes(qStr)) : rows;
+          tblHost.appendChild(mkResponsiveTable('Inspected Actuator payload', ['Key / Item', 'Value'], (tb, headers) => {
+            matched.slice(0, 120).forEach(([k, v], idx) => {
+              const tr = document.createElement('tr');
+              if (idx >= 12) tr.className = 'defer-row';
+              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.textContent = k;
+              const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.className = 'mono muted'; c2.textContent = v;
+              tr.append(c1, c2); tb.appendChild(tr);
+            });
+          }));
+        };
+        drawRows();
+        card.appendChild(tblHost);
+      }
+
+      const rawDet = document.createElement('details'); rawDet.className = 'mwg-details'; rawDet.style.marginTop = '8px';
+      const rawSum = document.createElement('summary'); rawSum.textContent = 'Raw JSON';
+      const rawPre = document.createElement('pre'); rawPre.style.maxHeight = '260px';
+      const jsonStr = JSON.stringify(data, null, 2) || '';
+      rawPre.textContent = jsonStr.length > 18000 ? jsonStr.slice(0, 18000) + '\\n…(truncated — click Open Temp File for full JSON)' : jsonStr;
+      rawDet.append(rawSum, rawPre);
+      card.appendChild(rawDet);
+      return card;
+    }
+
     function renderThreadRadarInto(host) {
+      const capBtn = document.getElementById('btn-capture-td');
+      if (capBtn) capBtn.textContent = 'Capture Thread Dump';
       if (!host) return;
       host.textContent = '';
       if (!latestRadar || !latestRadar.online) {
         const d = document.createElement('div'); d.className = 'muted';
-        d.textContent = (latestRadar && latestRadar.error) || 'Click "Refresh Actuator Threads" while your Spring Boot app is running.';
+        d.textContent = (latestRadar && latestRadar.error) || 'Click "Capture Thread Dump" to capture via Actuator or local jcmd into a temporary file and visualize threads.';
         host.appendChild(d); return;
       }
-      const row = document.createElement('div'); row.className = 'pill-wrap'; row.style.marginBottom = '10px';
-      row.append(
-        mkBadge('Threads: ' + latestRadar.totalThreads, 'var(--fg)'),
-        mkBadge('RUN: ' + (latestRadar.stateTotals.RUNNABLE || 0), 'var(--green)'),
-        mkBadge('WAIT: ' + (latestRadar.stateTotals.WAITING || 0), 'var(--blue)'),
-        mkBadge('TIMED: ' + (latestRadar.stateTotals.TIMED_WAITING || 0), 'var(--orange)'),
-        mkBadge('BLK: ' + (latestRadar.stateTotals.BLOCKED || 0), latestRadar.stateTotals.BLOCKED ? 'var(--red)' : 'var(--muted)')
-      );
-      for (const [k, v] of Object.entries(latestRadar.metrics || {})) row.appendChild(mkBadge(k + ': ' + v, 'var(--cyan)'));
-      host.appendChild(row);
 
+      // 1. Temp File & Capture Source Strip
+      if (latestRadar.dumpFilePath) {
+        const fBar = document.createElement('div'); fBar.className = 'td-file-bar';
+        const srcLabel = latestRadar.source === 'jcmd'
+          ? 'jcmd PID ' + (latestRadar.pid || '?')
+          : latestRadar.source === 'file'
+            ? 'Loaded File'
+            : 'Actuator';
+        const fileName = latestRadar.dumpFilePath.split(/[\\\\/]/).pop() || latestRadar.dumpFilePath;
+        const left = document.createElement('div'); left.className = 'row';
+        left.append(
+          mkBadge(srcLabel, 'var(--cyan)'),
+          Object.assign(document.createElement('span'), { className: 'mono muted', textContent: fileName, title: latestRadar.dumpFilePath }),
+          Object.assign(document.createElement('span'), { className: 'muted', textContent: '• ' + latestRadar.fetchedAt })
+        );
+        const right = document.createElement('div'); right.className = 'row';
+        const openRawBtn = document.createElement('button'); openRawBtn.type = 'button'; openRawBtn.className = 'chip';
+        openRawBtn.textContent = 'Open Temp File';
+        openRawBtn.title = 'Open ' + latestRadar.dumpFilePath + ' in VS Code editor';
+        openRawBtn.addEventListener('click', () => vscode.postMessage({ type: 'openDumpFile', filePath: latestRadar.dumpFilePath }));
+        const copyPathBtn = document.createElement('button'); copyPathBtn.type = 'button'; copyPathBtn.className = 'chip';
+        copyPathBtn.textContent = 'Copy Path';
+        copyPathBtn.addEventListener('click', () => {
+          vscode.postMessage({ type: 'copyText', text: latestRadar.dumpFilePath, label: 'Thread dump path' });
+          announceStatus('Copied thread dump file path');
+        });
+        right.append(openRawBtn, copyPathBtn);
+        fBar.append(left, right);
+        host.appendChild(fBar);
+      }
+
+      // 2. Proportional State Distribution Bar
+      const stRun = latestRadar.stateTotals.RUNNABLE || 0;
+      const stWait = latestRadar.stateTotals.WAITING || 0;
+      const stTimed = latestRadar.stateTotals.TIMED_WAITING || 0;
+      const stBlk = latestRadar.stateTotals.BLOCKED || 0;
+      const totalT = Math.max(1, latestRadar.totalThreads);
+      const distBar = document.createElement('div');
+      distBar.className = 'td-state-bar';
+      distBar.setAttribute('role', 'img');
+      distBar.setAttribute('aria-label', 'Thread state breakdown: ' + stRun + ' runnable, ' + stWait + ' waiting, ' + stTimed + ' timed waiting, ' + stBlk + ' blocked out of ' + latestRadar.totalThreads + ' threads');
+      [
+        ['swim-run', stRun, 'RUNNABLE'],
+        ['swim-wait', stWait, 'WAITING'],
+        ['swim-timed', stTimed, 'TIMED_WAITING'],
+        ['swim-block', stBlk, 'BLOCKED'],
+      ].forEach(([cls, cnt, lbl]) => {
+        if (!cnt) return;
+        const seg = document.createElement('div');
+        seg.className = cls;
+        seg.style.width = ((cnt / totalT) * 100) + '%';
+        seg.title = lbl + ': ' + cnt + ' (' + Math.round((cnt / totalT) * 100) + '%)';
+        distBar.appendChild(seg);
+      });
+      host.appendChild(distBar);
+
+      // 3. Interactive State Filter Chips + Search + Live Pool Metrics
+      const filterRow = document.createElement('div'); filterRow.className = 'row'; filterRow.style.marginBottom = '10px';
+      [
+        ['ALL', 'All (' + latestRadar.totalThreads + ')', ''],
+        ['RUNNABLE', 'RUN (' + stRun + ')', 'var(--green)'],
+        ['WAITING', 'WAIT (' + stWait + ')', 'var(--blue)'],
+        ['TIMED_WAITING', 'TIMED (' + stTimed + ')', 'var(--orange)'],
+        ['BLOCKED', 'BLK (' + stBlk + ')', stBlk ? 'var(--red)' : 'var(--muted)'],
+      ].forEach(([key, lbl, col]) => {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'chip';
+        b.setAttribute('aria-pressed', String(threadStateFilter === key));
+        if (col) b.style.color = col;
+        b.textContent = lbl;
+        b.addEventListener('click', () => {
+          threadStateFilter = threadStateFilter === key ? 'ALL' : key;
+          renderThreadRadarInto(host);
+        });
+        filterRow.appendChild(b);
+      });
+      const appOnlyBtn = document.createElement('button'); appOnlyBtn.type = 'button'; appOnlyBtn.className = 'chip';
+      appOnlyBtn.setAttribute('aria-pressed', String(threadOnlyApp));
+      appOnlyBtn.textContent = 'My App Frames';
+      appOnlyBtn.addEventListener('click', () => { threadOnlyApp = !threadOnlyApp; renderThreadRadarInto(host); });
+      const searchIn = document.createElement('input'); searchIn.type = 'search';
+      searchIn.style.flex = '1'; searchIn.style.minWidth = '160px';
+      searchIn.setAttribute('aria-label', 'Filter threads by name, stack frame, or lock');
+      searchIn.placeholder = 'Filter threads, frames, or locks...';
+      searchIn.value = threadSearchQuery;
+      searchIn.addEventListener('input', () => { threadSearchQuery = searchIn.value; renderPoolsList(); });
+      filterRow.append(appOnlyBtn, searchIn);
+      host.appendChild(filterRow);
+
+      const metricEntries = Object.entries(latestRadar.metrics || {});
+      if (metricEntries.length) {
+        const mRow = document.createElement('div'); mRow.className = 'pill-wrap'; mRow.style.marginBottom = '10px';
+        for (const [k, v] of metricEntries) mRow.appendChild(mkBadge(k + ': ' + v, 'var(--cyan)'));
+        host.appendChild(mRow);
+      }
+
+      // 4. Live Lock-Wait / Deadlock SVG Graph
       if (latestRadar.contention && latestRadar.contention.length) {
         const hasDl = latestRadar.deadlocks && latestRadar.deadlocks.length > 0;
         const cBox = document.createElement('div'); cBox.className = 'callout ' + (hasDl ? 'danger' : 'warn'); cBox.style.marginBottom = '10px';
@@ -1285,12 +1662,14 @@ export function buildMagicAndConcurrencyScript(): string {
         const edges = latestRadar.contention.slice(0, 8);
         const svgEl = document.createElementNS(NS, 'svg');
         svgEl.setAttribute('viewBox', '0 0 680 ' + Math.max(60, edges.length * 44 + 12));
+        svgEl.setAttribute('role', 'img');
+        svgEl.setAttribute('aria-label', 'Live thread lock-wait graph showing ' + edges.length + ' blocked threads');
         svgEl.style.width = '100%'; svgEl.style.maxHeight = '240px'; svgEl.style.marginTop = '6px';
         const dlSet = new Set((latestRadar.deadlocks || []).flat());
         edges.forEach((e, idx) => {
           const y = 10 + idx * 44;
           const cyc = dlSet.has(e.blockedThread) && dlSet.has(e.ownerThread);
-          const col = cyc ? '#c4716d' : '#c79a5e';
+          const col = cyc ? 'var(--red)' : 'var(--orange)';
           const mkR = (x, txt, sc) => {
             const g = document.createElementNS(NS, 'g');
             if (e.appFrame) { g.style.cursor = 'pointer'; g.addEventListener('click', () => vscode.postMessage({ type: 'jumpFrame', frame: e.appFrame })); }
@@ -1302,72 +1681,176 @@ export function buildMagicAndConcurrencyScript(): string {
           const ln = document.createElementNS(NS, 'line'); ln.setAttribute('x1', '200'); ln.setAttribute('y1', String(y + 15)); ln.setAttribute('x2', '470'); ln.setAttribute('y2', String(y + 15)); ln.setAttribute('stroke', col); ln.setAttribute('stroke-width', '2'); if (cyc) ln.setAttribute('stroke-dasharray', '5 3');
           const lbl = document.createElementNS(NS, 'text'); lbl.setAttribute('x', '335'); lbl.setAttribute('y', String(y + 10)); lbl.setAttribute('text-anchor', 'middle'); lbl.setAttribute('fill', col); lbl.setAttribute('font-size', '10'); lbl.setAttribute('font-family', 'monospace');
           lbl.textContent = (cyc ? 'DEADLOCK: ' : 'waits ') + (e.lockName.split('.').pop() || e.lockName).slice(0, 26);
-          svgEl.append(mkR(0, e.blockedThread, col), ln, lbl, mkR(470, e.ownerThread, '#6c96bd'));
+          svgEl.append(mkR(0, e.blockedThread, col), ln, lbl, mkR(470, e.ownerThread, 'var(--blue)'));
         });
         cBox.appendChild(svgEl); host.appendChild(cBox);
       }
 
-      const poolsWrap = document.createElement('div');
-      if (latestRadar.pools.length > 1) {
-        const ctrlRow = document.createElement('div');
-        ctrlRow.className = 'row';
-        ctrlRow.style.marginBottom = '6px';
-        const toggleAllBtn = document.createElement('button');
-        toggleAllBtn.type = 'button';
-        toggleAllBtn.setAttribute('aria-expanded', 'false');
-        toggleAllBtn.textContent = 'Expand all pools';
-        toggleAllBtn.addEventListener('click', () => {
-          const expand = toggleAllBtn.getAttribute('aria-expanded') !== 'true';
-          poolsWrap.querySelectorAll('details.pool-details').forEach((d) => { d.open = expand; });
-          toggleAllBtn.setAttribute('aria-expanded', String(expand));
-          toggleAllBtn.textContent = expand ? 'Collapse all pools' : 'Expand all pools';
-        });
-        poolsWrap.addEventListener('toggle', () => {
-          const all = [...poolsWrap.querySelectorAll('details.pool-details')];
-          const allOpen = all.length > 0 && all.every((d) => d.open);
-          toggleAllBtn.setAttribute('aria-expanded', String(allOpen));
-          toggleAllBtn.textContent = allOpen ? 'Collapse all pools' : 'Expand all pools';
-        }, true);
-        ctrlRow.appendChild(toggleAllBtn);
-        host.appendChild(ctrlRow);
+      // 5. Top Grouped Stack Hotspots
+      if (latestRadar.hotStacks && latestRadar.hotStacks.length) {
+        const hsWrap = document.createElement('div'); hsWrap.style.marginBottom = '10px';
+        const hsLbl = document.createElement('div'); hsLbl.className = 'muted'; hsLbl.style.marginBottom = '5px';
+        hsLbl.textContent = 'Top Stack Hotspots (click to filter or jump to app frame):';
+        const hsPills = document.createElement('div'); hsPills.className = 'pill-wrap';
+        for (const hs of latestRadar.hotStacks.slice(0, 6)) {
+          const shortFrame = hs.frame.split('.').slice(-2).join('.');
+          const p = mkPill(
+            hs.count + '× ' + shortFrame + ' [' + hs.state + ']',
+            (ev) => {
+              if (hs.isAppFrame && !ev.shiftKey) {
+                vscode.postMessage({ type: 'jumpFrame', frame: hs.frame });
+              } else {
+                threadSearchQuery = shortFrame.split(':')[0];
+                searchIn.value = threadSearchQuery;
+                renderPoolsList();
+              }
+            },
+            hs.frame + (hs.isAppFrame ? ' — Click to jump (Shift+Click to filter)' : ' — Click to filter threads')
+          );
+          if (hs.isAppFrame) p.style.borderColor = 'var(--green)';
+          else if (hs.state === 'BLOCKED') p.style.borderColor = 'var(--red)';
+          hsPills.appendChild(p);
+        }
+        hsWrap.append(hsLbl, hsPills);
+        host.appendChild(hsWrap);
       }
 
-      for (const pool of latestRadar.pools) {
-        const det = document.createElement('details'); det.className = 'pool-details';
-        const sum = document.createElement('summary');
-        const nm = document.createElement('span'); nm.textContent = pool.poolName + ' (' + pool.total + ')';
-        const bar = document.createElement('div'); bar.className = 'swim-bar';
-        [['swim-run', pool.runnable], ['swim-wait', pool.waiting], ['swim-timed', pool.timedWaiting], ['swim-block', pool.blocked]].forEach(([cls, cnt]) => {
-          if (!cnt) return;
-          const d = document.createElement('div'); d.className = cls; d.style.width = ((cnt / Math.max(1, pool.total)) * 100) + '%'; bar.appendChild(d);
-        });
-        const cnts = document.createElement('span'); cnts.className = 'muted'; cnts.style.fontWeight = '400';
-        cnts.textContent = 'R:' + pool.runnable + ' W:' + pool.waiting + ' TW:' + pool.timedWaiting + (pool.blocked ? ' BLK:' + pool.blocked : '');
-        sum.append(nm, bar, cnts); det.appendChild(sum);
-        const tbl = document.createElement('table'); tbl.style.marginTop = '6px'; const tb = document.createElement('tbody');
-        for (const th of pool.threads) {
-          const tr = document.createElement('tr');
-          const c1 = document.createElement('td'); c1.className = 'mono'; c1.textContent = th.name;
-          const c2 = document.createElement('td'); c2.style.color = th.state === 'RUNNABLE' ? 'var(--green)' : th.state === 'BLOCKED' ? 'var(--red)' : th.state === 'TIMED_WAITING' ? 'var(--orange)' : 'var(--blue)'; c2.textContent = th.state;
-          const c3 = document.createElement('td'); c3.className = 'mono'; c3.style.color = th.appFrame ? 'var(--blue)' : 'var(--muted)';
-          if (th.appFrame) { c3.style.cursor = 'pointer'; c3.addEventListener('click', () => vscode.postMessage({ type: 'jumpFrame', frame: th.appFrame })); }
-          c3.textContent = th.appFrame || th.topFrame || '';
-          tr.append(c1, c2, c3); tb.appendChild(tr);
+      // 6. Pool Swimlanes Accordion with Expandable Thread Stacks
+      const poolsHost = document.createElement('div');
+      host.appendChild(poolsHost);
+
+      const renderPoolsList = () => {
+        poolsHost.textContent = '';
+        const q = (threadSearchQuery || '').trim().toLowerCase();
+        const filteredPools = latestRadar.pools
+          .map((pool) => {
+            const threads = pool.threads.filter((th) => {
+              if (threadStateFilter !== 'ALL' && th.state !== threadStateFilter) return false;
+              if (threadOnlyApp && !th.appFrame) return false;
+              if (!q) return true;
+              const hay = (th.name + ' ' + th.state + ' ' + (th.appFrame || '') + ' ' + (th.topFrame || '') + ' ' + (th.lockName || '') + ' ' + (th.stackLines || []).join(' ')).toLowerCase();
+              return hay.includes(q);
+            });
+            return { pool, threads };
+          })
+          .filter((x) => x.threads.length > 0);
+
+        if (!filteredPools.length) {
+          const empty = document.createElement('div'); empty.className = 'muted';
+          empty.textContent = 'No threads match the active filter.';
+          poolsHost.appendChild(empty);
+          return;
         }
-        tbl.appendChild(tb); det.appendChild(tbl); poolsWrap.appendChild(det);
-      }
-      host.appendChild(poolsWrap);
+
+        const poolsWrap = document.createElement('div');
+        if (filteredPools.length > 1) {
+          const ctrlRow = document.createElement('div');
+          ctrlRow.className = 'row';
+          ctrlRow.style.marginBottom = '6px';
+          const toggleAllBtn = document.createElement('button');
+          toggleAllBtn.type = 'button';
+          toggleAllBtn.setAttribute('aria-expanded', 'false');
+          toggleAllBtn.textContent = 'Expand all pools';
+          toggleAllBtn.addEventListener('click', () => {
+            const expand = toggleAllBtn.getAttribute('aria-expanded') !== 'true';
+            poolsWrap.querySelectorAll('details.pool-details').forEach((d) => { d.open = expand; });
+            toggleAllBtn.setAttribute('aria-expanded', String(expand));
+            toggleAllBtn.textContent = expand ? 'Collapse all pools' : 'Expand all pools';
+          });
+          poolsWrap.addEventListener('toggle', () => {
+            const all = [...poolsWrap.querySelectorAll('details.pool-details')];
+            const allOpen = all.length > 0 && all.every((d) => d.open);
+            toggleAllBtn.setAttribute('aria-expanded', String(allOpen));
+            toggleAllBtn.textContent = allOpen ? 'Collapse all pools' : 'Expand all pools';
+          }, true);
+          ctrlRow.appendChild(toggleAllBtn);
+          poolsHost.appendChild(ctrlRow);
+        }
+
+        for (const { pool, threads } of filteredPools) {
+          const det = document.createElement('details'); det.className = 'pool-details';
+          if (filteredPools.length === 1 || q || threadStateFilter === 'BLOCKED') det.open = true;
+          const sum = document.createElement('summary');
+          const nm = document.createElement('span');
+          nm.textContent = pool.poolName + ' (' + (threads.length === pool.threads.length ? pool.total : threads.length + '/' + pool.total) + ')';
+          const bar = document.createElement('div'); bar.className = 'swim-bar';
+          [['swim-run', pool.runnable], ['swim-wait', pool.waiting], ['swim-timed', pool.timedWaiting], ['swim-block', pool.blocked]].forEach(([cls, cnt]) => {
+            if (!cnt) return;
+            const d = document.createElement('div'); d.className = cls; d.style.width = ((cnt / Math.max(1, pool.total)) * 100) + '%'; bar.appendChild(d);
+          });
+          const cnts = document.createElement('span'); cnts.className = 'muted'; cnts.style.fontWeight = '400';
+          cnts.textContent = 'R:' + pool.runnable + ' W:' + pool.waiting + ' TW:' + pool.timedWaiting + (pool.blocked ? ' BLK:' + pool.blocked : '');
+          sum.append(nm, bar, cnts); det.appendChild(sum);
+
+          const tblWrap = mkResponsiveTable('Threads in ' + pool.poolName, ['Thread', 'State', 'Stack / Frame'], (tb, headers) => {
+            threads.forEach((th, idx) => {
+              const tr = document.createElement('tr');
+              if (idx >= 12) tr.className = 'defer-row';
+              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono';
+              c1.textContent = th.name + (th.lockOwnerName ? ' (waits on ' + th.lockOwnerName + ')' : '');
+              const c2 = document.createElement('td'); c2.dataset.label = headers[1];
+              const stCol = th.state === 'RUNNABLE' ? 'var(--green)' : th.state === 'BLOCKED' ? 'var(--red)' : th.state === 'TIMED_WAITING' ? 'var(--orange)' : 'var(--blue)';
+              c2.appendChild(mkBadge(th.state, stCol));
+              const c3 = document.createElement('td'); c3.dataset.label = headers[2];
+              const topRow = document.createElement('div'); topRow.className = 'row';
+              const frameLabel = th.appFrame || th.topFrame || '(no stack)';
+              if (th.appFrame) {
+                const jmpBtn = mkPill(th.appFrame, () => vscode.postMessage({ type: 'jumpFrame', frame: th.appFrame }), 'Jump to source line');
+                jmpBtn.style.borderColor = 'var(--blue)';
+                topRow.appendChild(jmpBtn);
+              } else {
+                const sp = document.createElement('span'); sp.className = 'mono muted'; sp.textContent = frameLabel;
+                topRow.appendChild(sp);
+              }
+              if (th.stackLines && th.stackLines.length > 1) {
+                const detBtn = document.createElement('button'); detBtn.type = 'button'; detBtn.className = 'stack-detective-btn';
+                detBtn.textContent = '🕵️ Detective';
+                detBtn.title = 'Inspect this thread stack in Stack Trace Detective';
+                detBtn.addEventListener('click', () => {
+                  const syntheticTrace = 'Thread "' + th.name + '" (' + th.state + ')\\n' + th.stackLines.map((fr) => '\\tat ' + fr.replace(/:([^:]+)$/, '($1)')).join('\\n');
+                  if (typeof openInStackDetective === 'function') openInStackDetective(syntheticTrace);
+                });
+                topRow.appendChild(detBtn);
+              }
+              c3.appendChild(topRow);
+              if (th.stackLines && th.stackLines.length > 1) {
+                const sDet = document.createElement('details'); sDet.className = 'td-stack-details';
+                const sSum = document.createElement('summary'); sSum.textContent = th.stackLines.length + ' stack frames';
+                const pre = document.createElement('pre'); pre.textContent = th.stackLines.join('\\n');
+                sDet.append(sSum, pre);
+                c3.appendChild(sDet);
+              }
+              tr.append(c1, c2, c3); tb.appendChild(tr);
+            });
+          });
+          tblWrap.style.marginTop = '6px';
+          det.appendChild(tblWrap);
+          poolsWrap.appendChild(det);
+        }
+        poolsHost.appendChild(poolsWrap);
+      };
+
+      renderPoolsList();
     }
 
     function renderJcmdInto(host) {
-      const btn = document.getElementById('btn-jcmd-vt'); if (btn) btn.textContent = '⚡ Virtual Thread Tree (jcmd)';
+      const btn = document.getElementById('btn-jcmd-vt'); if (btn) btn.textContent = '⚡ Virtual Threads (jcmd)';
       if (!host || !latestJcmd) return;
       host.textContent = '';
       const box = document.createElement('div'); box.className = 'callout' + (latestJcmd.ok ? '' : ' warn');
+      const head = document.createElement('div'); head.className = 'row'; head.style.justifyContent = 'space-between';
       const t = document.createElement('strong');
       if (!latestJcmd.ok) { t.textContent = 'jcmd Virtual Threads Unavailable'; const m = document.createElement('div'); m.className = 'muted'; m.textContent = latestJcmd.error || ''; box.append(t, m); host.appendChild(box); return; }
       t.textContent = '⚡ Virtual Thread Containers (PID ' + latestJcmd.pid + ' • ' + latestJcmd.totalThreads + ' threads)';
-      box.appendChild(t);
+      head.appendChild(t);
+      if (latestJcmd.dumpFilePath) {
+        const openBtn = document.createElement('button'); openBtn.type = 'button'; openBtn.className = 'chip';
+        openBtn.textContent = 'Open Temp File';
+        openBtn.title = latestJcmd.dumpFilePath;
+        openBtn.addEventListener('click', () => vscode.postMessage({ type: 'openDumpFile', filePath: latestJcmd.dumpFilePath }));
+        head.appendChild(openBtn);
+      }
+      box.appendChild(head);
       for (const c of latestJcmd.containers) {
         const det = document.createElement('details'); det.className = 'pool-details'; det.style.marginTop = '6px';
         const sum = document.createElement('summary'); sum.textContent = c.name + ' (' + c.threadCount + ')';
@@ -1383,7 +1866,7 @@ export function buildMagicAndConcurrencyScript(): string {
     }
 
     function renderJfrInto(host) {
-      const btn = document.getElementById('btn-jfr-pin'); if (btn) { btn.textContent = '🔥 Record 6s VT Pinning (JFR)'; btn.disabled = false; }
+      const btn = document.getElementById('btn-jfr-pin'); if (btn) { btn.textContent = '🔥 6s VT Pinning (JFR)'; btn.disabled = false; }
       if (!host || !latestJfr) return;
       host.textContent = '';
       const box = document.createElement('div'); box.className = 'callout' + (latestJfr.ok && latestJfr.pinnedCount === 0 ? '' : ' warn');
@@ -1392,18 +1875,21 @@ export function buildMagicAndConcurrencyScript(): string {
       t.textContent = '🔥 JFR Pinning & Contention (' + latestJfr.durationSec + 's • pinned=' + latestJfr.pinnedCount + ', monitor=' + latestJfr.monitorContentionCount + ')';
       box.appendChild(t);
       if (latestJfr.events.length) {
-        const tbl = document.createElement('table'); tbl.style.marginTop = '6px'; const tb = document.createElement('tbody');
-        for (const ev of latestJfr.events.slice(0, 18)) {
-          const tr = document.createElement('tr');
-          const c1 = document.createElement('td'); c1.style.color = ev.kind === 'VirtualThreadPinned' ? 'var(--red)' : 'var(--orange)'; c1.style.fontWeight = '700'; c1.textContent = ev.kind === 'VirtualThreadPinned' ? 'VT PINNED' : 'MONITOR';
-          const c2 = document.createElement('td'); c2.className = 'mono'; c2.textContent = ev.durationMs + ' ms';
-          const c3 = document.createElement('td'); c3.className = 'mono'; c3.textContent = ev.threadName;
-          const c4 = document.createElement('td'); c4.className = 'mono'; c4.style.color = ev.appFrame ? 'var(--blue)' : 'var(--muted)';
-          if (ev.appFrame) { c4.style.cursor = 'pointer'; c4.addEventListener('click', () => vscode.postMessage({ type: 'jumpFrame', frame: ev.appFrame })); }
-          c4.textContent = ev.appFrame || ev.topFrame;
-          tr.append(c1, c2, c3, c4); tb.appendChild(tr);
-        }
-        tbl.appendChild(tb); box.appendChild(tbl);
+        const tblWrap = mkResponsiveTable('JFR virtual thread pinning and monitor contention events', ['Event', 'Duration', 'Thread', 'Frame'], (tb, headers) => {
+          latestJfr.events.slice(0, 18).forEach((ev, idx) => {
+            const tr = document.createElement('tr');
+            if (idx >= 12) tr.className = 'defer-row';
+            const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.style.color = ev.kind === 'VirtualThreadPinned' ? 'var(--red)' : 'var(--orange)'; c1.style.fontWeight = '700'; c1.textContent = ev.kind === 'VirtualThreadPinned' ? 'VT PINNED' : 'MONITOR';
+            const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.className = 'mono'; c2.textContent = ev.durationMs + ' ms';
+            const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.className = 'mono'; c3.textContent = ev.threadName;
+            const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.className = 'mono'; c4.style.color = ev.appFrame ? 'var(--blue)' : 'var(--muted)';
+            if (ev.appFrame) { c4.style.cursor = 'pointer'; c4.addEventListener('click', () => vscode.postMessage({ type: 'jumpFrame', frame: ev.appFrame })); }
+            c4.textContent = ev.appFrame || ev.topFrame;
+            tr.append(c1, c2, c3, c4); tb.appendChild(tr);
+          });
+        });
+        tblWrap.style.marginTop = '6px';
+        box.appendChild(tblWrap);
       }
       host.appendChild(box);
     }

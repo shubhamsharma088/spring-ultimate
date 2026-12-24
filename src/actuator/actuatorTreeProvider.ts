@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { SpringIndex } from '../index/springIndex';
+import { writeTempArtifact } from '../utils/tempFileStore';
 import { SpringRuntimeSessionManager } from '../runtime/springRuntimeManager';
 import {
   ActuatorSnapshot,
@@ -571,10 +572,8 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
       .map(([k, v]) => `${k}: ${v}`)
       .join(', ');
     vscode.window.showInformationMessage(`Captured ${threads.length} threads (${summary})`);
-    const doc = await vscode.workspace.openTextDocument({
-      content: JSON.stringify(dump, null, 2),
-      language: 'json',
-    });
+    const filePath = writeTempArtifact('actuator-threaddump', 'json', JSON.stringify(dump, null, 2));
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
     await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preview: true });
   }
 

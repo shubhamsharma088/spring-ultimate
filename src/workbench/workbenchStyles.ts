@@ -4,9 +4,9 @@ export function buildWorkbenchStyles(): string {
       color-scheme: light dark;
       --accent: var(--vscode-button-background, #4a789c);
       --border: var(--vscode-panel-border, rgba(130, 140, 155, 0.24));
-      --border-soft: color-mix(in srgb, var(--border) 68%, transparent);
+      --border-soft: color-mix(in oklab, var(--border) 68%, transparent);
       --surface: var(--vscode-editor-background);
-      --surface-alt: color-mix(in srgb, var(--vscode-sideBar-background, rgba(128, 136, 148, 0.07)) 82%, var(--surface));
+      --surface-alt: color-mix(in oklab, var(--vscode-sideBar-background, rgba(128, 136, 148, 0.07)) 82%, var(--surface));
       --surface-elev: var(--vscode-editorHoverWidget-background, var(--vscode-editor-background));
       --row-alt: rgba(130, 140, 155, 0.035);
       --row-hover: rgba(130, 140, 155, 0.08);
@@ -72,6 +72,7 @@ export function buildWorkbenchStyles(): string {
       color: var(--fg);
       background: var(--surface);
       line-height: 1.45;
+      overflow-wrap: break-word;
     }
 
     .wb-shell {
@@ -198,12 +199,12 @@ export function buildWorkbenchStyles(): string {
         inset-block-end: 0;
         inset-inline-start: anchor(self-start);
         inset-inline-end: anchor(self-end);
-        block-size: 2.5px;
-        background: var(--green);
+        block-size: 0;
+        border-block-end: 2.5px solid var(--green);
         pointer-events: none;
       }
       @media (forced-colors: active) {
-        .wb-tablist::before { background: CanvasText; }
+        .wb-tablist::before { border-block-end-color: CanvasText; }
       }
       @media (prefers-reduced-motion: no-preference) {
         .wb-tablist::before {
@@ -229,10 +230,12 @@ export function buildWorkbenchStyles(): string {
     }
 
     /* ==================== SHARED CONTROLS ==================== */
-    h1 { margin: 0; font-size: 1.05rem; font-weight: 700; }
-    h2 { margin: 0 0 8px 0; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
-    h3 { margin: 0; font-size: 0.96rem; }
+    h1 { margin: 0; font-size: 1.05rem; font-weight: 700; text-wrap: balance; }
+    h2 { margin: 0 0 8px 0; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); text-wrap: balance; }
+    h3 { margin: 0; font-size: 0.96rem; text-wrap: balance; }
     h4 { margin: 0 0 4px 0; font-size: 0.78em; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    p, li, .muted { text-wrap: pretty; }
+    code { overflow-wrap: anywhere; }
 
     button, select, input, textarea {
       font: inherit;
@@ -262,9 +265,9 @@ export function buildWorkbenchStyles(): string {
       }
     }
     @media (pointer: coarse) {
-      button, select {
-        min-inline-size: 36px;
-        min-block-size: 36px;
+      button, select, input:not([type="checkbox"]):not([type="radio"]) {
+        min-inline-size: 44px;
+        min-block-size: 44px;
       }
     }
     button.primary, button.active {
@@ -275,8 +278,8 @@ export function buildWorkbenchStyles(): string {
     }
     @media (hover: hover) {
       button:not(:disabled):not([aria-disabled="true"]):hover {
-        background: var(--vscode-button-secondaryHoverBackground, color-mix(in srgb, var(--fg) 10%, var(--surface-alt)));
-        border-color: color-mix(in srgb, var(--fg) 26%, var(--border));
+        background: var(--vscode-button-secondaryHoverBackground, color-mix(in oklab, var(--fg) 10%, var(--surface-alt)));
+        border-color: color-mix(in oklab, var(--fg) 26%, var(--border));
       }
       button.primary:not(:disabled):not([aria-disabled="true"]):hover,
       button.active:not(:disabled):not([aria-disabled="true"]):hover {
@@ -291,13 +294,13 @@ export function buildWorkbenchStyles(): string {
       }
       .sub-pills button:not(.active):hover {
         color: var(--fg);
-        background: color-mix(in srgb, var(--fg) 7%, transparent);
+        background: color-mix(in oklab, var(--fg) 7%, transparent);
         border-color: transparent;
       }
       .wb-profile-btn:hover { border-color: var(--green); }
-      .wb-tablist [role="tab"]:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 5%, transparent); }
-      .dep-cat-chip:hover { border-color: color-mix(in srgb, var(--green) 55%, var(--border)); }
-      .stage-card:hover { border-color: color-mix(in srgb, var(--fg) 24%, var(--border)); }
+      .wb-tablist [role="tab"]:hover { color: var(--fg); background: color-mix(in oklab, var(--fg) 5%, transparent); }
+      .dep-cat-chip:hover { border-color: color-mix(in oklab, var(--green) 55%, var(--border)); }
+      .stage-card:hover { border-color: color-mix(in oklab, var(--fg) 24%, var(--border)); }
     }
 
     /* Tactile click / press effect for all enabled buttons */
@@ -330,19 +333,33 @@ export function buildWorkbenchStyles(): string {
     }
     button.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 4px 7px; }
     button[aria-pressed="true"] {
-      border-color: color-mix(in srgb, var(--green) 55%, var(--border));
-      background: color-mix(in srgb, var(--green) 14%, var(--surface));
+      border-color: color-mix(in oklab, var(--green) 55%, var(--border));
+      background: color-mix(in oklab, var(--green) 14%, var(--surface));
       color: var(--fg);
-      font-weight: 600;
+    }
+    [popover].wb-menu-pop button[aria-pressed]::before {
+      content: "○ " / "";
+      color: var(--muted);
+      margin-inline-end: 2px;
+    }
+    [popover].wb-menu-pop button[aria-pressed="true"]::before {
+      content: "✓ " / "";
+      color: var(--green);
+      font-weight: 700;
     }
     button[aria-disabled="true"] {
       opacity: 0.48;
       cursor: not-allowed;
     }
     @media (forced-colors: active) {
-      button[aria-pressed="true"] {
+      button[aria-pressed="true"],
+      .sub-pills button.active,
+      .dep-cat-chip.active {
         background: Highlight;
         color: HighlightText;
+        border-color: Highlight;
+      }
+      .stage-card.active {
         border-color: Highlight;
       }
       [role="separator"] {
@@ -415,7 +432,7 @@ export function buildWorkbenchStyles(): string {
     .row { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
     .stack { display: flex; flex-direction: column; gap: 12px; }
     .muted { color: var(--muted); font-size: 0.88em; }
-    .mono { font-family: var(--vscode-editor-font-family, monospace); }
+    .mono { font-family: var(--vscode-editor-font-family, monospace); overflow-wrap: anywhere; }
     .sr-only {
       position: absolute;
       width: 1px;
@@ -438,7 +455,11 @@ export function buildWorkbenchStyles(): string {
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
       min-width: 210px;
       opacity: 0;
-      transform: translateY(-4px) scale(0.98);
+      transform: translateY(-4px) scale(0.96);
+      transform-origin: top right;
+    }
+    [popover].wb-menu-pop.align-start {
+      transform-origin: top left;
     }
     [popover].wb-menu-pop:popover-open {
       display: flex;
@@ -468,8 +489,6 @@ export function buildWorkbenchStyles(): string {
     #wb-more-pop { position-anchor: --anchor-wb-more; }
     #btn-graph-display { anchor-name: --anchor-graph-display; }
     #graph-display-pop { position-anchor: --anchor-graph-display; }
-    #btn-graph-export { anchor-name: --anchor-graph-export; }
-    #graph-export-pop { position-anchor: --anchor-graph-export; }
     #btn-logs-source { anchor-name: --anchor-logs-source; }
     #logs-source-pop { position-anchor: --anchor-logs-source; }
 
@@ -559,6 +578,7 @@ export function buildWorkbenchStyles(): string {
     /* Phase 3: Scroll-state auto-hiding sticky sub-bar in reading views */
     .ws-reading-scroll {
       container-type: scroll-state;
+      scroll-padding-block-start: 56px;
     }
     .sticky-sub-bar {
       position: sticky;
@@ -639,12 +659,12 @@ export function buildWorkbenchStyles(): string {
       padding: 4px 11px;
       border-radius: 6px;
       font-size: 0.88em;
-      min-block-size: 24px;
+      font-weight: 600;
+      min-block-size: 26px;
     }
     .sub-pills button.active {
       background: var(--surface);
       color: var(--fg);
-      font-weight: 600;
       box-shadow: 0 1px 2px rgba(0,0,0,0.18);
     }
 
@@ -695,8 +715,8 @@ export function buildWorkbenchStyles(): string {
       cursor: pointer;
     }
     .pill:hover {
-      border-color: color-mix(in srgb, var(--green) 60%, var(--border));
-      background: color-mix(in srgb, var(--green) 8%, var(--surface));
+      border-color: color-mix(in oklab, var(--green) 60%, var(--border));
+      background: color-mix(in oklab, var(--green) 8%, var(--surface));
     }
     .badge {
       display: inline-block;
@@ -704,8 +724,8 @@ export function buildWorkbenchStyles(): string {
       border-radius: 999px;
       font-weight: 600;
       font-size: 0.79em;
-      border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
-      background: color-mix(in srgb, currentColor 10%, transparent);
+      border: 1px solid color-mix(in oklab, currentColor 28%, transparent);
+      background: color-mix(in oklab, currentColor 10%, transparent);
       font-variant-numeric: tabular-nums;
     }
     .badge.ok { color: var(--ok); }
@@ -716,16 +736,16 @@ export function buildWorkbenchStyles(): string {
       border-radius: 8px;
       border: 1px solid var(--border-soft);
       border-inline-start: 3px solid var(--blue);
-      background: color-mix(in srgb, var(--blue) 5%, var(--surface));
+      background: color-mix(in oklab, var(--blue) 5%, var(--surface));
       font-size: 0.88em;
     }
     .callout.warn {
       border-inline-start-color: var(--orange);
-      background: color-mix(in srgb, var(--orange) 6%, var(--surface));
+      background: color-mix(in oklab, var(--orange) 6%, var(--surface));
     }
     .callout.danger {
       border-inline-start-color: var(--red);
-      background: color-mix(in srgb, var(--red) 6%, var(--surface));
+      background: color-mix(in oklab, var(--red) 6%, var(--surface));
     }
     .stage-card {
       border: 1px solid var(--border-soft);
@@ -735,9 +755,9 @@ export function buildWorkbenchStyles(): string {
       cursor: pointer;
     }
     .stage-card.active {
-      border-color: color-mix(in srgb, var(--green) 55%, var(--border));
+      border-color: color-mix(in oklab, var(--green) 55%, var(--border));
       border-inline-start: 3px solid var(--green);
-      background: color-mix(in srgb, var(--green) 7%, var(--surface));
+      background: color-mix(in oklab, var(--green) 7%, var(--surface));
     }
     .step-num {
       display: inline-flex;
@@ -784,7 +804,7 @@ export function buildWorkbenchStyles(): string {
       font-weight: 600;
       font-size: 0.88em;
       letter-spacing: 0.02em;
-      background: color-mix(in srgb, var(--surface) 55%, var(--surface-alt));
+      background: color-mix(in oklab, var(--surface) 55%, var(--surface-alt));
     }
     tbody tr:nth-child(even) { background: var(--row-alt); }
     tbody tr:hover { background: var(--row-hover); }
@@ -863,13 +883,16 @@ export function buildWorkbenchStyles(): string {
     }
     details.mwg-details > summary::-webkit-details-marker { display: none; }
     details.mwg-details > summary::before {
-      content: "▸";
+      content: "▸" / "";
       display: inline-block;
       inline-size: 1em;
       text-align: center;
       color: var(--muted);
       flex-shrink: 0;
       rotate: 0deg;
+    }
+    details.mwg-details:dir(rtl) > summary::before {
+      rotate: 180deg;
     }
     details.mwg-details[open] > summary::before {
       rotate: 90deg;
@@ -908,8 +931,8 @@ export function buildWorkbenchStyles(): string {
       gap: 8px;
       padding: 8px 11px;
       border-radius: 8px;
-      border: 1px solid color-mix(in srgb, var(--cyan) 45%, var(--border));
-      background: color-mix(in srgb, var(--cyan) 9%, var(--surface));
+      border: 1px solid color-mix(in oklab, var(--cyan) 45%, var(--border));
+      background: color-mix(in oklab, var(--cyan) 9%, var(--surface));
       font-size: 0.86em;
     }
 
@@ -929,9 +952,9 @@ export function buildWorkbenchStyles(): string {
       font-size: 0.82em;
       margin-block-end: 6px;
     }
-    .carrier-slot.busy { border-color: color-mix(in srgb, var(--green) 60%, var(--border)); background: color-mix(in srgb, var(--green) 10%, var(--surface)); }
-    .carrier-slot.blocked { border-color: color-mix(in srgb, var(--orange) 60%, var(--border)); background: color-mix(in srgb, var(--orange) 11%, var(--surface)); }
-    .carrier-slot.pinned { border-color: color-mix(in srgb, var(--red) 60%, var(--border)); background: color-mix(in srgb, var(--red) 12%, var(--surface)); }
+    .carrier-slot.busy { border-color: color-mix(in oklab, var(--green) 60%, var(--border)); background: color-mix(in oklab, var(--green) 10%, var(--surface)); }
+    .carrier-slot.blocked { border-color: color-mix(in oklab, var(--orange) 60%, var(--border)); background: color-mix(in oklab, var(--orange) 11%, var(--surface)); }
+    .carrier-slot.pinned { border-color: color-mix(in oklab, var(--red) 60%, var(--border)); background: color-mix(in oklab, var(--red) 12%, var(--surface)); }
     .req-lane {
       display: grid;
       grid-template-columns: 42px 1fr 104px;
@@ -946,6 +969,41 @@ export function buildWorkbenchStyles(): string {
     .meter-track { height: 15px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); overflow: hidden; margin-block: 6px; }
     .meter-fill { height: 100%; transition: width 0.2s ease; }
     .swim-bar { display: flex; height: 11px; border-radius: 6px; overflow: hidden; background: var(--surface); border: 1px solid var(--border); min-width: 120px; }
+    .td-file-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      margin-block-end: 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border-soft);
+      background: var(--surface);
+      font-size: 0.85em;
+    }
+    .td-state-bar {
+      display: flex;
+      height: 12px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: var(--surface);
+      border: 1px solid var(--border-soft);
+      margin-block-end: 8px;
+      gap: 1px;
+    }
+    .td-stack-details {
+      margin-block-start: 4px;
+    }
+    .td-stack-details summary {
+      cursor: pointer;
+      color: var(--muted);
+      font-size: 0.82em;
+    }
+    .td-stack-details pre {
+      max-height: 220px;
+      font-size: 0.82em;
+    }
     .swim-run { background: var(--green); }
     .swim-wait { background: var(--blue); }
     .swim-timed { background: var(--orange); }
@@ -1019,8 +1077,8 @@ export function buildWorkbenchStyles(): string {
     .cycle-banner {
       padding: 6px 10px;
       border-radius: 6px;
-      border: 1px solid color-mix(in srgb, var(--red) 45%, var(--border));
-      background: color-mix(in srgb, var(--red) 9%, var(--surface));
+      border: 1px solid color-mix(in oklab, var(--red) 45%, var(--border));
+      background: color-mix(in oklab, var(--red) 9%, var(--surface));
       color: var(--red);
       font-weight: 600;
       flex: none;
@@ -1124,9 +1182,9 @@ export function buildWorkbenchStyles(): string {
     .edge-path { fill: none; stroke: rgba(130, 145, 165, 0.4); stroke-width: 1.4; }
     .edge-path.in-hl { stroke: var(--blue); stroke-width: 2.2; opacity: 1; }
     .edge-path.out-hl { stroke: var(--green); stroke-width: 2.2; opacity: 1; }
-    .edge-path.ui-edge { stroke: color-mix(in srgb, var(--rose) 62%, transparent); stroke-dasharray: 4 3; }
-    .edge-path.async-edge { stroke: color-mix(in srgb, var(--cyan) 68%, transparent); stroke-dasharray: 4 3; }
-    .edge-path.thread-edge { stroke: color-mix(in srgb, var(--gold) 78%, transparent); stroke-dasharray: 6 3; }
+    .edge-path.ui-edge { stroke: color-mix(in oklab, var(--rose) 62%, transparent); stroke-dasharray: 4 3; }
+    .edge-path.async-edge { stroke: color-mix(in oklab, var(--cyan) 68%, transparent); stroke-dasharray: 4 3; }
+    .edge-path.thread-edge { stroke: color-mix(in oklab, var(--gold) 78%, transparent); stroke-dasharray: 6 3; }
     .edge-path.cycle { stroke: var(--red); stroke-width: 2.2; stroke-dasharray: 5 3; }
     .edge-path.dim { opacity: 0.1; }
     .node-group.dim { opacity: 0.22; }
@@ -1166,7 +1224,6 @@ export function buildWorkbenchStyles(): string {
     .hover-card-sub { color: var(--muted); font-size: 0.9em; margin-block-end: 6px; }
     .hover-card-doc { white-space: pre-wrap; border-top: 1px solid var(--border); padding-top: 6px; max-height: 200px; overflow: hidden; }
     .doc-box { white-space: pre-wrap; font-size: 0.85em; padding: 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); max-height: 160px; overflow-y: auto; }
-    .footer-legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 0.8em; color: var(--muted); flex: none; }
 
     /* ==================== HTTP WORKSPACE (CONTAINER-QUERY RESPONSIVE) ==================== */
     .http-workspace {
@@ -1272,6 +1329,19 @@ export function buildWorkbenchStyles(): string {
       font-family: var(--vscode-editor-font-family, monospace);
       font-size: 0.85em;
     }
+    .log-empty-card {
+      margin: 14px;
+      padding: 13px 15px;
+      border-radius: 8px;
+      border: 1px solid var(--border-soft);
+      border-inline-start: 3px solid var(--blue);
+      background: var(--surface);
+      font-family: var(--vscode-font-family);
+      font-size: 1em;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
     .log-row {
       padding: 6px 10px;
       border-block-end: 1px solid var(--border-soft);
@@ -1283,10 +1353,10 @@ export function buildWorkbenchStyles(): string {
       contain-intrinsic-size: auto none auto 34px;
     }
     .log-row:hover { background: var(--row-hover); }
-    .log-row.lvl-ERROR { border-inline-start: 2.5px solid var(--err); background: color-mix(in srgb, var(--err) 5%, transparent); }
-    .log-row.lvl-WARN { border-inline-start: 2.5px solid var(--warn); background: color-mix(in srgb, var(--warn) 4.5%, transparent); }
+    .log-row.lvl-ERROR { border-inline-start: 2.5px solid var(--err); background: color-mix(in oklab, var(--err) 5%, transparent); }
+    .log-row.lvl-WARN { border-inline-start: 2.5px solid var(--warn); background: color-mix(in oklab, var(--warn) 4.5%, transparent); }
     .log-row.lvl-INFO { border-inline-start: 2.5px solid transparent; }
-    .log-row.lvl-DEBUG { border-inline-start: 2.5px solid color-mix(in srgb, var(--debug) 65%, transparent); opacity: 0.88; }
+    .log-row.lvl-DEBUG { border-inline-start: 2.5px solid color-mix(in oklab, var(--debug) 65%, transparent); opacity: 0.88; }
     .log-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
     .ts { color: var(--muted); font-size: 0.88em; font-variant-numeric: tabular-nums; }
     .lvl { font-weight: 700; min-width: 42px; }
@@ -1295,9 +1365,9 @@ export function buildWorkbenchStyles(): string {
     .lvl.INFO { color: var(--info); }
     .lvl.DEBUG { color: var(--debug); }
     .lvl.TRACE { color: var(--trace); }
-    .tag { padding: 0 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface); font-size: 0.86em; cursor: pointer; min-block-size: 20px; }
+    .tag { padding: 2px 7px; border-radius: 4px; border: 1px solid var(--border); background: var(--surface); font-size: 0.84em; cursor: pointer; min-block-size: 24px; }
     .tag:hover { border-color: var(--accent); }
-    .logger-link { color: var(--blue); background: transparent; border: none; padding: 0; font-family: inherit; font-size: inherit; cursor: pointer; text-decoration: underline dotted; min-block-size: 0; }
+    .logger-link { color: var(--blue); background: transparent; border: none; padding: 0 2px; font-family: inherit; font-size: inherit; cursor: pointer; text-decoration: underline dotted; min-block-size: 24px; }
     .msg { white-space: pre-wrap; word-break: break-word; flex: 1; }
     .root-cause { color: var(--err); font-weight: 600; font-size: 0.92em; }
     .stack-details { margin-inline-start: 14px; }
@@ -1305,7 +1375,7 @@ export function buildWorkbenchStyles(): string {
     .frame-line { padding: 1px 0; white-space: pre-wrap; }
     .frame-app { color: var(--green); font-weight: 600; cursor: pointer; text-decoration: underline; }
     .frame-fw { color: var(--muted); opacity: 0.72; }
-    .tune-btn { font-size: 0.76em; padding: 1px 5px; margin-inline-start: auto; min-block-size: 20px; }
+    .tune-btn { font-size: 0.76em; padding: 2px 6px; margin-inline-start: auto; min-block-size: 24px; }
 
     /* ==================== PHASE 2: QUICK HTTP SLIDE-OVER <dialog> DRAWER ==================== */
     .drawer-dialog {
@@ -1499,7 +1569,7 @@ export function buildWorkbenchStyles(): string {
     }
     .dep-cat-chip.active {
       border-color: var(--green);
-      background: color-mix(in srgb, var(--green) 16%, transparent);
+      background: color-mix(in oklab, var(--green) 16%, transparent);
     }
     .dep-grid {
       display: grid;
@@ -1517,8 +1587,8 @@ export function buildWorkbenchStyles(): string {
       transition: border-color 0.15s ease;
     }
     .dep-card.focused {
-      border-color: color-mix(in srgb, var(--green) 65%, var(--border));
-      box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 20%, transparent);
+      border-color: color-mix(in oklab, var(--green) 65%, var(--border));
+      box-shadow: 0 0 0 2px color-mix(in oklab, var(--green) 20%, transparent);
     }
     .dep-card-head {
       display: flex;
@@ -1589,7 +1659,7 @@ export function buildWorkbenchStyles(): string {
       padding: 6px 9px;
       border-radius: 6px;
       border-inline-start: 2.5px solid var(--orange);
-      background: color-mix(in srgb, var(--orange) 7%, var(--surface));
+      background: color-mix(in oklab, var(--orange) 7%, var(--surface));
       font-size: 0.83em;
       margin-top: 4px;
     }
@@ -1609,14 +1679,14 @@ export function buildWorkbenchStyles(): string {
       border-inline-start: 3px solid var(--err);
       border-radius: 10px;
       padding: 13px 15px;
-      background: color-mix(in srgb, var(--err) 5%, var(--surface-alt));
+      background: color-mix(in oklab, var(--err) 5%, var(--surface-alt));
       display: flex;
       flex-direction: column;
       gap: 8px;
     }
     .detective-hero.sev-medium {
       border-inline-start-color: var(--orange);
-      background: color-mix(in srgb, var(--orange) 5%, var(--surface-alt));
+      background: color-mix(in oklab, var(--orange) 5%, var(--surface-alt));
     }
     .detective-title-row {
       display: flex;
@@ -1646,9 +1716,9 @@ export function buildWorkbenchStyles(): string {
       font-weight: 600;
     }
     .causal-step.is-root {
-      border-color: color-mix(in srgb, var(--err) 45%, var(--border));
+      border-color: color-mix(in oklab, var(--err) 45%, var(--border));
       color: var(--err);
-      background: color-mix(in srgb, var(--err) 8%, var(--surface));
+      background: color-mix(in oklab, var(--err) 8%, var(--surface));
     }
     .layer-bar {
       display: flex;
@@ -1672,8 +1742,8 @@ export function buildWorkbenchStyles(): string {
       gap: 8px;
       padding: 8px 11px;
       border-radius: 8px;
-      border: 1px solid color-mix(in srgb, var(--green) 40%, var(--border));
-      background: color-mix(in srgb, var(--green) 8%, var(--surface));
+      border: 1px solid color-mix(in oklab, var(--green) 40%, var(--border));
+      background: color-mix(in oklab, var(--green) 8%, var(--surface));
     }
     .cause-block {
       border: 1px solid var(--border-soft);
@@ -1685,7 +1755,7 @@ export function buildWorkbenchStyles(): string {
       gap: 6px;
     }
     .cause-block.is-root {
-      border-color: color-mix(in srgb, var(--err) 40%, var(--border));
+      border-color: color-mix(in oklab, var(--err) 40%, var(--border));
     }
     .st-frame-row {
       display: flex;
@@ -1699,20 +1769,20 @@ export function buildWorkbenchStyles(): string {
       border: 1px solid transparent;
     }
     .st-frame-row.role-app {
-      border-color: color-mix(in srgb, var(--green) 35%, var(--border));
-      background: color-mix(in srgb, var(--green) 8%, var(--surface));
+      border-color: color-mix(in oklab, var(--green) 35%, var(--border));
+      background: color-mix(in oklab, var(--green) 8%, var(--surface));
       cursor: pointer;
     }
     .st-frame-row.role-app:hover {
-      border-color: color-mix(in srgb, var(--green) 65%, var(--border));
+      border-color: color-mix(in oklab, var(--green) 65%, var(--border));
     }
     .st-frame-row.role-proxy {
-      border-color: color-mix(in srgb, var(--blue) 35%, var(--border));
-      background: color-mix(in srgb, var(--blue) 7%, var(--surface));
+      border-color: color-mix(in oklab, var(--blue) 35%, var(--border));
+      background: color-mix(in oklab, var(--blue) 7%, var(--surface));
     }
     .st-frame-row.role-vt {
-      border-color: color-mix(in srgb, var(--gold) 38%, var(--border));
-      background: color-mix(in srgb, var(--gold) 7%, var(--surface));
+      border-color: color-mix(in oklab, var(--gold) 38%, var(--border));
+      background: color-mix(in oklab, var(--gold) 7%, var(--surface));
     }
     .st-cluster {
       border: 1px dashed var(--border);
@@ -1767,10 +1837,18 @@ export function buildWorkbenchStyles(): string {
     }
     .stack-detective-btn {
       font-size: 0.78em;
-      padding: 1px 7px;
-      margin-inline-start: 8px;
+      padding: 2px 8px;
       border-radius: 999px;
-      min-block-size: 20px;
+      min-block-size: 24px;
+    }
+    .modulith-node { cursor: pointer; }
+    .modulith-node:focus-visible rect {
+      outline: none;
+      stroke: var(--vscode-focusBorder, #007fd4);
+      stroke-width: 2.5;
+    }
+    @media (hover: hover) {
+      .modulith-node:hover rect { stroke-width: 2.4; }
     }
   `;
 }

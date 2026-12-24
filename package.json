@@ -1,7 +1,7 @@
 {
   "name": "spring-ultimate",
   "displayName": "Spring Ultimate",
-  "description": "Lightweight visual Spring Boot & Java/Kotlin Ecosystem toolkit for VS Code: Architecture & Bean Graph (UI, Async, Outbound Clients, Messaging, Thread Pools), WebFlux/Middleware/Error Handling, Spring Data Multi-Store, Caching, Flyway/Liquibase, Batch, GraphQL, gRPC, Spring AI, TestContext Audit, Live Actuator, Concurrency/jcmd/JFR, HTTP/Burst/GraphQL Workbench, Log Explorer, Stack Detective, and 18-Tool Companion MCP Server.",
+  "description": "Lightweight visual Spring Boot & Java/Kotlin Ecosystem toolkit for VS Code: Architecture & Bean Graph (UI, Async, Outbound Clients, Messaging, Thread Pools), WebFlux/Middleware/Error Handling, Spring Data Multi-Store, Caching, Flyway/Liquibase, Batch, GraphQL, gRPC, Spring AI, TestContext Audit, Live Actuator, Concurrency/jcmd/JFR, HTTP/Burst/GraphQL Workbench, Log Explorer, Stack Detective, and 19-Tool Companion MCP Server.",
   "version": "1.0.0",
   "publisher": "spring-ultimate-local",
   "repository": {
@@ -48,6 +48,19 @@
   ],
   "main": "./dist/extension.js",
   "contributes": {
+    "grammars": [
+      {
+        "scopeName": "spring.embedded.injection",
+        "path": "./syntaxes/spring-embedded.tmLanguage.json",
+        "injectTo": ["source.java", "source.kotlin"]
+      }
+    ],
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "springUltimate.mcp",
+        "label": "Spring Ultimate MCP"
+      }
+    ],
     "viewsContainers": {
       "activitybar": [
         {
@@ -755,10 +768,20 @@
           "default": true,
           "description": "Enable Spring wiring diagnostics (unresolved @Value keys, duplicate routes, AOP self-invocation traps, @Autowired field hints)."
         },
+        "springUltimate.checkSpringBootVersion": {
+          "type": "boolean",
+          "default": true,
+          "description": "Validate Spring Boot version in pom.xml / build.gradle against api.spring.io/projects/spring-boot/generations latestPatch & OSS EOL metadata with one-click upgrade Quick Fixes."
+        },
         "springUltimate.autoAttachTerminals": {
           "type": "boolean",
           "default": true,
           "description": "Automatically attach to Spring Boot applications started from any integrated terminal, sidebar, or Java debug session to stream logs, sync port/profile/PID, and refresh Actuator."
+        },
+        "springUltimate.autoConfigureMcp": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically register the bundled 19-tool Spring Ultimate MCP server with VS Code Copilot (native MCP provider API) and offer one-click .cursor/mcp.json setup when running in Cursor."
         },
         "springUltimate.workbenchOpenMode": {
           "type": "string",

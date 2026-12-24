@@ -275,8 +275,8 @@ export function parseSpringMagicFacts(uri: vscode.Uri, content: string): FileSpr
     const trimmed = code.trim();
     if (!trimmed) continue;
 
-    // ---- 0. Spring Modulith @ApplicationModule ----
-    const modM = trimmed.match(/@ApplicationModule(?:\s*\(([^)]*)\))?/);
+    // ---- 0. Spring Modulith @ApplicationModule (supports both short & FQN in package-info.java) ----
+    const modM = trimmed.match(/@(?:[\w.]+\.)?ApplicationModule\b(?:\s*\(([^)]*)\))?/);
     if (modM) {
       const args = modM[1] ?? '';
       const displayName =

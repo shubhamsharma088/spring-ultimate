@@ -100,30 +100,30 @@ export function buildHttpAndLogsScript(): string {
         const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'No executed requests yet.';
         historyWrap.appendChild(p); return;
       }
-      const table = document.createElement('table');
-      const thead = document.createElement('thead'); const hr = document.createElement('tr');
-      ['Pin', 'Method', 'URL', 'Status', 'Time', 'Actions'].forEach((t) => { const th = document.createElement('th'); th.textContent = t; hr.appendChild(th); });
-      thead.appendChild(hr); table.appendChild(thead);
-      const tbody = document.createElement('tbody');
-      for (const item of historyList) {
-        const tr = document.createElement('tr');
-        const pinTd = document.createElement('td');
-        const pinBtn = document.createElement('button'); pinBtn.type = 'button'; pinBtn.textContent = item.pinned ? '★' : '☆';
-        pinBtn.addEventListener('click', () => vscode.postMessage({ type: 'togglePinHistory', id: item.id }));
-        pinTd.appendChild(pinBtn);
-        const mTd = document.createElement('td'); mTd.textContent = item.method;
-        const uTd = document.createElement('td'); uTd.className = 'mono'; uTd.textContent = item.url;
-        const sTd = document.createElement('td'); sTd.textContent = item.status ? String(item.status) : 'ERR';
-        const tTd = document.createElement('td'); tTd.textContent = item.durationMs + ' ms (' + item.timestamp + ')';
-        const actTd = document.createElement('td');
-        const loadBtn = document.createElement('button'); loadBtn.type = 'button'; loadBtn.textContent = 'Load';
-        loadBtn.addEventListener('click', () => applyHttpPayload({ mode: 'single', method: item.method, url: item.url, headers: item.headers, body: item.body, endpointLabel: item.label }));
-        const delBtn = document.createElement('button'); delBtn.type = 'button'; delBtn.textContent = '×';
-        delBtn.addEventListener('click', () => vscode.postMessage({ type: 'deleteHistory', id: item.id }));
-        actTd.append(loadBtn, document.createTextNode(' '), delBtn);
-        tr.append(pinTd, mTd, uTd, sTd, tTd, actTd); tbody.appendChild(tr);
-      }
-      table.appendChild(tbody); historyWrap.appendChild(table);
+      historyWrap.appendChild(mkResponsiveTable('HTTP request history', ['Pin', 'Method', 'URL', 'Status', 'Time', 'Actions'], (tbody, headers) => {
+        historyList.forEach((item, idx) => {
+          const tr = document.createElement('tr');
+          if (idx >= 12) tr.className = 'defer-row';
+          const pinTd = document.createElement('td'); pinTd.dataset.label = headers[0];
+          const pinBtn = document.createElement('button'); pinBtn.type = 'button'; pinBtn.textContent = item.pinned ? '★' : '☆';
+          pinBtn.setAttribute('aria-label', (item.pinned ? 'Unpin ' : 'Pin ') + item.method + ' ' + item.url);
+          pinBtn.setAttribute('aria-pressed', String(Boolean(item.pinned)));
+          pinBtn.addEventListener('click', () => vscode.postMessage({ type: 'togglePinHistory', id: item.id }));
+          pinTd.appendChild(pinBtn);
+          const mTd = document.createElement('td'); mTd.dataset.label = headers[1]; mTd.textContent = item.method;
+          const uTd = document.createElement('td'); uTd.dataset.label = headers[2]; uTd.className = 'mono'; uTd.textContent = item.url;
+          const sTd = document.createElement('td'); sTd.dataset.label = headers[3]; sTd.textContent = item.status ? String(item.status) : 'ERR';
+          const tTd = document.createElement('td'); tTd.dataset.label = headers[4]; tTd.textContent = item.durationMs + ' ms (' + item.timestamp + ')';
+          const actTd = document.createElement('td'); actTd.dataset.label = headers[5];
+          const loadBtn = document.createElement('button'); loadBtn.type = 'button'; loadBtn.textContent = 'Load';
+          loadBtn.addEventListener('click', () => applyHttpPayload({ mode: 'single', method: item.method, url: item.url, headers: item.headers, body: item.body, endpointLabel: item.label }));
+          const delBtn = document.createElement('button'); delBtn.type = 'button'; delBtn.textContent = '×';
+          delBtn.setAttribute('aria-label', 'Delete history item ' + item.method + ' ' + item.url);
+          delBtn.addEventListener('click', () => vscode.postMessage({ type: 'deleteHistory', id: item.id }));
+          actTd.append(loadBtn, document.createTextNode(' '), delBtn);
+          tr.append(pinTd, mTd, uTd, sTd, tTd, actTd); tbody.appendChild(tr);
+        });
+      }));
     }
 
     function renderSseLog() {
@@ -205,20 +205,12 @@ export function buildHttpAndLogsScript(): string {
       return lines.join('\\n');
     }
 
-    const burstCopyAiBtn = document.getElementById('http-burst-copy-ai');
-    burstCopyAiBtn.addEventListener('click', () => {
-      const txt = buildBurstAiSummaryText();
-      if (!txt) return;
-      vscode.postMessage({ type: 'copyAiBurst', text: txt });
-    });
-
     document.getElementById('http-burst-btn').addEventListener('click', () => {
       const totalRequests = Number(document.getElementById('http-burst-total').value) || 25;
       const concurrency = Number(document.getElementById('http-burst-concurrency').value) || 5;
       const delayMs = Number(document.getElementById('http-burst-delay').value) || 0;
       const correlateActuator = document.getElementById('http-burst-correlate').checked;
       const captureThreads = document.getElementById('http-burst-threads').checked;
-      burstCopyAiBtn.hidden = true;
       burstStatusEl.textContent = 'Running ' + totalRequests + ' requests (concurrency ' + concurrency + ')...';
       burstMetricsEl.textContent = ''; burstTimelineWrap.textContent = ''; burstTableWrap.textContent = '';
       vscode.postMessage({
@@ -402,6 +394,7 @@ export function buildHttpAndLogsScript(): string {
     const logDockerSelectEl = document.getElementById('log-docker-select');
 
     let allLogEntries = [];
+    let latestLogSession = null;
     let logMeta = { lokiBase: 'http://localhost:3100', appName: '', composeServices: [] };
     const enabledLogLevels = new Set(['ERROR', 'WARN', 'INFO', 'DEBUG', 'TRACE', 'OTHER']);
     let logOnlyApp = false;
@@ -582,6 +575,17 @@ export function buildHttpAndLogsScript(): string {
         head.appendChild(lbtn);
       }
       const msg = document.createElement('span'); msg.className = 'msg'; msg.textContent = e.message; head.appendChild(msg);
+      if (e.stackLines && e.stackLines.length > 0) {
+        const detBtn = document.createElement('button'); detBtn.type = 'button'; detBtn.className = 'stack-detective-btn';
+        detBtn.textContent = '🕵️ Detective';
+        detBtn.title = 'Open interactive Stack Trace Detective with root-cause diagnosis & connector call journey';
+        detBtn.addEventListener('click', () => {
+          const rawStack = e.stackLines.join('\\n');
+          if (logsDocked) closeLogsDock(true);
+          openInStackDetective(rawStack);
+        });
+        head.appendChild(detBtn);
+      }
       if (e.logger && e.isAppLogger) {
         const tune = document.createElement('button'); tune.type = 'button'; tune.className = 'tune-btn';
         tune.textContent = 'DEBUG'; tune.title = 'Set live Actuator log level of ' + e.logger + ' to DEBUG';
@@ -595,16 +599,6 @@ export function buildHttpAndLogsScript(): string {
         const appFrameCount = (e.stackFrames || []).filter((f) => f.isAppFrame).length;
         const summary = document.createElement('summary');
         summary.textContent = 'Stack trace (' + e.stackLines.length + ' lines' + (appFrameCount > 0 ? ', ' + appFrameCount + ' in your app' : '') + ')';
-        const detBtn = document.createElement('button'); detBtn.type = 'button'; detBtn.className = 'stack-detective-btn';
-        detBtn.textContent = '🕵️ Inspect in Detective';
-        detBtn.title = 'Open interactive Stack Trace Detective with root-cause diagnosis & connector call journey';
-        detBtn.addEventListener('click', (ev) => {
-          ev.preventDefault(); ev.stopPropagation();
-          const rawStack = e.stackLines.join('\\n');
-          if (logsDocked) closeLogsDock(true);
-          openInStackDetective(rawStack);
-        });
-        summary.appendChild(detBtn);
         details.appendChild(summary);
         for (const f of (e.stackFrames || []).filter((x) => x.isAppFrame)) {
           const fl = document.createElement('div'); fl.className = 'frame-line frame-app'; fl.textContent = '→ ' + f.raw.trim();
@@ -624,7 +618,6 @@ export function buildHttpAndLogsScript(): string {
     const stPasteDetails = document.getElementById('st-paste-details');
     const stPasteInput = document.getElementById('st-paste-input');
     const stReportBody = document.getElementById('st-report-body');
-    const stCopyAiBtn = document.getElementById('st-copy-ai-btn');
 
     let latestStackAnalysis = null;
     let stackViewFilter = 'smart'; // 'smart' | 'all' | 'app'
@@ -728,7 +721,6 @@ export function buildHttpAndLogsScript(): string {
         if (stPasteInput) stPasteInput.value = '';
         if (stPasteDetails) stPasteDetails.open = true;
         latestStackAnalysis = null;
-        if (stCopyAiBtn) stCopyAiBtn.hidden = true;
         renderStackAnalysisReport();
       });
     }
@@ -769,18 +761,8 @@ export function buildHttpAndLogsScript(): string {
       return lines.join('\\n');
     }
 
-    if (stCopyAiBtn) {
-      stCopyAiBtn.addEventListener('click', () => {
-        const txt = buildStackDetectiveAiContext();
-        if (!txt) return;
-        vscode.postMessage({ type: 'copyAiContext', text: txt });
-        announceStatus('Copied Stack Trace Detective AI brief');
-      });
-    }
-
     function applyStackAnalysis(analysis) {
       latestStackAnalysis = analysis;
-      if (stCopyAiBtn) stCopyAiBtn.hidden = !(analysis && analysis.ok && analysis.aiSummary);
       renderStackAnalysisReport();
     }
 
@@ -1023,15 +1005,6 @@ export function buildHttpAndLogsScript(): string {
               const peek = document.createElement('span'); peek.className = 'mono';
               peek.textContent = '(' + cl.frames[0].simpleClass + '.' + cl.frames[0].methodName + ' …)';
               sum.append(badge, peek);
-              if (cl.catalogId) {
-                const lb = document.createElement('button'); lb.type = 'button'; lb.className = 'st-lib-pill';
-                lb.textContent = 'Explore Lib';
-                lb.addEventListener('click', (ev) => {
-                  ev.preventDefault(); ev.stopPropagation();
-                  vscode.postMessage({ type: 'openDependencyCard', libId: cl.catalogId });
-                });
-                sum.appendChild(lb);
-              }
               det.appendChild(sum);
               for (const f of cl.frames) det.appendChild(buildSingleFrameRow(f));
               cBox.appendChild(det);
@@ -1056,6 +1029,41 @@ export function buildHttpAndLogsScript(): string {
       refreshLiveExceptionsDropdown();
       logListEl.textContent = '';
       const filtered = allLogEntries.filter(matchesLogEntry);
+      if (filtered.length === 0) {
+        if (allLogEntries.length === 0 && latestLogSession && (latestLogSession.telemetryOnly || latestLogSession.source === 'external' || latestLogSession.source === 'actuator')) {
+          const card = document.createElement('div');
+          card.className = 'log-empty-card';
+          const title = document.createElement('strong');
+          title.textContent = latestLogSession.telemetryOnly
+            ? 'Attached to ' + (latestLogSession.sourceLabel || 'running JVM') + ' — live telemetry active, stdout isolated'
+            : 'Connected to ' + (latestLogSession.sourceLabel || 'running app') + ' — waiting for log lines…';
+          const desc = document.createElement('div');
+          desc.className = 'muted';
+          desc.textContent = latestLogSession.telemetryOnly
+            ? 'Operating systems do not let extensions read stdout from an already-running external terminal TTY. Restart in an auto-attached terminal for full live stdout/stderr, or point to a log file.'
+            : (latestLogSession.detail || 'No log lines received yet. Trigger a request or restart in an auto-attached terminal for full stdout/stderr.');
+          const actions = document.createElement('div');
+          actions.className = 'row';
+          const restartBtn = document.createElement('button');
+          restartBtn.type = 'button'; restartBtn.className = 'primary';
+          restartBtn.textContent = '🔄 Restart in Attached Terminal';
+          restartBtn.title = 'Stops the external PID cleanly and relaunches Spring Boot in an auto-attached VS Code terminal';
+          restartBtn.addEventListener('click', () => vscode.postMessage({ type: 'restartInAttachedTerminal' }));
+          const fileBtn = document.createElement('button');
+          fileBtn.type = 'button'; fileBtn.textContent = 'Tail Log File…';
+          fileBtn.addEventListener('click', () => vscode.postMessage({ type: 'openLogFile' }));
+          const actBtn = document.createElement('button');
+          actBtn.type = 'button'; actBtn.textContent = 'Try Actuator /logfile';
+          actBtn.addEventListener('click', () => vscode.postMessage({ type: 'startActuatorLogfile' }));
+          const tdBtn = document.createElement('button');
+          tdBtn.type = 'button'; tdBtn.textContent = 'Live Threads & Health →';
+          tdBtn.addEventListener('click', () => { subView.concurrency = 'live'; selectSection('concurrency'); });
+          actions.append(restartBtn, fileBtn, actBtn, tdBtn);
+          card.append(title, desc, actions);
+          logListEl.appendChild(card);
+        }
+        return;
+      }
       const slice = filtered.slice(-500);
       const frag = document.createDocumentFragment();
       for (const e of slice) frag.appendChild(buildLogRow(e));
@@ -1074,18 +1082,20 @@ export function buildHttpAndLogsScript(): string {
 
     function applyLogSession(session) {
       if (!session) return;
+      latestLogSession = session;
       logStatusTextEl.textContent = session.detail || 'Idle';
       if (logTermBtn) {
         logTermBtn.hidden = !(session.terminalName && (session.source === 'terminal' || session.source === 'sidebar'));
       }
       if (logStopBtn) {
-        logStopBtn.disabled = !session.canDetach;
+        logStopBtn.setAttribute('aria-disabled', String(!session.canDetach));
         logStopBtn.textContent = (session.source === 'terminal' || session.source === 'sidebar' || session.source === 'debug') ? 'Detach' : 'Stop';
       }
+      if (allLogEntries.length === 0) renderAllLogs();
     }
 
     document.getElementById('log-btn-run-spring').addEventListener('click', () => vscode.postMessage({ type: 'startSpringAppLogs' }));
-    if (logAttachBtn) logAttachBtn.addEventListener('click', () => vscode.postMessage({ type: 'attachRunningApp' }));
+    if (logAttachBtn) logAttachBtn.addEventListener('click', () => { hideLogsSourcePop(); vscode.postMessage({ type: 'attachRunningApp' }); });
     if (logTermBtn) logTermBtn.addEventListener('click', () => vscode.postMessage({ type: 'focusSpringTerminal' }));
     document.getElementById('log-btn-loki').addEventListener('click', () => {
       hideLogsSourcePop();
@@ -1095,7 +1105,10 @@ export function buildHttpAndLogsScript(): string {
     document.getElementById('log-btn-actuator-file').addEventListener('click', () => { hideLogsSourcePop(); vscode.postMessage({ type: 'startActuatorLogfile' }); });
     document.getElementById('log-btn-open-file').addEventListener('click', () => { hideLogsSourcePop(); vscode.postMessage({ type: 'openLogFile' }); });
     document.getElementById('log-btn-active-editor').addEventListener('click', () => { hideLogsSourcePop(); vscode.postMessage({ type: 'loadActiveEditorLogs' }); });
-    document.getElementById('log-btn-stop').addEventListener('click', () => vscode.postMessage({ type: 'logStop' }));
+    document.getElementById('log-btn-stop').addEventListener('click', () => {
+      if (logStopBtn && logStopBtn.getAttribute('aria-disabled') === 'true') return;
+      vscode.postMessage({ type: 'logStop' });
+    });
     document.getElementById('log-btn-clear').addEventListener('click', () => vscode.postMessage({ type: 'logClear' }));
     document.getElementById('log-btn-export').addEventListener('click', () => {
       const text = allLogEntries.filter(matchesLogEntry).map((e) => [e.raw, ...e.stackLines].join('\\n')).join('\\n');
