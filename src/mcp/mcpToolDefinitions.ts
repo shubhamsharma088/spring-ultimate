@@ -309,22 +309,4 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       },
     },
   },
-  {
-    name: 'spring_java_code_insights',
-    description:
-      'Expert-level Java static code analysis of the current workspace: type hierarchy, cyclomatic complexity & nesting hotspots, Robert C. Martin package coupling/instability metrics, circular package dependencies, modern Java adoption, and Java craftsmanship/concurrency audit smells.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        focus: {
-          type: 'string',
-          description: 'Optional focus: "overview" (default), "types", "hotspots", "smells", or "packages".',
-        },
-        filter: {
-          type: 'string',
-          description: 'Optional case-insensitive substring filter on class, package, or smell.',
-        },
-      },
-    },
-  },
 ];

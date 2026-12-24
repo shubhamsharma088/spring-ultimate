@@ -492,6 +492,64 @@ const vscode = acquireVsCodeApi();
       Repository: 3, Component: 3, Configuration: 4, Bean: 4, AutoBean: 4, ThreadPool: 5,
       Channel: 5, Outbound: 6,
     };
+    const LEGEND_GROUPS = {
+      ui: ['UI'],
+      async: ['Async'],
+      ctrl: ['RestController', 'Controller'],
+      svc: ['Service'],
+      repo: ['Repository', 'Component'],
+      cfg: ['Configuration', 'Bean'],
+      auto: ['AutoBean'],
+      pool: ['ThreadPool'],
+      channel: ['Channel'],
+      outbound: ['Outbound'],
+    };
+    const LEGEND_LABELS = {
+      ui: 'UI',
+      async: 'Async',
+      ctrl: 'Controller',
+      svc: 'Service',
+      repo: 'Repo/Component',
+      cfg: 'Config/@Bean',
+      auto: 'Auto-Created',
+      pool: 'Thread Pool',
+      channel: 'Channel/Topic',
+      outbound: 'Outbound Client',
+    };
+    let hoveredLegendGroup = '';
+    let activeLegendGroup = '';
+
+    function nodeMatchesLegendGroup(node, groupKey) {
+      if (!groupKey) return true;
+      const list = LEGEND_GROUPS[groupKey];
+      return Array.isArray(list) ? list.includes(node.stereotype) : true;
+    }
+
+    function updateLegendButtons(baseNodes) {
+      if (!legendBar) return;
+      const counts = {};
+      for (const k of Object.keys(LEGEND_GROUPS)) counts[k] = 0;
+      for (const n of baseNodes || []) {
+        for (const [k, stereos] of Object.entries(LEGEND_GROUPS)) {
+          if (stereos.includes(n.stereotype)) counts[k]++;
+        }
+      }
+      legendBar.querySelectorAll('.legend-item[data-legend-group]').forEach((btn) => {
+        const gKey = btn.dataset.legendGroup;
+        const cnt = counts[gKey] || 0;
+        const isActive = activeLegendGroup === gKey;
+        btn.setAttribute('aria-pressed', String(isActive));
+        btn.classList.toggle('is-active', isActive);
+        btn.classList.toggle('is-empty', cnt === 0 && !isActive);
+        let cntEl = btn.querySelector('.legend-cnt');
+        if (!cntEl) {
+          cntEl = document.createElement('span');
+          cntEl.className = 'legend-cnt';
+          btn.appendChild(cntEl);
+        }
+        cntEl.textContent = cnt > 0 ? String(cnt) : '';
+      });
+    }
 
     function pkgColor(pkg) {
       let h = 0;
@@ -693,6 +751,14 @@ const vscode = acquireVsCodeApi();
           if (e.to === hlAnchor) hlRelated.add(e.from);
         }
       }
+      const legendMatchedIds = new Set();
+      if (hoveredLegendGroup) {
+        for (const [id, pos] of currentPositions.entries()) {
+          if (nodeMatchesLegendGroup(pos.node, hoveredLegendGroup)) {
+            legendMatchedIds.add(id);
+          }
+        }
+      }
       const matchedIds = new Set();
       for (const [id, pos] of currentPositions.entries()) {
         const n = pos.node;
@@ -708,12 +774,20 @@ const vscode = acquireVsCodeApi();
       for (const e of renderedEdges) {
         const isIn = hlAnchor && e.to === hlAnchor;
         const isOut = hlAnchor && e.from === hlAnchor;
-        const dimmed = (q && !matchedIds.has(e.from) && !matchedIds.has(e.to)) || (hlAnchor && !isIn && !isOut);
+        const legendHit = hoveredLegendGroup && (legendMatchedIds.has(e.from) || legendMatchedIds.has(e.to));
+        const dimmed =
+          (q && !matchedIds.has(e.from) && !matchedIds.has(e.to)) ||
+          (hoveredLegendGroup && !legendHit) ||
+          (!hoveredLegendGroup && hlAnchor && !isIn && !isOut);
         let cls = 'edge-path' + (e.isUiEdge ? ' ui-edge' : '') + (e.isAsyncEdge ? ' async-edge' : '') + (e.isThreadEdge ? ' thread-edge' : '') + (e.isOutboundEdge ? ' outbound-edge' : '') + (e.isChannelEdge ? ' channel-edge' : '') + (e.isAutoEdge ? ' auto-edge' : '');
         let marker = 'url(#arrow)';
         if (e.isCycle) { cls += ' cycle'; marker = 'url(#arrow-cycle)'; }
-        else if (isIn) { cls += ' in-hl'; marker = 'url(#arrow-in)'; }
-        else if (isOut) { cls += ' out-hl'; marker = 'url(#arrow-out)'; }
+        else if (hoveredLegendGroup && legendHit) {
+          cls += legendMatchedIds.has(e.from) ? ' out-hl' : ' in-hl';
+          marker = legendMatchedIds.has(e.from) ? 'url(#arrow-out)' : 'url(#arrow-in)';
+        }
+        else if (!hoveredLegendGroup && isIn) { cls += ' in-hl'; marker = 'url(#arrow-in)'; }
+        else if (!hoveredLegendGroup && isOut) { cls += ' out-hl'; marker = 'url(#arrow-out)'; }
         else if (dimmed) { cls += ' dim'; }
         e.pathEl.setAttribute('class', cls);
         e.pathEl.setAttribute('marker-end', marker);
@@ -721,10 +795,21 @@ const vscode = acquireVsCodeApi();
 
       for (const [id, pos] of currentPositions.entries()) {
         if (!pos.g) continue;
-        const dimmed = (q && !matchedIds.has(id)) || (hlAnchor && !hlRelated.has(id));
+        const legendDim = hoveredLegendGroup && !legendMatchedIds.has(id);
+        const legendFocus = hoveredLegendGroup && legendMatchedIds.has(id);
+        const dimmed =
+          (q && !matchedIds.has(id)) ||
+          legendDim ||
+          (!hoveredLegendGroup && hlAnchor && !hlRelated.has(id));
         const isSel = id === selectedBeanId;
         const isDrag = draggedNode && draggedNode.id === id && draggedNode.moved;
-        pos.g.setAttribute('class', 'node-group' + (dimmed ? ' dim' : '') + (isSel ? ' selected' : '') + (isDrag ? ' dragging' : ''));
+        pos.g.setAttribute(
+          'class',
+          'node-group' +
+            (dimmed ? ' dim' : '') +
+            (isSel || legendFocus ? ' selected' : '') +
+            (isDrag ? ' dragging' : '')
+        );
       }
     }
 
@@ -961,7 +1046,14 @@ const vscode = acquireVsCodeApi();
         nodes = nodes.filter((n) => reach.has(n.id));
         edges = edges.filter((e) => reach.has(e.from) && reach.has(e.to));
       }
-      return { nodes, edges };
+
+      const preLegendNodes = nodes;
+      if (activeLegendGroup) {
+        nodes = nodes.filter((n) => nodeMatchesLegendGroup(n, activeLegendGroup));
+        const kept = new Set(nodes.map((n) => n.id));
+        edges = edges.filter((e) => kept.has(e.from) && kept.has(e.to));
+      }
+      return { nodes, edges, preLegendNodes };
     }
 
     function renderGraph(shouldFit = false) {
@@ -974,15 +1066,20 @@ const vscode = acquireVsCodeApi();
           renderInspector();
         }
       }
-      const { nodes, edges } = getVisibleGraph();
+      const { nodes, edges, preLegendNodes } = getVisibleGraph();
+      updateLegendButtons(preLegendNodes);
       const cycles = latestGraph.cycles || [];
-      clearFocusBtn.hidden = mode === 'all' && !latestGraph.focusBean;
-      statsEl.textContent = nodes.length + ' beans • ' + edges.length + ' links' + (needsAnchor && selectedBeanId ? ' (focus: ' + selectedBeanId + ')' : '');
+      clearFocusBtn.hidden = mode === 'all' && !latestGraph.focusBean && !activeLegendGroup;
+      statsEl.textContent =
+        nodes.length + ' beans • ' + edges.length + ' links' +
+        (activeLegendGroup ? ' • filter: ' + (LEGEND_LABELS[activeLegendGroup] || activeLegendGroup) : '') +
+        (needsAnchor && selectedBeanId ? ' (focus: ' + selectedBeanId + ')' : '');
 
       if (graphEmptyNoteEl) {
         if (nodes.length === 0) {
           graphEmptyNoteEl.hidden = false;
           graphEmptyNoteEl.textContent =
+            activeLegendGroup ? 'No ' + (LEGEND_LABELS[activeLegendGroup] || activeLegendGroup) + ' nodes in the current graph view (click the legend item again to show all).' :
             mode === 'cycles' ? 'No circular dependencies detected in this workspace.' :
             mode === 'uiFlow' ? 'No Frontend UI → Backend API flows detected in this workspace.' :
             mode === 'concurrency' ? 'No explicit thread pools, @Async hops, or synchronized locks detected.' :
@@ -1252,6 +1349,53 @@ const vscode = acquireVsCodeApi();
       legendBar.hidden = !next;
       toggleLegendBtn.setAttribute('aria-pressed', String(next));
     });
+    if (legendBar) {
+      legendBar.querySelectorAll('.legend-item[data-legend-group]').forEach((btn) => {
+        const gKey = btn.dataset.legendGroup;
+        btn.addEventListener('mouseenter', () => {
+          hoveredLegendGroup = gKey;
+          updateHighlights();
+        });
+        btn.addEventListener('mouseleave', () => {
+          if (hoveredLegendGroup === gKey) {
+            hoveredLegendGroup = '';
+            updateHighlights();
+          }
+        });
+        btn.addEventListener('focus', () => {
+          hoveredLegendGroup = gKey;
+          updateHighlights();
+        });
+        btn.addEventListener('blur', () => {
+          if (hoveredLegendGroup === gKey) {
+            hoveredLegendGroup = '';
+            updateHighlights();
+          }
+        });
+        btn.addEventListener('click', () => {
+          const nextGroup = activeLegendGroup === gKey ? '' : gKey;
+          activeLegendGroup = nextGroup;
+          hoveredLegendGroup = '';
+          if (nextGroup === 'auto' && beanOriginEl && beanOriginEl.value === 'user') {
+            beanOriginEl.value = 'all';
+          }
+          if (nextGroup === 'ui' && !showUiLayer) {
+            showUiLayer = true;
+            toggleUiBtn.setAttribute('aria-pressed', 'true');
+          }
+          if (nextGroup === 'pool' && !showThreadsLayer) {
+            showThreadsLayer = true;
+            toggleThreadsBtn.setAttribute('aria-pressed', 'true');
+          }
+          renderGraph(true);
+          announceStatus(
+            nextGroup
+              ? 'Filtered Bean Graph to ' + (LEGEND_LABELS[nextGroup] || nextGroup)
+              : 'Cleared Bean Graph type filter'
+          );
+        });
+      });
+    }
     document.getElementById('graph-copy-mermaid').addEventListener('click', () => {
       const { nodes, edges } = getVisibleGraph();
       const lines = ['flowchart LR'];
@@ -1261,7 +1405,7 @@ const vscode = acquireVsCodeApi();
       announceStatus('Copied Mermaid flowchart to clipboard');
     });
     clearFocusBtn.addEventListener('click', () => {
-      viewModeEl.value = 'all'; selectedBeanId = '';
+      viewModeEl.value = 'all'; selectedBeanId = ''; activeLegendGroup = ''; hoveredLegendGroup = '';
       renderInspector();
       vscode.postMessage({ type: 'clearFocus' });
     });
@@ -2241,7 +2385,7 @@ const vscode = acquireVsCodeApi();
         idWrap.appendChild(makeStatusBadge(jvmLoading ? 'PROBING JVM…' : 'JVM OFFLINE', 'warn'));
         const offlineNote = document.createElement('span');
         offlineNote.className = 'muted';
-        const cfgJava = vizState && vizState.javaCode && vizState.javaCode.javaVersion ? ' (Project Java ' + vizState.javaCode.javaVersion + ')' : '';
+        const cfgJava = vizState && vizState.dependencies && vizState.dependencies.javaVersion ? ' (Project Java ' + vizState.dependencies.javaVersion + ')' : '';
         offlineNote.textContent = 'No running JVM detected for this workspace window' + cfgJava;
         idWrap.appendChild(offlineNote);
       }

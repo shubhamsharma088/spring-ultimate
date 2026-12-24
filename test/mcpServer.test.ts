@@ -85,7 +85,8 @@ public class ProductService {
   it('exposes the full catalog of Spring Ultimate MCP tools', () => {
     expect(TOOLS.length).toBeGreaterThanOrEqual(19);
     expect(TOOLS.some((t) => t.name === 'spring_list_endpoints')).toBe(true);
-    expect(TOOLS.some((t) => t.name === 'spring_java_code_insights')).toBe(true);
+    expect(TOOLS.some((t) => t.name === 'spring_modulith_map')).toBe(true);
+    expect(TOOLS.some((t) => t.name === 'spring_java_code_insights')).toBe(false);
   });
 
   it('lists endpoints, beans, and resolves properties in the fixture workspace', async () => {

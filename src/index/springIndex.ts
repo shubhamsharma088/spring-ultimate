@@ -114,16 +114,9 @@ import { normalizeServerRoute, parseUiFlows, UiApiCall } from './uiFlowParser';
 import { ParsedBuildFile, parseGradleBuild, parseMavenPom } from './dependencyParser';
 import { JAVA_SPRING_LIB_CATALOG, matchCatalogForDependency } from './javaLibCatalog';
 import { enrichBeansWithMetaAndInherited, readSourceContentsForUris } from './metaAnnotationResolver';
-import {
-  analyzeJavaFileDeep,
-  buildJavaWorkspaceCodeModel,
-  JavaFileDeepFacts,
-  JavaWorkspaceCodeModel,
-} from './javaCodeAnalyzer';
 
 export class SpringIndex implements vscode.Disposable {
   private readonly javaFiles = new Map<string, ParsedJavaFile>();
-  private readonly javaDeepFiles = new Map<string, JavaFileDeepFacts>();
   private readonly configFiles = new Map<
     string,
     { properties: SpringPropertyDef[]; placeholders: PropertyPlaceholderRef[] }
@@ -190,7 +183,6 @@ export class SpringIndex implements vscode.Disposable {
   private cachedSpringAi: ReturnType<SpringIndex['computeSpringAiModel']> | undefined;
   private cachedTestAudit: TestContextAudit | undefined;
   private cachedModulith: ReturnType<SpringIndex['computeModulithAudit']> | undefined;
-  private cachedJavaCodeModel: JavaWorkspaceCodeModel | undefined;
   private cachedFeatureStatus:
     | Array<{
         key: SpringFeatureKey;
@@ -225,7 +217,6 @@ export class SpringIndex implements vscode.Disposable {
     this.cachedSpringAi = undefined;
     this.cachedTestAudit = undefined;
     this.cachedModulith = undefined;
-    this.cachedJavaCodeModel = undefined;
     this.cachedFeatureStatus = undefined;
   }
 
@@ -413,7 +404,6 @@ export class SpringIndex implements vscode.Disposable {
       this.fileHashes.delete(k);
       const deleted =
         this.javaFiles.delete(k) ||
-        this.javaDeepFiles.delete(k) ||
         this.configFiles.delete(k) ||
         this.composeFiles.delete(k) ||
         this.metadataFiles.delete(k) ||
@@ -461,9 +451,6 @@ export class SpringIndex implements vscode.Disposable {
                 : parseJavaFile(doc.uri, text, this.featureFlags);
               this.enrichModuleMetadata(parsed);
               this.javaFiles.set(key, parsed);
-              if (isJava) {
-                this.javaDeepFiles.set(key, analyzeJavaFileDeep(doc.uri, text));
-              }
               this.invalidateCache();
               this.emitDebounced();
             } else if (isCfg) {
@@ -548,7 +535,6 @@ export class SpringIndex implements vscode.Disposable {
 
     if (force) {
       this.javaFiles.clear();
-      this.javaDeepFiles.clear();
       this.configFiles.clear();
       this.metadataFiles.clear();
       this.composeFiles.clear();
@@ -633,7 +619,6 @@ export class SpringIndex implements vscode.Disposable {
         // Prune removed files when doing incremental rebuilds
         const javaKeySet = new Set(javaUris.map((u) => u.toString()));
         this.pruneMissingKeys(this.javaFiles, javaKeySet);
-        this.pruneMissingKeys(this.javaDeepFiles, javaKeySet);
         this.pruneMissingKeys(
           this.configFiles,
           new Set([...ymlUris, ...propUris].map((u) => u.toString()))
@@ -787,34 +772,12 @@ export class SpringIndex implements vscode.Disposable {
         : parseJavaFile(uri, content, this.featureFlags);
       this.enrichModuleMetadata(parsed);
       this.javaFiles.set(key, parsed);
-      if (!isKt) {
-        this.javaDeepFiles.set(key, analyzeJavaFileDeep(uri, content));
-      }
       this.invalidateCache();
       return true;
     } catch (err) {
       logger.debug('springIndex', `Skipped Java/Kotlin file ${uri.fsPath}`, err);
       return false;
     }
-  }
-
-  public getJavaCodeModel(): JavaWorkspaceCodeModel {
-    if (this.cachedJavaCodeModel) return this.cachedJavaCodeModel;
-    const modDir = this.activeModuleDir;
-    const allFacts = [...this.javaDeepFiles.values()];
-    const scopedFacts = modDir
-      ? allFacts.filter((f) => {
-          const fsPath = vscode.Uri.parse(f.uri).fsPath;
-          return fsPath.startsWith(modDir + path.sep) || fsPath === modDir;
-        })
-      : allFacts;
-    const facts = scopedFacts.length > 0 ? scopedFacts : allFacts;
-    const javaVersion =
-      this.getBuildFiles()
-        .map((b) => b.javaVersion)
-        .find((v): v is string => Boolean(v)) || '';
-    this.cachedJavaCodeModel = buildJavaWorkspaceCodeModel(facts, javaVersion);
-    return this.cachedJavaCodeModel;
   }
 
   private async indexConfigUri(uri: vscode.Uri, force = false): Promise<boolean> {

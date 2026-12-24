@@ -560,7 +560,6 @@ export function buildVisualizerState(index: SpringIndex) {
       violations: modulith.violations.map((v) => ({ ...v, uri: v.uri.toString() })),
     },
     dependencies: index.getDependenciesExplorerModel(),
-    javaCode: index.getJavaCodeModel(),
     libCategories: LIB_CATEGORY_META,
     sampleStackTraces: SAMPLE_STACK_TRACES,
     concurrency: {

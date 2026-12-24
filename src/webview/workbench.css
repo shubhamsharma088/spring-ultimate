@@ -1280,7 +1280,46 @@
     }
     .graph-view[hidden] { display: none; }
     .graph-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; }
-    .legend { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-size: 0.82em; color: var(--muted); flex: none; }
+    .legend { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 0.82em; color: var(--muted); flex: none; padding: 2px 0; }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: color-mix(in srgb, var(--surface) 50%, transparent);
+      color: var(--fg);
+      font-size: 11.5px;
+      cursor: pointer;
+      transition: border-color 120ms ease, background 120ms ease, opacity 120ms ease;
+    }
+    .legend-item:hover,
+    .legend-item:focus-visible {
+      border-color: var(--blue);
+      background: color-mix(in srgb, var(--blue) 12%, transparent);
+    }
+    .legend-item.is-active {
+      border-color: var(--blue);
+      background: color-mix(in srgb, var(--blue) 22%, transparent);
+      font-weight: 600;
+    }
+    .legend-item.is-empty {
+      opacity: 0.45;
+    }
+    .legend-cnt {
+      font-size: 10.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .legend-cnt:empty {
+      display: none;
+    }
+    .legend-hint {
+      font-size: 11px;
+      color: var(--muted);
+      margin-left: 4px;
+    }
     .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-inline-end: 4px; vertical-align: middle; }
     .dot-ui { background: var(--rose); }
     .dot-async { background: var(--cyan); }
@@ -2076,81 +2115,4 @@
     }
     @media (hover: hover) {
       .modulith-node:hover rect { stroke-width: 2.4; }
-    }
-
-    /* ==================== EXPERT JAVA CODE PANEL ==================== */
-    .java-two-col {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-      gap: 10px;
-    }
-    .java-master-detail {
-      display: grid;
-      grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
-      gap: 10px;
-      align-items: start;
-    }
-    @container wb-shell (max-width: 780px) {
-      .java-master-detail {
-        grid-template-columns: 1fr;
-      }
-    }
-    .java-type-list {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      max-height: 70vh;
-      overflow-y: auto;
-    }
-    .java-type-row {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      gap: 2px;
-      width: 100%;
-      text-align: left;
-      padding: 6px 8px;
-      border-radius: 6px;
-      border: 1px solid var(--border-soft);
-      background: var(--surface);
-      cursor: pointer;
-    }
-    .java-type-row:hover {
-      background: var(--row-hover);
-      border-color: var(--border);
-    }
-    .java-type-row.is-selected {
-      background: color-mix(in oklab, var(--accent) 16%, var(--surface));
-      border-color: var(--accent);
-    }
-    .java-type-detail {
-      min-width: 0;
-    }
-    .java-detail-section {
-      margin-top: 12px;
-      padding-top: 10px;
-      border-top: 1px solid var(--border-soft);
-    }
-    .java-smell-mini {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 6px;
-      padding: 5px 8px;
-      border-radius: 6px;
-      border: 1px solid var(--border-soft);
-      background: var(--surface);
-      font-size: 0.9em;
-    }
-    .java-smell-mini:hover {
-      background: var(--row-hover);
-    }
-    .java-smell-card {
-      border-inline-start: 3px solid var(--blue);
-    }
-    .java-smell-card.sev-error {
-      border-inline-start-color: var(--red);
-    }
-    .java-smell-card.sev-warn {
-      border-inline-start-color: var(--orange);
     }

@@ -140,21 +140,21 @@ export function buildWorkbenchHtml(
               <button id="graph-toggle-ui" type="button" aria-pressed="true">UI Layer</button>
               <button id="graph-toggle-threads" type="button" aria-pressed="true">Threads &amp; Pools</button>
               <button id="graph-toggle-docs" type="button" aria-pressed="true">Hover Javadoc</button>
-              <button id="graph-toggle-legend" type="button" aria-pressed="false">Legend</button>
+              <button id="graph-toggle-legend" type="button" aria-pressed="true">Legend</button>
             </div>
 
-            <div id="graph-legend-bar" class="legend" hidden>
-              <span><span class="dot dot-ui"></span>UI</span>
-              <span><span class="dot dot-async"></span>Async</span>
-              <span><span class="dot dot-ctrl"></span>Controller</span>
-              <span><span class="dot dot-svc"></span>Service</span>
-              <span><span class="dot dot-repo"></span>Repo/Component</span>
-              <span><span class="dot dot-cfg"></span>Config/@Bean</span>
-              <span><span class="dot dot-auto"></span>Auto-Created</span>
-              <span><span class="dot dot-pool"></span>Thread Pool</span>
-              <span><span class="dot dot-channel"></span>Channel/Topic</span>
-              <span><span class="dot dot-outbound"></span>Outbound Client</span>
-              <span>• <code>in/out</code> links • <code>⚡VT</code> virtual thread • <code>🔒sync</code> lock • Drag: move • Click: inspect • Dbl-click: jump</span>
+            <div id="graph-legend-bar" class="legend" role="toolbar" aria-label="Bean type legend — hover to highlight, click to filter">
+              <button type="button" class="legend-item" data-legend-group="ui" aria-pressed="false" title="Hover to highlight • Click to filter Frontend UI nodes"><span class="dot dot-ui"></span>UI</button>
+              <button type="button" class="legend-item" data-legend-group="async" aria-pressed="false" title="Hover to highlight • Click to filter Async trigger nodes"><span class="dot dot-async"></span>Async</button>
+              <button type="button" class="legend-item" data-legend-group="ctrl" aria-pressed="false" title="Hover to highlight • Click to filter Controller nodes"><span class="dot dot-ctrl"></span>Controller</button>
+              <button type="button" class="legend-item" data-legend-group="svc" aria-pressed="false" title="Hover to highlight • Click to filter Service nodes"><span class="dot dot-svc"></span>Service</button>
+              <button type="button" class="legend-item" data-legend-group="repo" aria-pressed="false" title="Hover to highlight • Click to filter Repository &amp; Component nodes"><span class="dot dot-repo"></span>Repo/Component</button>
+              <button type="button" class="legend-item" data-legend-group="cfg" aria-pressed="false" title="Hover to highlight • Click to filter Configuration &amp; @Bean nodes"><span class="dot dot-cfg"></span>Config/@Bean</button>
+              <button type="button" class="legend-item" data-legend-group="auto" aria-pressed="false" title="Hover to highlight • Click to filter Auto-Created Spring Boot beans"><span class="dot dot-auto"></span>Auto-Created</button>
+              <button type="button" class="legend-item" data-legend-group="pool" aria-pressed="false" title="Hover to highlight • Click to filter Thread Pool nodes"><span class="dot dot-pool"></span>Thread Pool</button>
+              <button type="button" class="legend-item" data-legend-group="channel" aria-pressed="false" title="Hover to highlight • Click to filter Messaging Channel/Topic nodes"><span class="dot dot-channel"></span>Channel/Topic</button>
+              <button type="button" class="legend-item" data-legend-group="outbound" aria-pressed="false" title="Hover to highlight • Click to filter Outbound HTTP Client nodes"><span class="dot dot-outbound"></span>Outbound Client</button>
+              <span class="legend-hint">• Hover: highlight • Click: filter • Dbl-click node: jump</span>
             </div>
 
             <div id="graph-cycle-banner" class="cycle-banner" hidden></div>

@@ -28,7 +28,6 @@ import { parseGraphQlSchemaFile } from '../index/graphqlParser';
 import { parseProtoFile } from '../index/grpcParser';
 import { computeTestContextAudit } from '../index/testParser';
 import { inferAutoCreatedBeans } from '../index/autoBeansCatalog';
-import { analyzeJavaFileDeep, buildJavaWorkspaceCodeModel, JavaFileDeepFacts } from '../index/javaCodeAnalyzer';
 import {
   getWorkspaceSessionPaths,
   verifyActuatorMatchesWorkspace,
@@ -1342,77 +1341,6 @@ export async function handleToolCall(
       violationCount: violations.length,
       modules: filteredModules,
       violations,
-    };
-  }
-
-  if (name === 'spring_java_code_insights') {
-    const focus = typeof args.focus === 'string' ? args.focus.toLowerCase() : 'overview';
-    const filter = typeof args.filter === 'string' ? args.filter.toLowerCase() : '';
-    const javaPaths = walkFiles(WORKSPACE, (p) => p.endsWith('.java'));
-    const facts: JavaFileDeepFacts[] = [];
-    for (const p of javaPaths) {
-      try {
-        facts.push(analyzeJavaFileDeep(fakeUri(p), fs.readFileSync(p, 'utf8')));
-      } catch {
-        // ignore unreadable file
-      }
-    }
-    const buildPaths = walkFiles(WORKSPACE, (p) => /(?:^|[/\\])(?:pom\.xml|build\.gradle(?:\.kts)?)$/.test(p));
-    let javaVersion = '';
-    for (const bp of buildPaths) {
-      try {
-        const parsed = bp.endsWith('pom.xml')
-          ? parseMavenPom(fakeUri(bp), fs.readFileSync(bp, 'utf8'))
-          : parseGradleBuild(fakeUri(bp), fs.readFileSync(bp, 'utf8'));
-        if (parsed.javaVersion) {
-          javaVersion = parsed.javaVersion;
-          break;
-        }
-      } catch {
-        // ignore
-      }
-    }
-    const model = buildJavaWorkspaceCodeModel(facts, javaVersion);
-    const matches = (s: string) => !filter || s.toLowerCase().includes(filter);
-    const filteredTypes = model.types.filter((t) => matches(`${t.name} ${t.fqn} ${t.packageName} ${t.kind}`));
-    const filteredHot = model.hotMethods.filter((m) => matches(`${m.className}.${m.methodName}`));
-    const filteredSmells = model.smells.filter((s) => matches(`${s.title} ${s.category} ${s.className} ${s.rule}`));
-    const filteredPkgs = model.packages.filter((p) => matches(p.packageName));
-
-    const aiSummary = [
-      `Java ${model.javaVersion || '?'} | Health=${model.summary.healthScore}/100 | Files=${model.summary.mainFileCount} main/${model.summary.testFileCount} test | Types=${model.summary.typeCount} | Methods=${model.summary.methodCount} | AvgCC=${model.summary.avgComplexity} | PkgCycles=${model.summary.packageCycleCount}`,
-      `Smells: errors=${model.summary.errorSmells}, warnings=${model.summary.warnSmells}, info=${model.summary.infoSmells}`,
-      ...(model.packageCycles.length > 0 ? model.packageCycles.slice(0, 5).map((c) => `CYCLE: ${c.packages.join(' -> ')}`) : []),
-      ...filteredHot.slice(0, 5).map((m) => `HOT: ${m.className}.${m.methodName}() CC=${m.cyclomaticComplexity} depth=${m.maxNestingDepth} LOC=${m.loc}`),
-    ].join('\n');
-
-    if (focus === 'types') {
-      return { aiSummary, summary: model.summary, types: filteredTypes.slice(0, 60) };
-    }
-    if (focus === 'hotspots') {
-      return { aiSummary, summary: model.summary, hotMethods: filteredHot.slice(0, 50) };
-    }
-    if (focus === 'smells') {
-      return { aiSummary, summary: model.summary, smells: filteredSmells.slice(0, 60) };
-    }
-    if (focus === 'packages') {
-      return {
-        aiSummary,
-        summary: model.summary,
-        packageCycles: model.packageCycles,
-        packages: filteredPkgs,
-        externalImports: model.externalImports,
-      };
-    }
-    return {
-      aiSummary,
-      javaVersion: model.javaVersion,
-      summary: model.summary,
-      modernJava: model.modernJava,
-      packageCycles: model.packageCycles,
-      topHotMethods: filteredHot.slice(0, 15),
-      topSmells: filteredSmells.slice(0, 20),
-      packages: filteredPkgs.slice(0, 25),
     };
   }
 
