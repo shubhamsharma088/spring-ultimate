@@ -1,0 +1,870 @@
+{
+  "name": "spring-ultimate",
+  "displayName": "Spring Ultimate",
+  "description": "Lightweight visual Spring Boot & Java/Kotlin Ecosystem toolkit for VS Code: Architecture & Bean Graph (UI, Async, Outbound Clients, Messaging, Thread Pools), WebFlux/Middleware/Error Handling, Spring Data Multi-Store, Caching, Flyway/Liquibase, Batch, GraphQL, gRPC, Spring AI, TestContext Audit, Live Actuator, Concurrency/jcmd/JFR, HTTP/Burst/GraphQL Workbench, Log Explorer, Stack Detective, and 18-Tool Companion MCP Server.",
+  "version": "1.0.0",
+  "publisher": "spring-ultimate-local",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shubhamsharma088/spring-ultimate.git"
+  },
+  "homepage": "https://github.com/shubhamsharma088/spring-ultimate#readme",
+  "bugs": {
+    "url": "https://github.com/shubhamsharma088/spring-ultimate/issues"
+  },
+  "icon": "media/icon.png",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Testing",
+    "Linters",
+    "Other"
+  ],
+  "keywords": [
+    "spring",
+    "spring-boot",
+    "java",
+    "kotlin",
+    "virtual-threads",
+    "concurrency",
+    "jpa",
+    "spring-security",
+    "actuator",
+    "resilience4j",
+    "http-client",
+    "docker-compose",
+    "mcp",
+    "intellij"
+  ],
+  "activationEvents": [
+    "workspaceContains:**/pom.xml",
+    "workspaceContains:**/build.gradle",
+    "workspaceContains:**/build.gradle.kts",
+    "onLanguage:java",
+    "onLanguage:kotlin"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "spring-ultimate",
+          "title": "Spring Ultimate",
+          "icon": "media/spring-ultimate-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "spring-ultimate": [
+        {
+          "id": "springUltimate.endpoints",
+          "name": "Spring Endpoints",
+          "contextualTitle": "Endpoints"
+        },
+        {
+          "id": "springUltimate.actuator",
+          "name": "Live Actuator",
+          "contextualTitle": "Actuator"
+        },
+        {
+          "id": "springUltimate.services",
+          "name": "Services & Docker",
+          "contextualTitle": "Services"
+        },
+        {
+          "id": "springUltimate.beans",
+          "name": "Spring Beans",
+          "contextualTitle": "Beans"
+        },
+        {
+          "id": "springUltimate.properties",
+          "name": "Spring Properties",
+          "contextualTitle": "Properties"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "springUltimate.openWorkbench",
+        "title": "Spring Ultimate: Open Unified Workbench",
+        "icon": "$(layout)"
+      },
+      {
+        "command": "springUltimate.openHttpRunner",
+        "title": "Spring Ultimate: Open HTTP Workbench",
+        "icon": "$(play)"
+      },
+      {
+        "command": "springUltimate.openBurstRunner",
+        "title": "Spring Ultimate: Open Burst / Chaos Tester",
+        "icon": "$(zap)"
+      },
+      {
+        "command": "springUltimate.openSseRunner",
+        "title": "Spring Ultimate: Open SSE Stream Viewer",
+        "icon": "$(radio-tower)"
+      },
+      {
+        "command": "springUltimate.copyCurl",
+        "title": "Spring Ultimate: Copy as cURL",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "springUltimate.refreshIndex",
+        "title": "Spring Ultimate: Refresh Workspace Index",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "springUltimate.refreshActuator",
+        "title": "Spring Ultimate: Refresh Actuator",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "springUltimate.toggleActuatorAutoRefresh",
+        "title": "Spring Ultimate: Toggle Actuator Auto-Refresh",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "springUltimate.setBaseUrl",
+        "title": "Spring Ultimate: Set Base URL",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "springUltimate.setActuatorAuth",
+        "title": "Spring Ultimate: Set Actuator Auth Header (Bearer / Basic)",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "springUltimate.switchProfile",
+        "title": "Spring Ultimate: Switch Active Spring Profile",
+        "icon": "$(layers)"
+      },
+      {
+        "command": "springUltimate.selectModule",
+        "title": "Spring Ultimate: Select Active Service / Module",
+        "icon": "$(package)"
+      },
+      {
+        "command": "springUltimate.configureFeatures",
+        "title": "Spring Ultimate: Configure Feature Flags (Auto-Detect / Enable / Disable)",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "springUltimate.evictActuatorCache",
+        "title": "Spring Ultimate: Evict Live Spring Cache",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "springUltimate.openGraphQlRunner",
+        "title": "Spring Ultimate: Open GraphQL Runner",
+        "icon": "$(play)"
+      },
+      {
+        "command": "springUltimate.runTest",
+        "title": "Spring Ultimate: Run Spring Test",
+        "icon": "$(play)"
+      },
+      {
+        "command": "springUltimate.setLiveLogLevel",
+        "title": "Spring Ultimate: Set Live Log Level (Actuator)",
+        "icon": "$(output)"
+      },
+      {
+        "command": "springUltimate.captureThreadDump",
+        "title": "Spring Ultimate: Capture Live Thread Dump",
+        "icon": "$(debug-stackframe)"
+      },
+      {
+        "command": "springUltimate.inspectActuatorJson",
+        "title": "Spring Ultimate: Inspect Actuator Payload",
+        "icon": "$(json)"
+      },
+      {
+        "command": "springUltimate.openBeanGraph",
+        "title": "Spring Ultimate: Show Bean Dependency Graph",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "springUltimate.popOutBeanGraph",
+        "title": "Spring Ultimate: Pop Out Bean Dependency Graph to New Window",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "springUltimate.navigateInterBean",
+        "title": "Spring Ultimate: Navigate Inter-Bean Dependencies (Incoming / Outgoing)",
+        "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "springUltimate.gutterAction",
+        "title": "Spring Ultimate: Jump / Run Spring Item at Line",
+        "icon": "$(play)"
+      },
+      {
+        "command": "springUltimate.showBeanConsumers",
+        "title": "Spring Ultimate: Show Beans Injecting This Bean",
+        "icon": "$(arrow-left)"
+      },
+      {
+        "command": "springUltimate.showBeanDependencies",
+        "title": "Spring Ultimate: Show Injected Dependencies of This Bean",
+        "icon": "$(arrow-right)"
+      },
+      {
+        "command": "springUltimate.showPropertyUsages",
+        "title": "Spring Ultimate: Show Property Usages",
+        "icon": "$(references)"
+      },
+      {
+        "command": "springUltimate.openLogExplorer",
+        "title": "Spring Ultimate: Open Spring Log Explorer",
+        "icon": "$(output)"
+      },
+      {
+        "command": "springUltimate.openStackDetective",
+        "title": "Spring Ultimate: Open Stack Trace Detective",
+        "icon": "$(bug)"
+      },
+      {
+        "command": "springUltimate.openDependenciesExplorer",
+        "title": "Spring Ultimate: Open Java & Spring Dependencies & Connectors Explorer",
+        "icon": "$(package)"
+      },
+      {
+        "command": "springUltimate.openVisualizer",
+        "title": "Spring Ultimate: Open Spring Boot Visualizer",
+        "icon": "$(book)"
+      },
+      {
+        "command": "springUltimate.openMagicVisualizer",
+        "title": "Spring Ultimate: Open Spring Magic (Profiles, Security & JPA)",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "springUltimate.openConcurrencyVisualizer",
+        "title": "Spring Ultimate: Open Concurrency & Virtual Threads Visualizer",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "springUltimate.openMemoryVisualizer",
+        "title": "Spring Ultimate: Open JVM Memory & GC Pulse",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "springUltimate.runSpringApp",
+        "title": "Spring Ultimate: Start / Attach Spring Boot App",
+        "icon": "$(play)"
+      },
+      {
+        "command": "springUltimate.stopSpringApp",
+        "title": "Spring Ultimate: Stop Spring Boot App",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "springUltimate.attachRunningApp",
+        "title": "Spring Ultimate: Attach to Running Spring App / Logs",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "springUltimate.focusSpringTerminal",
+        "title": "Spring Ultimate: Focus Attached Spring Terminal",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "springUltimate.composeUp",
+        "title": "Spring Ultimate: Docker Compose Up",
+        "icon": "$(play)"
+      },
+      {
+        "command": "springUltimate.composeDown",
+        "title": "Spring Ultimate: Docker Compose Down",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "springUltimate.composeServiceStart",
+        "title": "Spring Ultimate: Start Compose Service",
+        "icon": "$(play)"
+      },
+      {
+        "command": "springUltimate.composeServiceStop",
+        "title": "Spring Ultimate: Stop Compose Service",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "springUltimate.composeServiceLogs",
+        "title": "Spring Ultimate: Tail Service Logs",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "springUltimate.openExternalUrl",
+        "title": "Spring Ultimate: Open Service URL",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "springUltimate.copyMcpConfig",
+        "title": "Spring Ultimate: Setup / Copy MCP Server Config",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "springUltimate.goToEndpoint",
+        "title": "Spring Ultimate: Go to Endpoint...",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "springUltimate.goToBean",
+        "title": "Spring Ultimate: Go to Spring Bean...",
+        "icon": "$(symbol-interface)"
+      },
+      {
+        "command": "springUltimate.goToProperty",
+        "title": "Spring Ultimate: Go to Spring Property...",
+        "icon": "$(symbol-property)"
+      },
+      {
+        "command": "springUltimate.jumpToLocation",
+        "title": "Spring Ultimate: Jump to Source Location",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "springUltimate.openBeanClass",
+        "title": "Spring Ultimate: Open Bean Class Definition",
+        "icon": "$(symbol-class)"
+      },
+      {
+        "command": "springUltimate.addMissingProperty",
+        "title": "Spring Ultimate: Add Missing Property to Config",
+        "icon": "$(add)"
+      },
+      {
+        "command": "springUltimate.searchBeans",
+        "title": "Spring Ultimate: Search Spring Beans Tree",
+        "icon": "$(search)"
+      },
+      {
+        "command": "springUltimate.filterBeanMode",
+        "title": "Spring Ultimate: Filter Beans (All / User-Created / Auto-Created)",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "springUltimate.clearBeanFilter",
+        "title": "Spring Ultimate: Clear Bean Tree Filter",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "springUltimate.searchProperties",
+        "title": "Spring Ultimate: Search Spring Properties Tree",
+        "icon": "$(search)"
+      },
+      {
+        "command": "springUltimate.filterPropertyMode",
+        "title": "Spring Ultimate: Filter Properties (Supplied / Defaults)",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "springUltimate.clearPropertyFilter",
+        "title": "Spring Ultimate: Clear Property Tree Filter",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "springUltimate.copyProperties",
+        "title": "Spring Ultimate: Copy Shown Spring Properties",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "springUltimate.overrideDefaultProperty",
+        "title": "Spring Ultimate: Override Spring Default Property in Config",
+        "icon": "$(edit)"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        { "command": "springUltimate.jumpToLocation", "when": "false" },
+        { "command": "springUltimate.openBeanClass", "when": "false" },
+        { "command": "springUltimate.addMissingProperty", "when": "false" },
+        { "command": "springUltimate.overrideDefaultProperty", "when": "false" },
+        { "command": "springUltimate.showBeanConsumers", "when": "false" },
+        { "command": "springUltimate.showBeanDependencies", "when": "false" },
+        { "command": "springUltimate.showPropertyUsages", "when": "false" },
+        { "command": "springUltimate.inspectActuatorJson", "when": "false" },
+        { "command": "springUltimate.openExternalUrl", "when": "false" },
+        { "command": "springUltimate.composeServiceStart", "when": "false" },
+        { "command": "springUltimate.composeServiceStop", "when": "false" },
+        { "command": "springUltimate.composeServiceLogs", "when": "false" },
+        { "command": "springUltimate.runTest", "when": "false" },
+        { "command": "springUltimate.openGraphQlRunner", "when": "false" }
+      ],
+      "editor/context": [
+        {
+          "command": "springUltimate.gutterAction",
+          "when": "editorLangId == java || editorLangId == kotlin || editorLangId == yaml || editorLangId == properties",
+          "group": "navigation@1"
+        },
+        {
+          "command": "springUltimate.navigateInterBean",
+          "when": "editorLangId == java || editorLangId == kotlin",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "springUltimate.popOutBeanGraph",
+          "when": "activeWebviewPanelId == 'springUltimateWorkbench' || activeWebviewPanelId == 'springUltimateBeanGraph'",
+          "group": "navigation@1"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "springUltimate.openVisualizer",
+          "when": "view == springUltimate.endpoints",
+          "group": "navigation@1"
+        },
+        {
+          "command": "springUltimate.openHttpRunner",
+          "when": "view == springUltimate.endpoints",
+          "group": "navigation@2"
+        },
+        {
+          "command": "springUltimate.refreshIndex",
+          "when": "view == springUltimate.endpoints",
+          "group": "navigation@3"
+        },
+        {
+          "command": "springUltimate.searchBeans",
+          "when": "view == springUltimate.beans",
+          "group": "navigation@1"
+        },
+        {
+          "command": "springUltimate.filterBeanMode",
+          "when": "view == springUltimate.beans",
+          "group": "navigation@2"
+        },
+        {
+          "command": "springUltimate.openBeanGraph",
+          "when": "view == springUltimate.beans",
+          "group": "navigation@3"
+        },
+        {
+          "command": "springUltimate.openConcurrencyVisualizer",
+          "when": "view == springUltimate.beans",
+          "group": "secondary@1"
+        },
+        {
+          "command": "springUltimate.openVisualizer",
+          "when": "view == springUltimate.beans",
+          "group": "secondary@2"
+        },
+        {
+          "command": "springUltimate.copyMcpConfig",
+          "when": "view == springUltimate.beans",
+          "group": "secondary@3"
+        },
+        {
+          "command": "springUltimate.refreshIndex",
+          "when": "view == springUltimate.beans",
+          "group": "secondary@4"
+        },
+        {
+          "command": "springUltimate.searchProperties",
+          "when": "view == springUltimate.properties",
+          "group": "navigation@1"
+        },
+        {
+          "command": "springUltimate.filterPropertyMode",
+          "when": "view == springUltimate.properties",
+          "group": "navigation@2"
+        },
+        {
+          "command": "springUltimate.copyProperties",
+          "when": "view == springUltimate.properties",
+          "group": "navigation@3"
+        },
+        {
+          "command": "springUltimate.switchProfile",
+          "when": "view == springUltimate.properties",
+          "group": "secondary@1"
+        },
+        {
+          "command": "springUltimate.refreshIndex",
+          "when": "view == springUltimate.properties",
+          "group": "secondary@2"
+        },
+        {
+          "command": "springUltimate.refreshActuator",
+          "when": "view == springUltimate.actuator",
+          "group": "navigation@1"
+        },
+        {
+          "command": "springUltimate.openLogExplorer",
+          "when": "view == springUltimate.actuator",
+          "group": "navigation@2"
+        },
+        {
+          "command": "springUltimate.openConcurrencyVisualizer",
+          "when": "view == springUltimate.actuator",
+          "group": "secondary@1"
+        },
+        {
+          "command": "springUltimate.toggleActuatorAutoRefresh",
+          "when": "view == springUltimate.actuator",
+          "group": "secondary@2"
+        },
+        {
+          "command": "springUltimate.setLiveLogLevel",
+          "when": "view == springUltimate.actuator",
+          "group": "secondary@3"
+        },
+        {
+          "command": "springUltimate.setBaseUrl",
+          "when": "view == springUltimate.actuator || view == springUltimate.endpoints",
+          "group": "secondary@4"
+        },
+        {
+          "command": "springUltimate.setActuatorAuth",
+          "when": "view == springUltimate.actuator",
+          "group": "secondary@5"
+        },
+        {
+          "command": "springUltimate.refreshIndex",
+          "when": "view == springUltimate.services",
+          "group": "navigation@1"
+        },
+        {
+          "command": "springUltimate.attachRunningApp",
+          "when": "view == springUltimate.services",
+          "group": "navigation@2"
+        },
+        {
+          "command": "springUltimate.openLogExplorer",
+          "when": "view == springUltimate.services",
+          "group": "navigation@3"
+        },
+        {
+          "command": "springUltimate.openDependenciesExplorer",
+          "when": "view == springUltimate.services",
+          "group": "secondary@2"
+        },
+        {
+          "command": "springUltimate.openStackDetective",
+          "when": "view == springUltimate.services",
+          "group": "secondary@3"
+        },
+        {
+          "command": "springUltimate.switchProfile",
+          "when": "view == springUltimate.services",
+          "group": "secondary@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "springUltimate.openHttpRunner",
+          "when": "view == springUltimate.endpoints && viewItem == endpoint",
+          "group": "inline@1"
+        },
+        {
+          "command": "springUltimate.openBurstRunner",
+          "when": "view == springUltimate.endpoints && viewItem == endpoint",
+          "group": "inline@2"
+        },
+        {
+          "command": "springUltimate.copyCurl",
+          "when": "view == springUltimate.endpoints && viewItem == endpoint",
+          "group": "inline@3"
+        },
+        {
+          "command": "springUltimate.copyProperties",
+          "when": "view == springUltimate.properties && (viewItem == springPropBranch || viewItem == springPropLeaf)",
+          "group": "inline@1"
+        },
+        {
+          "command": "springUltimate.inspectActuatorJson",
+          "when": "view == springUltimate.actuator && viewItem == actuatorInspectable",
+          "group": "inline@1"
+        },
+        {
+          "command": "springUltimate.setLiveLogLevel",
+          "when": "view == springUltimate.actuator && viewItem == actuatorLogger",
+          "group": "inline@1"
+        },
+        {
+          "command": "springUltimate.evictActuatorCache",
+          "when": "view == springUltimate.actuator && viewItem == actuatorCache",
+          "group": "inline@1"
+        },
+        {
+          "command": "springUltimate.runSpringApp",
+          "when": "view == springUltimate.services && viewItem == springApp",
+          "group": "inline@1"
+        },
+        {
+          "command": "springUltimate.openLogExplorer",
+          "when": "view == springUltimate.services && viewItem == springApp",
+          "group": "inline@2"
+        },
+        {
+          "command": "springUltimate.stopSpringApp",
+          "when": "view == springUltimate.services && viewItem == springApp",
+          "group": "inline@3"
+        },
+        {
+          "command": "springUltimate.openLogExplorer",
+          "when": "view == springUltimate.services && viewItem == runtimeSession",
+          "group": "inline@1"
+        },
+        {
+          "command": "springUltimate.focusSpringTerminal",
+          "when": "view == springUltimate.services && viewItem == runtimeSession",
+          "group": "inline@2"
+        },
+        {
+          "command": "springUltimate.composeUp",
+          "when": "view == springUltimate.services && viewItem == composeFile",
+          "group": "inline@1"
+        },
+        {
+          "command": "springUltimate.composeDown",
+          "when": "view == springUltimate.services && viewItem == composeFile",
+          "group": "inline@2"
+        },
+        {
+          "command": "springUltimate.composeServiceStart",
+          "when": "view == springUltimate.services && viewItem == composeService",
+          "group": "inline@1"
+        },
+        {
+          "command": "springUltimate.composeServiceStop",
+          "when": "view == springUltimate.services && viewItem == composeService",
+          "group": "inline@2"
+        },
+        {
+          "command": "springUltimate.composeServiceLogs",
+          "when": "view == springUltimate.services && viewItem == composeService",
+          "group": "inline@3"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "springUltimate.goToEndpoint",
+        "key": "ctrl+alt+e",
+        "mac": "cmd+alt+e"
+      },
+      {
+        "command": "springUltimate.goToBean",
+        "key": "ctrl+alt+b",
+        "mac": "cmd+alt+b"
+      },
+      {
+        "command": "springUltimate.openBeanGraph",
+        "key": "ctrl+alt+g",
+        "mac": "cmd+alt+g"
+      },
+      {
+        "command": "springUltimate.navigateInterBean",
+        "key": "ctrl+alt+j",
+        "mac": "cmd+alt+j"
+      },
+      {
+        "command": "springUltimate.gutterAction",
+        "key": "ctrl+alt+enter",
+        "mac": "cmd+alt+enter"
+      },
+      {
+        "command": "springUltimate.openLogExplorer",
+        "key": "ctrl+alt+l",
+        "mac": "cmd+alt+l"
+      },
+      {
+        "command": "springUltimate.openVisualizer",
+        "key": "ctrl+alt+v",
+        "mac": "cmd+alt+v"
+      },
+      {
+        "command": "springUltimate.openConcurrencyVisualizer",
+        "key": "ctrl+alt+t",
+        "mac": "cmd+alt+t"
+      },
+      {
+        "command": "springUltimate.searchBeans",
+        "title": "Spring Ultimate: Search Spring Beans Tree",
+        "icon": "$(search)"
+      },
+      {
+        "command": "springUltimate.filterBeanMode",
+        "title": "Spring Ultimate: Filter Beans (All / User-Created / Auto-Created)",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "springUltimate.clearBeanFilter",
+        "title": "Spring Ultimate: Clear Bean Tree Filter",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "springUltimate.searchProperties",
+        "key": "ctrl+alt+p",
+        "mac": "cmd+alt+p"
+      }
+    ],
+    "configuration": {
+      "title": "Spring Ultimate",
+      "properties": {
+        "springUltimate.baseUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Override base URL for HTTP Workbench and Actuator (leave empty to auto-detect from application.yml / .properties)."
+        },
+        "springUltimate.actuatorBasePath": {
+          "type": "string",
+          "default": "",
+          "description": "Override Actuator base path (leave empty to auto-detect management.endpoints.web.base-path, defaulting to /actuator)."
+        },
+        "springUltimate.actuatorAuthHeader": {
+          "type": "string",
+          "default": "",
+          "description": "Optional Authorization header value for secured Actuator endpoints (prefer the 'Set Actuator Auth Header' command to store secrets in SecretStorage)."
+        },
+        "springUltimate.autoRefreshIntervalMs": {
+          "type": "number",
+          "default": 3000,
+          "minimum": 1000,
+          "description": "Polling interval in milliseconds when Actuator auto-refresh is enabled."
+        },
+        "springUltimate.showCodeLens": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Run / Burst Test / cURL CodeLens actions above Spring endpoint methods."
+        },
+        "springUltimate.showBeanCodeLens": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show inter-bean CodeLens actions (Injected into / Depends on / Bean Graph) above Spring bean declarations."
+        },
+        "springUltimate.showGutterIcons": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show IntelliJ-style gutter icons for Spring endpoints, beans, injections, and properties."
+        },
+        "springUltimate.showInlayHints": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show inline ghost hints with resolved @Value / YAML ${...} values and @Async / @Scheduled / CompletableFuture thread-hop targets."
+        },
+        "springUltimate.enableDiagnostics": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable Spring wiring diagnostics (unresolved @Value keys, duplicate routes, AOP self-invocation traps, @Autowired field hints)."
+        },
+        "springUltimate.autoAttachTerminals": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically attach to Spring Boot applications started from any integrated terminal, sidebar, or Java debug session to stream logs, sync port/profile/PID, and refresh Actuator."
+        },
+        "springUltimate.workbenchOpenMode": {
+          "type": "string",
+          "enum": ["active", "newWindow", "beside"],
+          "default": "active",
+          "description": "Where the Spring Ultimate Workbench & Visualizer opens: 'active' (full width in active editor group, recommended for readability), 'newWindow' (dedicated floating window), or 'beside' (split side-by-side)."
+        },
+        "springUltimate.features.lombok": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "description": "Lombok @RequiredArgsConstructor/@AllArgsConstructor DI wiring and @Entity + @Data diagnostics ('auto' enables only when Lombok is detected)."
+        },
+        "springUltimate.features.webFlux": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "description": "Spring WebFlux & reactive support (Netty EventLoop pool, reactive Request Lifecycle, blocking-call diagnostics). 'auto' activates only when WebFlux/reactive code is detected."
+        },
+        "springUltimate.features.webPipeline": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "description": "Servlet/WebFlux Filters, HandlerInterceptors, @RestControllerAdvice/@ExceptionHandler, Stack Detective handler matching, and WS/STOMP endpoints."
+        },
+        "springUltimate.features.outboundClients": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "description": "@FeignClient, @HttpExchange, RestClient/WebClient/RestTemplate, Spring Cloud Gateway routes, and Outbound Bean Graph column."
+        },
+        "springUltimate.features.messaging": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "description": "Kafka, RabbitMQ, SQS, JMS, Spring Cloud Stream, ApplicationEvent producer-consumer topology and listener diagnostics."
+        },
+        "springUltimate.features.dataAndCaching": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "description": "Multi-store Spring Data (@Entity/@Document/@RedisHash/JDBC), derived query breakdowns, Spring Cache, and deep @Transactional diagnostics."
+        },
+        "springUltimate.features.migrations": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "description": "Flyway (db/migration/*.sql) and Liquibase (db/changelog/*) schema migration scanning and timeline."
+        },
+        "springUltimate.features.batch": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "description": "Spring Batch Job/Step/Reader/Processor/Writer indexing and visual flow."
+        },
+        "springUltimate.features.graphql": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "description": "Spring for GraphQL resolvers, .graphqls schema scanning, N+1 diagnostics, and GraphQL runner."
+        },
+        "springUltimate.features.grpc": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "description": "Spring gRPC @GrpcService and .proto RPC indexing."
+        },
+        "springUltimate.features.springAi": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "description": "Spring AI ChatClient, @Tool, VectorStore, Advisor pipeline, and blocking-call warnings."
+        },
+        "springUltimate.features.testIntelligence": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "description": "Spring TestContext cache audit, @DirtiesContext/Testcontainers analysis, and Run/Debug Test CodeLens."
+        },
+        "springUltimate.features.modulith": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "description": "Spring Modulith @ApplicationModule discovery and cross-module internal package import diagnostics."
+        },
+        "springUltimate.features.extendedActuator": {
+          "type": "string",
+          "enum": ["auto", "on", "off"],
+          "default": "auto",
+          "description": "Extended live Actuator endpoints (/conditions, /scheduledtasks, /caches with Evict, /flyway, /liquibase, /httpexchanges)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "esbuild src/extension.ts --bundle --minify --outfile=dist/extension.js --external:vscode --format=cjs --platform=node && esbuild src/mcp/springMcpServer.ts --bundle --minify --outfile=dist/mcp-server.js --format=cjs --platform=node",
+    "compile:dev": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --sourcemap && esbuild src/mcp/springMcpServer.ts --bundle --outfile=dist/mcp-server.js --format=cjs --platform=node --sourcemap",
+    "watch": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --sourcemap --watch",
+    "typecheck": "tsc --noEmit",
+    "package": "npm run typecheck && npm run compile && npx @vscode/vsce package --no-dependencies --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.0"
+  }
+}

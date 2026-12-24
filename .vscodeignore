@@ -1,0 +1,10 @@
+.vscode/**
+.github/**
+src/**
+node_modules/**
+tsconfig.json
+*.vsix
+**/*.map
+media/icon.svg
+.gitignore
+SPRING_ECOSYSTEM_PARITY_PLAN.md
