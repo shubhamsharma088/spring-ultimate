@@ -10,6 +10,8 @@ describe('workbenchProtocol', () => {
     expect(parseWebviewMessage({ type: 'refreshJvm' })).toBeDefined();
     expect(parseWebviewMessage({ type: 'triggerJvmGc' })).toBeDefined();
     expect(parseWebviewMessage({ type: 'runJvmCommand', commandId: 'GC.heap_info' })).toBeDefined();
+    expect(parseWebviewMessage({ type: 'dismissTooltip', topicId: 'jvmFlag:Xmx' })).toBeDefined();
+    expect(parseWebviewMessage({ type: 'manageTooltips' })).toBeDefined();
   });
 
   it('rejects malformed, unknown, or invalid payloads', () => {
@@ -21,5 +23,6 @@ describe('workbenchProtocol', () => {
     expect(parseWebviewMessage({ type: 'jump', uri: '' })).toBeUndefined();
     expect(parseWebviewMessage({ type: 'setLoggerLevel', logger: 'ROOT' })).toBeUndefined();
     expect(parseWebviewMessage({ type: 'runJvmCommand', commandId: '' })).toBeUndefined();
+    expect(parseWebviewMessage({ type: 'dismissTooltip', topicId: '' })).toBeUndefined();
   });
 });

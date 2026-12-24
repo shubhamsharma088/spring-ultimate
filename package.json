@@ -130,6 +130,11 @@
         "icon": "$(list-tree)"
       },
       {
+        "command": "springUltimate.manageTooltips",
+        "title": "Spring Ultimate: Manage Help Tooltips (JVM Flags & Keywords)",
+        "icon": "$(lightbulb)"
+      },
+      {
         "command": "springUltimate.openHttpRunner",
         "title": "Spring Ultimate: Open HTTP Workbench",
         "icon": "$(play)"
@@ -849,6 +854,11 @@
           "type": "boolean",
           "default": true,
           "description": "Provide enhanced Java & Kotlin Outline / Breadcrumbs / File Structure with Spring HTTP routes, @Transactional, @Async, @KafkaListener, DI, @Value, JPA, reactive, and synchronized markers."
+        },
+        "springUltimate.showLearningTooltips": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show hover help tooltips for JVM flags and Java/Kotlin reserved keywords, with one-click per-item dismiss directly on each tooltip."
         },
         "springUltimate.enableDiagnostics": {
           "type": "boolean",

@@ -1502,6 +1502,610 @@ const vscode = acquireVsCodeApi();
     let jvmClSearch = '';
     let jvmCmdOutput = null; // { ok, commandId, pid, capturedAt, output, filePath, error }
     let jvmCmdRunning = '';
+    let jvmFlagHelpMap = {};
+    let threadStateHelpMap = {};
+    let jvmMemoryAreaHelpMap = {};
+    let jvmViewMode = 'layout'; // 'layout' | 'widgets'
+    let tooltipPrefs = { enabled: true, dismissedIds: [], dismissedCategories: [] };
+    let jvmHelpPopEl = null;
+    let jvmHelpHideTimer = null;
+
+    function resolveThreadStateHelp(state) {
+      if (!tooltipPrefs.enabled) return null;
+      if ((tooltipPrefs.dismissedCategories || []).includes('threadState')) return null;
+      const key = String(state || '').trim().toUpperCase();
+      const entry = threadStateHelpMap[key];
+      if (!entry) return null;
+      if ((tooltipPrefs.dismissedIds || []).includes(entry.id)) return null;
+      return entry;
+    }
+
+    function attachThreadStateTooltip(el, state, showBadge) {
+      const topic = resolveThreadStateHelp(state);
+      if (!topic) return false;
+      el.classList.add('jvm-help-trigger');
+      if (showBadge) {
+        const badge = document.createElement('span');
+        badge.className = 'jvm-help-badge';
+        badge.textContent = '?';
+        el.appendChild(badge);
+      }
+      el.addEventListener('mouseenter', () => showJvmHelpPop(el, topic));
+      el.addEventListener('mouseleave', () => scheduleHideJvmHelpPop());
+      return true;
+    }
+
+    function resolveJvmFlagHelp(flagNameOrRaw) {
+      if (!tooltipPrefs.enabled) return null;
+      if ((tooltipPrefs.dismissedCategories || []).includes('jvmFlag')) return null;
+      const raw = String(flagNameOrRaw || '').trim();
+      if (!raw) return null;
+      let key = raw.toLowerCase();
+      const xmM = raw.match(/^-?(Xm[xs]|Xss)(?:[0-9]+[kKmMgG]?)?$/);
+      if (xmM) key = xmM[1].toLowerCase();
+      else {
+        const xxM = raw.match(/^(?:-XX:)?[+-]?([A-Za-z0-9_]+)(?:=.*)?$/);
+        if (xxM) key = xxM[1].toLowerCase();
+        else if (/jdk\.tracePinnedThreads/i.test(raw)) key = 'tracepinnedthreads';
+      }
+      const entry = jvmFlagHelpMap[key];
+      if (!entry) return null;
+      if ((tooltipPrefs.dismissedIds || []).includes(entry.id)) return null;
+      return entry;
+    }
+
+    function ensureJvmHelpPop() {
+      if (jvmHelpPopEl) return jvmHelpPopEl;
+      jvmHelpPopEl = document.createElement('div');
+      jvmHelpPopEl.id = 'jvm-help-pop';
+      jvmHelpPopEl.className = 'jvm-help-pop';
+      jvmHelpPopEl.setAttribute('role', 'tooltip');
+      jvmHelpPopEl.hidden = true;
+      jvmHelpPopEl.addEventListener('mouseenter', () => {
+        if (jvmHelpHideTimer) { clearTimeout(jvmHelpHideTimer); jvmHelpHideTimer = null; }
+      });
+      jvmHelpPopEl.addEventListener('mouseleave', () => scheduleHideJvmHelpPop());
+      document.body.appendChild(jvmHelpPopEl);
+      return jvmHelpPopEl;
+    }
+
+    function scheduleHideJvmHelpPop() {
+      if (jvmHelpHideTimer) clearTimeout(jvmHelpHideTimer);
+      jvmHelpHideTimer = setTimeout(() => {
+        if (jvmHelpPopEl) jvmHelpPopEl.hidden = true;
+      }, 220);
+    }
+
+    function showJvmHelpPop(anchorEl, topic) {
+      if (jvmHelpHideTimer) { clearTimeout(jvmHelpHideTimer); jvmHelpHideTimer = null; }
+      const pop = ensureJvmHelpPop();
+      pop.textContent = '';
+
+      const titleEl = document.createElement('div');
+      titleEl.className = 'jvm-help-pop-title';
+      titleEl.textContent = topic.title;
+      const sumEl = document.createElement('div');
+      sumEl.textContent = topic.summary;
+      pop.append(titleEl, sumEl);
+
+      if (topic.tip) {
+        const tipEl = document.createElement('div');
+        tipEl.className = 'jvm-help-pop-meta';
+        tipEl.textContent = 'Tip: ' + topic.tip;
+        pop.appendChild(tipEl);
+      }
+      if (topic.pitfall) {
+        const pitEl = document.createElement('div');
+        pitEl.className = 'jvm-help-pop-meta';
+        pitEl.style.color = 'var(--orange)';
+        pitEl.textContent = 'Watch out: ' + topic.pitfall;
+        pop.appendChild(pitEl);
+      }
+
+      const foot = document.createElement('div');
+      foot.className = 'jvm-help-pop-foot';
+      const hideBtn = mkPill('✓ I know this — hide', () => {
+        pop.hidden = true;
+        if (!tooltipPrefs.dismissedIds.includes(topic.id)) {
+          tooltipPrefs.dismissedIds = [...tooltipPrefs.dismissedIds, topic.id];
+        }
+        vscode.postMessage({ type: 'dismissTooltip', topicId: topic.id });
+        if (activeSection === 'java') renderJavaWorkspace();
+        if (activeSection === 'concurrency' && subView.concurrency === 'live') {
+          renderThreadRadarInto(document.getElementById('live-radar-host'));
+        }
+      }, 'Disable this help tooltip individually');
+      const manageBtn = mkPill('Manage', () => {
+        pop.hidden = true;
+        vscode.postMessage({ type: 'manageTooltips' });
+      }, 'Re-enable hidden tooltips');
+      foot.append(hideBtn, manageBtn);
+      pop.appendChild(foot);
+
+      pop.hidden = false;
+      const rect = anchorEl.getBoundingClientRect();
+      const popRect = pop.getBoundingClientRect();
+      const left = Math.min(window.innerWidth - popRect.width - 12, Math.max(8, rect.left));
+      const top = rect.bottom + popRect.height + 10 < window.innerHeight
+        ? rect.bottom + 6
+        : Math.max(8, rect.top - popRect.height - 6);
+      pop.style.left = left + 'px';
+      pop.style.top = top + 'px';
+    }
+
+    function attachJvmFlagTooltip(el, flagNameOrRaw) {
+      const topic = resolveJvmFlagHelp(flagNameOrRaw);
+      if (!topic) return false;
+      el.classList.add('jvm-help-trigger');
+      const badge = document.createElement('span');
+      badge.className = 'jvm-help-badge';
+      badge.textContent = '?';
+      el.appendChild(badge);
+      el.addEventListener('mouseenter', () => showJvmHelpPop(el, topic));
+      el.addEventListener('mouseleave', () => scheduleHideJvmHelpPop());
+      el.addEventListener('click', (ev) => { ev.stopPropagation(); showJvmHelpPop(el, topic); });
+      return true;
+    }
+
+    function resolveJvmMemoryHelp(areaKey) {
+      if (!tooltipPrefs.enabled) return null;
+      if ((tooltipPrefs.dismissedCategories || []).includes('jvmMemory')) return null;
+      const entry = jvmMemoryAreaHelpMap[areaKey];
+      if (!entry) return null;
+      if ((tooltipPrefs.dismissedIds || []).includes(entry.id)) return null;
+      return entry;
+    }
+
+    function attachJvmMemoryTooltip(el, areaKey) {
+      const topic = resolveJvmMemoryHelp(areaKey);
+      if (!topic) return false;
+      el.classList.add('jvm-help-trigger');
+      const badge = document.createElement('span');
+      badge.className = 'jvm-help-badge';
+      badge.textContent = '?';
+      el.appendChild(badge);
+      el.addEventListener('mouseenter', () => showJvmHelpPop(el, topic));
+      el.addEventListener('mouseleave', () => scheduleHideJvmHelpPop());
+      return true;
+    }
+
+    function mkJvmViewModeToggle() {
+      const wrap = document.createElement('div');
+      wrap.className = 'jvm-view-toggle';
+      wrap.setAttribute('role', 'group');
+      wrap.setAttribute('aria-label', 'JVM view mode');
+      const layoutBtn = mkPill('Memory Layout', () => {
+        if (jvmViewMode === 'layout') return;
+        jvmViewMode = 'layout';
+        renderJavaWorkspace();
+      }, 'Visualize unified JVM Process Memory Layout (Heap, Non-Heap, Off-Heap)');
+      const widgetsBtn = mkPill('Widgets', () => {
+        if (jvmViewMode === 'widgets') return;
+        jvmViewMode = 'widgets';
+        renderJavaWorkspace();
+      }, 'Show classic individual KPI metric widgets');
+      if (jvmViewMode === 'layout') layoutBtn.classList.add('active');
+      else widgetsBtn.classList.add('active');
+      wrap.append(layoutBtn, widgetsBtn);
+      return wrap;
+    }
+
+    function renderJvmMemoryLayoutDiagram(j) {
+      const mp = j.memoryPulse;
+      const pools = j.memoryPools || [];
+      const regions = j.heapRegions || [];
+      const heapPools = pools.filter((p) => p.area === 'heap');
+      const nonHeapPools = pools.filter((p) => p.area === 'nonheap');
+
+      const heapRegion = regions.find((r) => !/metaspace|class space/i.test(r.name));
+      const metaRegion = regions.find((r) => /^metaspace/i.test(r.name));
+      const ccsRegion = regions.find((r) => /class space/i.test(r.name));
+      const metaPool = nonHeapPools.find((p) => /^metaspace$/i.test(p.id));
+      const ccsPool = nonHeapPools.find((p) => /compressed class/i.test(p.id));
+
+      const heapUsedMb = mp
+        ? mp.heapUsedMb
+        : heapRegion && heapRegion.usedKb !== undefined
+          ? Number((heapRegion.usedKb / 1024).toFixed(1))
+          : 0;
+      const heapCommittedMb = mp
+        ? mp.heapCommittedMb
+        : heapRegion && heapRegion.committedKb !== undefined
+          ? Number((heapRegion.committedKb / 1024).toFixed(1))
+          : undefined;
+      const heapMaxMb = mp && mp.heapMaxMb > 0 ? mp.heapMaxMb : j.maxHeapFlagMb;
+      const heapPct =
+        mp && mp.heapPct !== undefined
+          ? mp.heapPct
+          : heapMaxMb
+            ? Math.min(100, Math.round((heapUsedMb / heapMaxMb) * 100))
+            : undefined;
+
+      const metaUsedMb = metaPool
+        ? metaPool.usedMb
+        : metaRegion && metaRegion.usedKb !== undefined
+          ? Number((metaRegion.usedKb / 1024).toFixed(1))
+          : undefined;
+      const metaCommittedMb = metaPool
+        ? metaPool.committedMb
+        : metaRegion && metaRegion.committedKb !== undefined
+          ? Number((metaRegion.committedKb / 1024).toFixed(1))
+          : undefined;
+      const metaMaxMb = metaPool && metaPool.maxMb && metaPool.maxMb > 0
+        ? metaPool.maxMb
+        : metaRegion && metaRegion.maxKb
+          ? Number((metaRegion.maxKb / 1024).toFixed(1))
+          : undefined;
+
+      const ccsUsedMb = ccsPool
+        ? ccsPool.usedMb
+        : ccsRegion && ccsRegion.usedKb !== undefined
+          ? Number((ccsRegion.usedKb / 1024).toFixed(1))
+          : undefined;
+      const ccsCommittedMb = ccsPool
+        ? ccsPool.committedMb
+        : ccsRegion && ccsRegion.committedKb !== undefined
+          ? Number((ccsRegion.committedKb / 1024).toFixed(1))
+          : undefined;
+      const ccsMaxMb = ccsPool && ccsPool.maxMb && ccsPool.maxMb > 0
+        ? ccsPool.maxMb
+        : ccsRegion && ccsRegion.maxKb
+          ? Number((ccsRegion.maxKb / 1024).toFixed(1))
+          : undefined;
+
+      const ccUsedKb = (j.codeCache || []).reduce((acc, p) => acc + (p.usedKb || 0), 0);
+      const ccSizeKb = (j.codeCache || []).reduce((acc, p) => acc + (p.sizeKb || 0), 0);
+      const ccUsedMb = ccUsedKb > 0 ? Number((ccUsedKb / 1024).toFixed(1)) : undefined;
+      const ccSizeMb = ccSizeKb > 0 ? Number((ccSizeKb / 1024).toFixed(1)) : undefined;
+
+      const stackKb = j.threadStackSizeKb || 1024;
+      const threadEstMb =
+        j.liveThreadCount !== undefined ? Number(((j.liveThreadCount * stackKb) / 1024).toFixed(1)) : undefined;
+      const directBufMb = (j.bufferPools || []).reduce((acc, b) => acc + (b.usedMb || 0), 0);
+      const directBufCount = (j.bufferPools || []).reduce((acc, b) => acc + (b.count || 0), 0);
+
+      const estProcessMb = Number(
+        (heapUsedMb + (metaUsedMb || 0) + (ccUsedMb || 0) + (threadEstMb || 0) + directBufMb).toFixed(1)
+      );
+      const nmtTotalCommittedMb =
+        j.nativeMemory && j.nativeMemory.enabled && j.nativeMemory.totalCommittedKb
+          ? Number((j.nativeMemory.totalCommittedKb / 1024).toFixed(1))
+          : undefined;
+
+      const shell = document.createElement('div');
+      shell.className = 'card jvm-mem-blueprint';
+
+      // Process Header
+      const header = document.createElement('div');
+      header.className = 'jvm-mem-bp-head';
+      const titleLeft = document.createElement('div');
+      titleLeft.className = 'row';
+      const h = document.createElement('h3');
+      h.textContent = 'JVM Process Memory Layout';
+      const totBadge = document.createElement('span');
+      totBadge.className = 'pill mono';
+      totBadge.style.cursor = 'default';
+      totBadge.textContent = nmtTotalCommittedMb
+        ? 'NMT Committed: ' + nmtTotalCommittedMb + ' MB'
+        : 'Active Footprint: ~' + estProcessMb + ' MB';
+      titleLeft.append(h, totBadge);
+      if (mp && mp.processCpuPct !== undefined) {
+        const cpuB = document.createElement('span');
+        cpuB.className = 'pill mono';
+        cpuB.style.cursor = 'default';
+        cpuB.textContent = 'CPU ' + mp.processCpuPct + '%';
+        titleLeft.appendChild(cpuB);
+      }
+      header.append(titleLeft, mkJvmViewModeToggle());
+      shell.appendChild(header);
+
+      // Proportional Process Memory Bar
+      const segments = [
+        { label: 'Java Heap', mb: heapUsedMb, color: 'var(--green)' },
+        { label: 'Metaspace', mb: metaUsedMb || 0, color: 'var(--purple)' },
+        { label: 'JIT CodeCache', mb: ccUsedMb || 0, color: 'var(--cyan)' },
+        { label: 'Thread Stacks (est)', mb: threadEstMb || 0, color: 'var(--gold)' },
+        { label: 'NIO Buffers', mb: directBufMb || 0, color: 'var(--orange)' },
+      ].filter((s) => s.mb > 0);
+      const segTotal = segments.reduce((a, b) => a + b.mb, 0);
+      if (segTotal > 0) {
+        const fpBar = document.createElement('div');
+        fpBar.className = 'jvm-mem-footprint-bar';
+        fpBar.setAttribute('role', 'img');
+        fpBar.setAttribute('aria-label', 'Proportional JVM memory footprint across Heap, Metaspace, CodeCache, Thread Stacks, and NIO Buffers');
+        for (const seg of segments) {
+          const d = document.createElement('div');
+          d.style.width = Math.max(2, (seg.mb / segTotal) * 100) + '%';
+          d.style.background = seg.color;
+          d.title = seg.label + ': ' + seg.mb + ' MB (' + Math.round((seg.mb / segTotal) * 100) + '%)';
+          fpBar.appendChild(d);
+        }
+        const legend = document.createElement('div');
+        legend.className = 'jvm-mem-legend';
+        for (const seg of segments) {
+          const item = document.createElement('span');
+          item.className = 'jvm-mem-leg-item';
+          const dot = document.createElement('span');
+          dot.className = 'jvm-mem-dot';
+          dot.style.background = seg.color;
+          item.append(dot, document.createTextNode(seg.label + ' ' + seg.mb + ' MB'));
+          legend.appendChild(item);
+        }
+        shell.append(fpBar, legend);
+      }
+
+      const mkBox = (opts) => {
+        const box = document.createElement('div');
+        box.className = 'jvm-mem-box' + (opts.onClick ? ' is-clickable' : '');
+        if (opts.accent) box.style.borderTopColor = opts.accent;
+        if (opts.onClick) {
+          box.tabIndex = 0;
+          box.setAttribute('role', 'button');
+          box.addEventListener('click', opts.onClick);
+          box.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); opts.onClick(); }
+          });
+        }
+        const top = document.createElement('div');
+        top.className = 'jvm-mem-box-head';
+        const lbl = document.createElement('span');
+        lbl.className = 'jvm-mem-box-title';
+        lbl.textContent = opts.title;
+        if (opts.helpKey) attachJvmMemoryTooltip(lbl, opts.helpKey);
+        top.appendChild(lbl);
+        if (opts.tag) {
+          const tg = document.createElement('span');
+          tg.className = 'muted mono';
+          tg.style.fontSize = '10.5px';
+          tg.textContent = opts.tag;
+          top.appendChild(tg);
+        }
+        box.appendChild(top);
+
+        const val = document.createElement('div');
+        val.className = 'jvm-mem-box-val mono';
+        val.textContent = opts.value;
+        box.appendChild(val);
+
+        if (opts.sub) {
+          const sub = document.createElement('div');
+          sub.className = 'jvm-mem-box-sub muted';
+          sub.textContent = opts.sub;
+          box.appendChild(sub);
+        }
+        if (opts.pct !== undefined) {
+          box.appendChild(mkJvmMeterBar(opts.pct, opts.barColor));
+        }
+        return box;
+      };
+
+      // ==================== TIER 1: JAVA HEAP ====================
+      const heapTier = document.createElement('div');
+      heapTier.className = 'jvm-mem-tier tier-heap';
+      const heapHead = document.createElement('div');
+      heapHead.className = 'jvm-mem-tier-head';
+      const heapTitle = document.createElement('span');
+      heapTitle.className = 'jvm-mem-tier-title';
+      heapTitle.textContent = 'JAVA HEAP' + (j.gcAlgorithm ? ' (' + j.gcAlgorithm + ')' : '');
+      attachJvmMemoryTooltip(heapTitle, 'heap');
+      const heapStats = document.createElement('span');
+      heapStats.className = 'mono';
+      heapStats.style.fontSize = '12px';
+      heapStats.textContent =
+        heapUsedMb + ' MB used' +
+        (heapCommittedMb !== undefined ? '  •  ' + heapCommittedMb + ' MB committed' : '') +
+        (heapMaxMb ? '  •  ' + heapMaxMb + ' MB max' : '') +
+        (heapPct !== undefined ? '  (' + heapPct + '%)' : '');
+      heapHead.append(heapTitle, heapStats);
+      heapTier.appendChild(heapHead);
+      if (heapPct !== undefined) heapTier.appendChild(mkJvmMeterBar(heapPct));
+
+      const heapGrid = document.createElement('div');
+      heapGrid.className = 'jvm-mem-grid';
+      if (heapPools.length > 0) {
+        for (const p of heapPools) {
+          const isOld = /old|tenured/i.test(p.id);
+          const isYoung = /eden|survivor|young/i.test(p.id);
+          const helpKey = isOld ? 'old' : isYoung ? 'young' : 'heap';
+          heapGrid.appendChild(
+            mkBox({
+              title: p.id,
+              helpKey,
+              tag: p.usedPct !== undefined ? p.usedPct + '%' : undefined,
+              value: p.usedMb + ' MB' + (p.maxMb && p.maxMb > 0 ? ' / ' + p.maxMb + ' MB' : ''),
+              sub: p.committedMb !== undefined ? 'Committed: ' + p.committedMb + ' MB' : 'GC-managed heap space',
+              pct: p.usedPct,
+              accent: isOld ? 'var(--orange)' : 'var(--green)',
+              onClick: () => { subView.java = 'memory'; vscode.postMessage({ type: 'captureHistogram' }); renderJavaWorkspace(); },
+            })
+          );
+        }
+      } else if (heapRegion) {
+        heapGrid.appendChild(
+          mkBox({
+            title: heapRegion.name,
+            helpKey: 'heap',
+            tag: heapPct !== undefined ? heapPct + '%' : undefined,
+            value: formatKb(heapRegion.usedKb) + (heapMaxMb ? ' / ' + heapMaxMb + ' MB' : ''),
+            sub: 'Committed: ' + formatKb(heapRegion.committedKb) + ' • Click to capture Heap Histogram',
+            pct: heapPct,
+            accent: 'var(--green)',
+            onClick: () => { subView.java = 'memory'; vscode.postMessage({ type: 'captureHistogram' }); renderJavaWorkspace(); },
+          })
+        );
+      } else {
+        heapGrid.appendChild(
+          mkBox({
+            title: 'Heap Space',
+            helpKey: 'heap',
+            value: heapUsedMb + ' MB' + (heapMaxMb ? ' / ' + heapMaxMb + ' MB' : ''),
+            sub: 'Click to inspect Heap Class Histogram',
+            pct: heapPct,
+            accent: 'var(--green)',
+            onClick: () => { subView.java = 'memory'; vscode.postMessage({ type: 'captureHistogram' }); renderJavaWorkspace(); },
+          })
+        );
+      }
+      heapTier.appendChild(heapGrid);
+
+      const gcFooter = document.createElement('div');
+      gcFooter.className = 'jvm-mem-tier-foot muted mono';
+      gcFooter.textContent = [
+        j.gcAlgorithm ? 'Collector: ' + j.gcAlgorithm : '',
+        mp && mp.gcPauseCount !== undefined ? 'GC Pauses: ' + mp.gcPauseCount + ' (max ' + (mp.gcPauseMaxMs || 0) + ' ms, total ' + (mp.gcPauseTotalSec || 0) + 's)' : '',
+        j.initialHeapFlagMb ? '-Xms ' + j.initialHeapFlagMb + ' MB' : '',
+        j.maxHeapFlagMb ? '-Xmx ' + j.maxHeapFlagMb + ' MB' : '',
+      ].filter(Boolean).join('  •  ');
+      if (gcFooter.textContent) heapTier.appendChild(gcFooter);
+      shell.appendChild(heapTier);
+
+      // ==================== TIER 2: NON-HEAP (METASPACE & JIT) ====================
+      const nonHeapTier = document.createElement('div');
+      nonHeapTier.className = 'jvm-mem-tier tier-nonheap';
+      const nhHead = document.createElement('div');
+      nhHead.className = 'jvm-mem-tier-head';
+      const nhTitle = document.createElement('span');
+      nhTitle.className = 'jvm-mem-tier-title';
+      nhTitle.textContent = 'NON-HEAP (CLASS METADATA & JIT COMPILER)';
+      const nhStats = document.createElement('span');
+      nhStats.className = 'mono muted';
+      nhStats.style.fontSize = '12px';
+      nhStats.textContent =
+        (mp ? 'Non-Heap Used: ' + mp.nonHeapUsedMb + ' MB  •  ' : '') +
+        (j.totalLoadedClasses !== undefined ? j.totalLoadedClasses.toLocaleString() + ' loaded classes' : '');
+      nhHead.append(nhTitle, nhStats);
+      nonHeapTier.appendChild(nhHead);
+
+      const nhGrid = document.createElement('div');
+      nhGrid.className = 'jvm-mem-grid';
+
+      // Metaspace Box
+      const metaPct = metaUsedMb !== undefined && metaMaxMb ? Math.min(100, Math.round((metaUsedMb / metaMaxMb) * 100)) : undefined;
+      nhGrid.appendChild(
+        mkBox({
+          title: 'Metaspace',
+          helpKey: 'metaspace',
+          tag: j.classLoaders ? j.classLoaders.length + ' loaders' : undefined,
+          value: metaUsedMb !== undefined ? metaUsedMb + ' MB' + (metaMaxMb ? ' / ' + metaMaxMb + ' MB' : '') : '—',
+          sub:
+            (metaCommittedMb !== undefined ? 'Committed: ' + metaCommittedMb + ' MB' : 'Native class metadata') +
+            (j.totalLoadedClasses !== undefined ? ' • ' + j.totalLoadedClasses.toLocaleString() + ' classes' : ''),
+          pct: metaPct,
+          barColor: 'var(--purple)',
+          accent: 'var(--purple)',
+          onClick: () => { subView.java = 'runtime'; renderJavaWorkspace(); },
+        })
+      );
+
+      // Compressed Class Space Box
+      const ccsPct = ccsUsedMb !== undefined && ccsMaxMb ? Math.min(100, Math.round((ccsUsedMb / ccsMaxMb) * 100)) : undefined;
+      nhGrid.appendChild(
+        mkBox({
+          title: 'Compressed Class Space',
+          helpKey: 'compressedClass',
+          tag: ccsPct !== undefined ? ccsPct + '%' : undefined,
+          value: ccsUsedMb !== undefined ? ccsUsedMb + ' MB' + (ccsMaxMb ? ' / ' + ccsMaxMb + ' MB' : '') : '—',
+          sub: ccsCommittedMb !== undefined ? 'Committed: ' + ccsCommittedMb + ' MB' : '32-bit Klass pointers',
+          pct: ccsPct,
+          barColor: 'var(--purple)',
+          accent: 'var(--purple)',
+          onClick: () => { subView.java = 'runtime'; renderJavaWorkspace(); },
+        })
+      );
+
+      // JIT CodeCache Box
+      const ccPct = ccUsedKb > 0 && ccSizeKb > 0 ? Math.min(100, Number(((ccUsedKb / ccSizeKb) * 100).toFixed(1))) : undefined;
+      const ccSummary = (j.codeCache || [])
+        .map((p) => p.name.replace(' nmethods', '') + ': ' + formatKb(p.usedKb))
+        .join(' • ');
+      nhGrid.appendChild(
+        mkBox({
+          title: 'JIT CodeCache',
+          helpKey: 'codeCache',
+          tag: ccPct !== undefined ? ccPct + '%' : undefined,
+          value: ccUsedMb !== undefined ? ccUsedMb + ' MB' + (ccSizeMb ? ' / ' + ccSizeMb + ' MB' : '') : '—',
+          sub: ccSummary || 'C1/C2 compiled native code',
+          pct: ccPct,
+          barColor: 'var(--cyan)',
+          accent: 'var(--cyan)',
+          onClick: () => { subView.java = 'runtime'; renderJavaWorkspace(); },
+        })
+      );
+
+      nonHeapTier.appendChild(nhGrid);
+      shell.appendChild(nonHeapTier);
+
+      // ==================== TIER 3: OFF-HEAP / NATIVE MEMORY ====================
+      const offTier = document.createElement('div');
+      offTier.className = 'jvm-mem-tier tier-offheap';
+      const offHead = document.createElement('div');
+      offHead.className = 'jvm-mem-tier-head';
+      const offTitle = document.createElement('span');
+      offTitle.className = 'jvm-mem-tier-title';
+      offTitle.textContent = 'OFF-HEAP / NATIVE OS MEMORY';
+      attachJvmMemoryTooltip(offTitle, 'nativeMemory');
+      const offStats = document.createElement('span');
+      offStats.className = 'mono muted';
+      offStats.style.fontSize = '12px';
+      offStats.textContent = nmtTotalCommittedMb
+        ? 'NMT Total Committed: ' + nmtTotalCommittedMb + ' MB'
+        : 'Outside -Xmx (counts toward container RSS)';
+      offHead.append(offTitle, offStats);
+      offTier.appendChild(offHead);
+
+      const offGrid = document.createElement('div');
+      offGrid.className = 'jvm-mem-grid';
+
+      // Thread Stacks Box
+      offGrid.appendChild(
+        mkBox({
+          title: 'Thread Stacks',
+          helpKey: 'threadStacks',
+          tag: j.liveThreadCount !== undefined ? j.liveThreadCount + ' live' : undefined,
+          value: threadEstMb !== undefined ? '~' + threadEstMb + ' MB' : (j.liveThreadCount !== undefined ? j.liveThreadCount + ' threads' : '—'),
+          sub:
+            (j.daemonThreadCount !== undefined ? j.daemonThreadCount + ' daemon • peak ' + (j.peakThreadCount ?? '?') + ' • ' : '') +
+            '-Xss ' + formatKb(stackKb) + '/thread',
+          accent: 'var(--gold)',
+          onClick: () => { subView.concurrency = 'live'; selectSection('concurrency', false, false); },
+        })
+      );
+
+      // NIO Direct Buffers Box
+      offGrid.appendChild(
+        mkBox({
+          title: 'NIO Direct & Mapped Buffers',
+          helpKey: 'directBuffers',
+          tag: directBufCount ? directBufCount + ' buffers' : undefined,
+          value: directBufMb > 0 ? directBufMb.toFixed(2) + ' MB' : '0 MB',
+          sub: 'Netty / WebFlux / gRPC off-heap I/O buffers',
+          accent: 'var(--orange)',
+        })
+      );
+
+      // NMT / Native Subsystems Box
+      const nmtTop = (j.nativeMemory && j.nativeMemory.enabled ? j.nativeMemory.categories || [] : [])
+        .filter((c) => !/java heap/i.test(c.category))
+        .slice(0, 3)
+        .map((c) => c.category + ': ' + formatKb(c.committedKb))
+        .join(' • ');
+      offGrid.appendChild(
+        mkBox({
+          title: 'Native Subsystems (NMT)',
+          helpKey: 'nativeMemory',
+          tag: j.nativeMemory && j.nativeMemory.enabled ? 'NMT ON' : 'NMT OFF',
+          value: nmtTotalCommittedMb ? nmtTotalCommittedMb + ' MB committed' : 'Not enabled',
+          sub: nmtTop || 'Add -XX:NativeMemoryTracking=summary for exact RSS breakdown',
+          accent: 'var(--cyan)',
+          onClick: () => { subView.java = 'memory'; renderJavaWorkspace(); },
+        })
+      );
+
+      offTier.appendChild(offGrid);
+      shell.appendChild(offTier);
+
+      return shell;
+    }
 
     const JVM_JCMD_PRESETS = [
       { id: 'GC.heap_info', label: 'GC.heap_info', desc: 'Live Heap & Metaspace layout' },
@@ -1711,87 +2315,97 @@ const vscode = acquireVsCodeApi();
     }
 
     function renderJvmOverview(body, j) {
-      const mp = j.memoryPulse;
-      const heapRegion = (j.heapRegions || []).find((r) => !/metaspace|class space/i.test(r.name));
-      const metaRegion = (j.heapRegions || []).find((r) => /metaspace/i.test(r.name));
+      if (jvmViewMode === 'layout') {
+        body.appendChild(renderJvmMemoryLayoutDiagram(j));
+      } else {
+        const modeBar = document.createElement('div');
+        modeBar.className = 'row';
+        modeBar.style.justifyContent = 'flex-end';
+        modeBar.appendChild(mkJvmViewModeToggle());
+        body.appendChild(modeBar);
 
-      const heapUsedLabel = mp
-        ? mp.heapUsedMb + ' / ' + mp.heapMaxMb + ' MB'
-        : heapRegion && heapRegion.usedKb !== undefined
-          ? formatKb(heapRegion.usedKb) + (j.maxHeapFlagMb ? ' / ' + j.maxHeapFlagMb + ' MB' : '')
-          : '—';
-      const heapPct = mp
-        ? mp.heapPct
-        : heapRegion && heapRegion.usedKb && j.maxHeapFlagMb
-          ? Math.round((heapRegion.usedKb / (j.maxHeapFlagMb * 1024)) * 100)
-          : undefined;
-      const metaLabel = mp
-        ? mp.nonHeapUsedMb + ' MB'
-        : metaRegion && metaRegion.usedKb !== undefined
-          ? formatKb(metaRegion.usedKb)
-          : '—';
+        const mp = j.memoryPulse;
+        const heapRegion = (j.heapRegions || []).find((r) => !/metaspace|class space/i.test(r.name));
+        const metaRegion = (j.heapRegions || []).find((r) => /metaspace/i.test(r.name));
 
-      const kpiGrid = document.createElement('div');
-      kpiGrid.className = 'metrics-grid';
+        const heapUsedLabel = mp
+          ? mp.heapUsedMb + ' / ' + mp.heapMaxMb + ' MB'
+          : heapRegion && heapRegion.usedKb !== undefined
+            ? formatKb(heapRegion.usedKb) + (j.maxHeapFlagMb ? ' / ' + j.maxHeapFlagMb + ' MB' : '')
+            : '—';
+        const heapPct = mp
+          ? mp.heapPct
+          : heapRegion && heapRegion.usedKb && j.maxHeapFlagMb
+            ? Math.round((heapRegion.usedKb / (j.maxHeapFlagMb * 1024)) * 100)
+            : undefined;
+        const metaLabel = mp
+          ? mp.nonHeapUsedMb + ' MB'
+          : metaRegion && metaRegion.usedKb !== undefined
+            ? formatKb(metaRegion.usedKb)
+            : '—';
 
-      const heapCard = mkJvmKpi(
-        'Heap Memory',
-        heapUsedLabel,
-        heapPct !== undefined ? heapPct + '% used' + (mp ? ' • committed ' + mp.heapCommittedMb + ' MB' : '') : (j.maxHeapFlagMb ? '-Xmx ' + j.maxHeapFlagMb + ' MB' : 'Live via jcmd'),
-        heapPct !== undefined && heapPct >= 85 ? 'var(--red)' : heapPct !== undefined && heapPct >= 70 ? 'var(--orange)' : 'var(--green)'
-      );
-      if (heapPct !== undefined) heapCard.appendChild(mkJvmMeterBar(heapPct));
-      kpiGrid.appendChild(heapCard);
+        const kpiGrid = document.createElement('div');
+        kpiGrid.className = 'metrics-grid';
 
-      kpiGrid.appendChild(
-        mkJvmKpi(
-          'Non-Heap / Metaspace',
-          metaLabel,
-          metaRegion && metaRegion.committedKb ? 'committed ' + formatKb(metaRegion.committedKb) : 'Metaspace + CodeCache',
-          'var(--purple)'
-        )
-      );
+        const heapCard = mkJvmKpi(
+          'Heap Memory',
+          heapUsedLabel,
+          heapPct !== undefined ? heapPct + '% used' + (mp ? ' • committed ' + mp.heapCommittedMb + ' MB' : '') : (j.maxHeapFlagMb ? '-Xmx ' + j.maxHeapFlagMb + ' MB' : 'Live via jcmd'),
+          heapPct !== undefined && heapPct >= 85 ? 'var(--red)' : heapPct !== undefined && heapPct >= 70 ? 'var(--orange)' : 'var(--green)'
+        );
+        if (heapPct !== undefined) heapCard.appendChild(mkJvmMeterBar(heapPct));
+        kpiGrid.appendChild(heapCard);
 
-      kpiGrid.appendChild(
-        mkJvmKpi(
-          'Process CPU',
-          mp && mp.processCpuPct !== undefined ? mp.processCpuPct + '%' : '—',
-          mp && mp.systemCpuPct !== undefined ? 'System CPU: ' + mp.systemCpuPct + '%' : 'Expose Actuator /metrics for CPU',
-          mp && mp.processCpuPct >= 80 ? 'var(--red)' : 'var(--cyan)'
-        )
-      );
+        kpiGrid.appendChild(
+          mkJvmKpi(
+            'Non-Heap / Metaspace',
+            metaLabel,
+            metaRegion && metaRegion.committedKb ? 'committed ' + formatKb(metaRegion.committedKb) : 'Metaspace + CodeCache',
+            'var(--purple)'
+          )
+        );
 
-      kpiGrid.appendChild(
-        mkJvmKpi(
-          'GC (' + (j.gcAlgorithm || 'Default') + ')',
-          mp && mp.gcPauseCount !== undefined ? mp.gcPauseCount + ' pauses' : (j.gcAlgorithm || 'Active'),
-          mp && mp.gcPauseMaxMs !== undefined ? 'max ' + mp.gcPauseMaxMs + ' ms • total ' + (mp.gcPauseTotalSec || 0) + 's' : 'Inspect Heap & GC tab for details',
-          mp && mp.gcPauseMaxMs >= 200 ? 'var(--orange)' : 'var(--blue)'
-        )
-      );
+        kpiGrid.appendChild(
+          mkJvmKpi(
+            'Process CPU',
+            mp && mp.processCpuPct !== undefined ? mp.processCpuPct + '%' : '—',
+            mp && mp.systemCpuPct !== undefined ? 'System CPU: ' + mp.systemCpuPct + '%' : 'Expose Actuator /metrics for CPU',
+            mp && mp.processCpuPct >= 80 ? 'var(--red)' : 'var(--cyan)'
+          )
+        );
 
-      kpiGrid.appendChild(
-        mkJvmKpi(
-          'Live Threads',
-          j.liveThreadCount !== undefined ? String(j.liveThreadCount) : '—',
-          j.daemonThreadCount !== undefined ? j.daemonThreadCount + ' daemon • peak ' + (j.peakThreadCount ?? '?') : 'Open Concurrency → Live Threads',
-          'var(--gold)'
-        )
-      );
+        kpiGrid.appendChild(
+          mkJvmKpi(
+            'GC (' + (j.gcAlgorithm || 'Default') + ')',
+            mp && mp.gcPauseCount !== undefined ? mp.gcPauseCount + ' pauses' : (j.gcAlgorithm || 'Active'),
+            mp && mp.gcPauseMaxMs !== undefined ? 'max ' + mp.gcPauseMaxMs + ' ms • total ' + (mp.gcPauseTotalSec || 0) + 's' : 'Inspect Heap & GC tab for details',
+            mp && mp.gcPauseMaxMs >= 200 ? 'var(--orange)' : 'var(--blue)'
+          )
+        );
 
-      kpiGrid.appendChild(
-        mkJvmKpi(
-          'Loaded Classes',
-          j.totalLoadedClasses !== undefined ? j.totalLoadedClasses.toLocaleString() : '—',
-          (j.classLoaders ? j.classLoaders.length + ' ClassLoaders' : '') + (j.unloadedClasses ? ' • ' + j.unloadedClasses + ' unloaded' : ''),
-          'var(--blue)'
-        )
-      );
+        kpiGrid.appendChild(
+          mkJvmKpi(
+            'Live Threads',
+            j.liveThreadCount !== undefined ? String(j.liveThreadCount) : '—',
+            j.daemonThreadCount !== undefined ? j.daemonThreadCount + ' daemon • peak ' + (j.peakThreadCount ?? '?') : 'Open Concurrency → Live Threads',
+            'var(--gold)'
+          )
+        );
 
-      body.appendChild(kpiGrid);
+        kpiGrid.appendChild(
+          mkJvmKpi(
+            'Loaded Classes',
+            j.totalLoadedClasses !== undefined ? j.totalLoadedClasses.toLocaleString() : '—',
+            (j.classLoaders ? j.classLoaders.length + ' ClassLoaders' : '') + (j.unloadedClasses ? ' • ' + j.unloadedClasses + ' unloaded' : ''),
+            'var(--blue)'
+          )
+        );
 
-      // Heap Regions + CodeCache side-by-side cards
-      if (j.heapRegions && j.heapRegions.length > 0) {
+        body.appendChild(kpiGrid);
+      }
+
+      // Heap Regions + CodeCache side-by-side cards (shown in Widgets mode; Visual Layout already embeds them)
+      if (jvmViewMode === 'widgets' && j.heapRegions && j.heapRegions.length > 0) {
         const regCard = document.createElement('div');
         regCard.className = 'card';
         const rh = document.createElement('div');
@@ -1818,7 +2432,7 @@ const vscode = acquireVsCodeApi();
         body.appendChild(regCard);
       }
 
-      if (j.codeCache && j.codeCache.length > 0) {
+      if (jvmViewMode === 'widgets' && j.codeCache && j.codeCache.length > 0) {
         const ccCard = document.createElement('div');
         ccCard.className = 'card';
         const ch = document.createElement('div');
@@ -1867,16 +2481,34 @@ const vscode = acquireVsCodeApi();
       argCard.appendChild(metaLine);
 
       if (j.jvmArgs && j.jvmArgs.length > 0) {
-        const pre = document.createElement('pre');
-        pre.className = 'mono';
-        pre.style.cssText = 'white-space:pre-wrap;font-size:11.5px;margin:0;padding:8px;border-radius:6px;background:color-mix(in srgb, var(--surface) 60%, var(--card));';
-        pre.textContent = j.jvmArgs.join('\n');
-        argCard.appendChild(pre);
+        const argWrap = document.createElement('div');
+        argWrap.className = 'row';
+        argWrap.style.cssText = 'gap:6px;padding:8px;border-radius:6px;background:color-mix(in srgb, var(--surface) 60%, var(--card));';
+        for (const arg of j.jvmArgs) {
+          const chip = document.createElement('span');
+          chip.className = 'mono';
+          chip.style.cssText = 'font-size:11.5px;padding:2px 6px;border-radius:4px;background:color-mix(in srgb, var(--border) 35%, transparent);';
+          chip.textContent = arg;
+          attachJvmFlagTooltip(chip, arg);
+          argWrap.appendChild(chip);
+        }
+        argCard.appendChild(argWrap);
       }
       body.appendChild(argCard);
     }
 
     function renderJvmMemory(body, j) {
+      // 0. Unified Visual JVM Memory Layout Diagram (toggleable with classic Widgets)
+      if (jvmViewMode === 'layout') {
+        body.appendChild(renderJvmMemoryLayoutDiagram(j));
+      } else {
+        const modeBar = document.createElement('div');
+        modeBar.className = 'row';
+        modeBar.style.justifyContent = 'flex-end';
+        modeBar.appendChild(mkJvmViewModeToggle());
+        body.appendChild(modeBar);
+      }
+
       // 1. Live Heap Class Histogram
       const histCard = document.createElement('div');
       histCard.className = 'card stack';
@@ -2021,12 +2653,18 @@ const vscode = acquireVsCodeApi();
       fh.style.justifyContent = 'space-between';
       const ft = document.createElement('h3');
       ft.textContent = 'Active JVM Flags (' + (j.flags ? j.flags.length : 0) + ')';
+      const fRight = document.createElement('div');
+      fRight.className = 'row';
       const fSearch = document.createElement('input');
       fSearch.type = 'search';
       fSearch.placeholder = 'Filter flags (e.g. Heap, GC, Compressed, CodeCache)...';
       fSearch.value = jvmFlagSearch;
-      fSearch.style.maxWidth = '340px';
-      fh.append(ft, fSearch);
+      fSearch.style.maxWidth = '320px';
+      fRight.append(
+        fSearch,
+        mkPill('Manage Tooltips', () => vscode.postMessage({ type: 'manageTooltips' }), 'Re-enable or hide individual JVM flag help tooltips')
+      );
+      fh.append(ft, fRight);
       flagCard.appendChild(fh);
 
       const catRow = document.createElement('div');
@@ -2064,7 +2702,11 @@ const vscode = acquireVsCodeApi();
           mkResponsiveTable('Active JVM flags', ['Flag', 'Value', 'Category', 'Raw'], (tbody, headers) => {
             for (const f of filtered.slice(0, 120)) {
               const tr = document.createElement('tr');
-              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.style.fontWeight = '600'; c1.textContent = f.name;
+              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.style.fontWeight = '600';
+              const flagLabel = document.createElement('span');
+              flagLabel.textContent = f.name;
+              attachJvmFlagTooltip(flagLabel, f.name);
+              c1.appendChild(flagLabel);
               const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.className = 'mono'; c2.textContent = f.value || '—';
               const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = f.category;
               const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.className = 'mono muted'; c4.textContent = f.raw;
@@ -2133,7 +2775,7 @@ const vscode = acquireVsCodeApi();
       const ch = document.createElement('h3');
       ch.textContent = 'JIT Compiler CodeCache (Compiler.codecache)';
       ccCard.appendChild(ch);
-      if (j.codeCache && j.codeCache.length > 0) {
+      if (jvmViewMode === 'widgets' && j.codeCache && j.codeCache.length > 0) {
         ccCard.appendChild(
           mkResponsiveTable('JIT CodeCache pools', ['CodeHeap Pool', 'Used', 'Max Used', 'Free', 'Total Size', 'Usage'], (tbody, headers) => {
             for (const p of j.codeCache) {
@@ -2317,6 +2959,7 @@ const vscode = acquireVsCodeApi();
     let iocBeanOrigin = 'all'; // 'all' | 'user' | 'auto'
     let iocBeanSearch = '';
     let threadStateFilter = 'ALL'; // 'ALL' | 'RUNNABLE' | 'WAITING' | 'TIMED_WAITING' | 'BLOCKED'
+    let threadActivityFilter = 'ALL'; // 'ALL' | ThreadActivityKind
     let threadOnlyApp = false;
     let threadSearchQuery = '';
 
@@ -3896,7 +4539,148 @@ const vscode = acquireVsCodeApi();
         host.appendChild(fBar);
       }
 
-      // 2. Proportional State Distribution Bar
+      // 1b. Actionable Thread Health Diagnostics (turns raw thread states into concrete findings)
+      if (latestRadar.diagnostics && latestRadar.diagnostics.length > 0) {
+        const diagStack = document.createElement('div');
+        diagStack.className = 'td-diag-stack';
+        for (const d of latestRadar.diagnostics) {
+          const box = document.createElement('div');
+          box.className = 'callout ' + (d.severity === 'critical' ? 'danger' : d.severity === 'warn' ? 'warn' : 'ok');
+          box.style.marginBottom = '6px';
+          const row = document.createElement('div');
+          row.className = 'row';
+          row.style.justifyContent = 'space-between';
+          const left = document.createElement('div');
+          const strong = document.createElement('strong');
+          strong.textContent =
+            (d.severity === 'critical' ? '🚨 ' : d.severity === 'warn' ? '⚠️ ' : '✅ ') + d.title;
+          const desc = document.createElement('div');
+          desc.className = 'muted';
+          desc.style.marginTop = '2px';
+          desc.textContent = d.detail;
+          left.append(strong, desc);
+          row.appendChild(left);
+
+          const btns = document.createElement('div');
+          btns.className = 'row';
+          if (d.actionFilterActivity) {
+            btns.appendChild(
+              mkPill('Filter Threads', () => {
+                threadActivityFilter = d.actionFilterActivity;
+                threadStateFilter = 'ALL';
+                renderThreadRadarInto(host);
+              })
+            );
+          } else if (d.actionFilterState) {
+            btns.appendChild(
+              mkPill('Show ' + d.actionFilterState, () => {
+                threadStateFilter = d.actionFilterState;
+                threadActivityFilter = 'ALL';
+                renderThreadRadarInto(host);
+              })
+            );
+          } else if (d.actionSearch) {
+            btns.appendChild(
+              mkPill('Inspect Owner', () => {
+                threadSearchQuery = d.actionSearch;
+                threadStateFilter = 'ALL';
+                threadActivityFilter = 'ALL';
+                renderThreadRadarInto(host);
+              })
+            );
+          }
+          if (d.jumpFrame) {
+            btns.appendChild(
+              mkPill('Jump to Source', () => vscode.postMessage({ type: 'jumpFrame', frame: d.jumpFrame }))
+            );
+          }
+          if (btns.childNodes.length > 0) row.appendChild(btns);
+          box.appendChild(row);
+          diagStack.appendChild(box);
+        }
+        host.appendChild(diagStack);
+      }
+
+      // 1c. Semantic Thread Activity Breakdown (clickable filter cards: WHY threads are in each state)
+      if (latestRadar.activities && latestRadar.activities.length > 0) {
+        const actHead = document.createElement('div');
+        actHead.className = 'row';
+        actHead.style.justifyContent = 'space-between';
+        actHead.style.marginBottom = '6px';
+        const actLbl = document.createElement('span');
+        actLbl.className = 'muted';
+        actLbl.textContent =
+          'What threads are actually doing (click a bucket to filter)' +
+          (latestRadar.httpPoolUtilization
+            ? ' • HTTP Pool: ' +
+              latestRadar.httpPoolUtilization.active +
+              '/' +
+              latestRadar.httpPoolUtilization.total +
+              ' busy (' +
+              latestRadar.httpPoolUtilization.busyPct +
+              '%)'
+            : '');
+        const actBtns = document.createElement('div');
+        actBtns.className = 'row';
+        if (threadActivityFilter !== 'ALL' || threadStateFilter !== 'ALL' || threadOnlyApp || threadSearchQuery) {
+          actBtns.appendChild(
+            mkPill('Reset Filters', () => {
+              threadActivityFilter = 'ALL';
+              threadStateFilter = 'ALL';
+              threadOnlyApp = false;
+              threadSearchQuery = '';
+              renderThreadRadarInto(host);
+            })
+          );
+        }
+        actBtns.appendChild(
+          mkPill('Manage State Tooltips', () => vscode.postMessage({ type: 'manageTooltips' }), 'Re-enable or hide JVM Thread.State hover tooltips')
+        );
+        actHead.append(actLbl, actBtns);
+        host.appendChild(actHead);
+
+        const actGrid = document.createElement('div');
+        actGrid.className = 'td-activity-grid';
+        const actColor = (k) =>
+          k === 'lock-wait' || k === 'db-pool-wait'
+            ? 'var(--red)'
+            : k === 'active-cpu'
+              ? 'var(--green)'
+              : k === 'io-wait'
+                ? 'var(--cyan)'
+                : k === 'sleeping'
+                  ? 'var(--orange)'
+                  : 'var(--blue)';
+        for (const a of latestRadar.activities) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'td-activity-card' + (threadActivityFilter === a.kind ? ' is-active' : '');
+          btn.setAttribute('aria-pressed', String(threadActivityFilter === a.kind));
+          btn.title = a.summary + ' — Click to filter threads';
+          const top = document.createElement('div');
+          top.className = 'td-activity-top';
+          const cnt = document.createElement('span');
+          cnt.className = 'td-activity-cnt';
+          cnt.style.color = actColor(a.kind);
+          cnt.textContent = String(a.count);
+          const pct = document.createElement('span');
+          pct.className = 'muted';
+          pct.textContent = a.pct + '%';
+          top.append(cnt, pct);
+          const lbl = document.createElement('div');
+          lbl.className = 'td-activity-lbl';
+          lbl.textContent = a.label;
+          btn.append(top, lbl);
+          btn.addEventListener('click', () => {
+            threadActivityFilter = threadActivityFilter === a.kind ? 'ALL' : a.kind;
+            renderThreadRadarInto(host);
+          });
+          actGrid.appendChild(btn);
+        }
+        host.appendChild(actGrid);
+      }
+
+      // 2. Proportional State Distribution Bar (with hoverable Thread.State explanations)
       const stRun = latestRadar.stateTotals.RUNNABLE || 0;
       const stWait = latestRadar.stateTotals.WAITING || 0;
       const stTimed = latestRadar.stateTotals.TIMED_WAITING || 0;
@@ -3916,24 +4700,34 @@ const vscode = acquireVsCodeApi();
         const seg = document.createElement('div');
         seg.className = cls;
         seg.style.width = ((cnt / totalT) * 100) + '%';
-        seg.title = lbl + ': ' + cnt + ' (' + Math.round((cnt / totalT) * 100) + '%)';
+        seg.style.cursor = 'pointer';
+        seg.addEventListener('click', () => {
+          threadStateFilter = threadStateFilter === lbl ? 'ALL' : lbl;
+          renderThreadRadarInto(host);
+        });
+        if (!attachThreadStateTooltip(seg, lbl, false)) {
+          seg.title = lbl + ': ' + cnt + ' (' + Math.round((cnt / totalT) * 100) + '%)';
+        }
         distBar.appendChild(seg);
       });
       host.appendChild(distBar);
 
-      // 3. Interactive State Filter Chips + Search + Live Pool Metrics
+      // 3. Interactive State Filter Chips (hover to learn each JVM Thread.State + click to filter)
       const filterRow = document.createElement('div'); filterRow.className = 'row'; filterRow.style.marginBottom = '10px';
       [
         ['ALL', 'All (' + latestRadar.totalThreads + ')', ''],
-        ['RUNNABLE', 'RUN (' + stRun + ')', 'var(--green)'],
-        ['WAITING', 'WAIT (' + stWait + ')', 'var(--blue)'],
-        ['TIMED_WAITING', 'TIMED (' + stTimed + ')', 'var(--orange)'],
-        ['BLOCKED', 'BLK (' + stBlk + ')', stBlk ? 'var(--red)' : 'var(--muted)'],
+        ['RUNNABLE', 'RUNNABLE (' + stRun + ')', 'var(--green)'],
+        ['WAITING', 'WAITING (' + stWait + ')', 'var(--blue)'],
+        ['TIMED_WAITING', 'TIMED_WAITING (' + stTimed + ')', 'var(--orange)'],
+        ['BLOCKED', 'BLOCKED (' + stBlk + ')', stBlk ? 'var(--red)' : 'var(--muted)'],
       ].forEach(([key, lbl, col]) => {
         const b = document.createElement('button'); b.type = 'button'; b.className = 'chip';
         b.setAttribute('aria-pressed', String(threadStateFilter === key));
         if (col) b.style.color = col;
         b.textContent = lbl;
+        if (key !== 'ALL') {
+          attachThreadStateTooltip(b, key, true);
+        }
         b.addEventListener('click', () => {
           threadStateFilter = threadStateFilter === key ? 'ALL' : key;
           renderThreadRadarInto(host);
@@ -4034,9 +4828,10 @@ const vscode = acquireVsCodeApi();
           .map((pool) => {
             const threads = pool.threads.filter((th) => {
               if (threadStateFilter !== 'ALL' && th.state !== threadStateFilter) return false;
+              if (threadActivityFilter !== 'ALL' && th.activity !== threadActivityFilter) return false;
               if (threadOnlyApp && !th.appFrame) return false;
               if (!q) return true;
-              const hay = (th.name + ' ' + th.state + ' ' + (th.appFrame || '') + ' ' + (th.topFrame || '') + ' ' + (th.lockName || '') + ' ' + (th.stackLines || []).join(' ')).toLowerCase();
+              const hay = (th.name + ' ' + th.state + ' ' + (th.activityLabel || '') + ' ' + (th.appFrame || '') + ' ' + (th.topFrame || '') + ' ' + (th.lockName || '') + ' ' + (th.stackLines || []).join(' ')).toLowerCase();
               return hay.includes(q);
             });
             return { pool, threads };
@@ -4077,7 +4872,7 @@ const vscode = acquireVsCodeApi();
 
         for (const { pool, threads } of filteredPools) {
           const det = document.createElement('details'); det.className = 'pool-details';
-          if (filteredPools.length === 1 || q || threadStateFilter === 'BLOCKED') det.open = true;
+          if (filteredPools.length === 1 || q || threadStateFilter === 'BLOCKED' || threadActivityFilter !== 'ALL') det.open = true;
           const sum = document.createElement('summary');
           const nm = document.createElement('span');
           nm.textContent = pool.poolName + ' (' + (threads.length === pool.threads.length ? pool.total : threads.length + '/' + pool.total) + ')';
@@ -4098,7 +4893,16 @@ const vscode = acquireVsCodeApi();
               c1.textContent = th.name + (th.lockOwnerName ? ' (waits on ' + th.lockOwnerName + ')' : '');
               const c2 = document.createElement('td'); c2.dataset.label = headers[1];
               const stCol = th.state === 'RUNNABLE' ? 'var(--green)' : th.state === 'BLOCKED' ? 'var(--red)' : th.state === 'TIMED_WAITING' ? 'var(--orange)' : 'var(--blue)';
-              c2.appendChild(mkBadge(th.state, stCol));
+              const stBadge = mkBadge(th.state, stCol);
+              attachThreadStateTooltip(stBadge, th.state, false);
+              c2.appendChild(stBadge);
+              if (th.activityLabel) {
+                const actSpan = document.createElement('div');
+                actSpan.className = 'muted';
+                actSpan.style.cssText = 'font-size:10.5px;margin-top:3px;';
+                actSpan.textContent = th.activityLabel;
+                c2.appendChild(actSpan);
+              }
               const c3 = document.createElement('td'); c3.dataset.label = headers[2];
               const topRow = document.createElement('div'); topRow.className = 'row';
               const frameLabel = th.appFrame || th.topFrame || '(no stack)';
@@ -5717,6 +6521,15 @@ const vscode = acquireVsCodeApi();
         subView.concurrency = 'health';
         if (activeSection !== 'concurrency') selectSection('concurrency', false, false);
         else renderConcurrencyWorkspace();
+      } else if (msg.type === 'tooltipPrefs') {
+        if (msg.prefs) tooltipPrefs = msg.prefs;
+        if (msg.flagHelp) jvmFlagHelpMap = msg.flagHelp;
+        if (msg.threadStateHelp) threadStateHelpMap = msg.threadStateHelp;
+        if (msg.memoryAreaHelp) jvmMemoryAreaHelpMap = msg.memoryAreaHelp;
+        if (activeSection === 'java') renderJavaWorkspace();
+        if (activeSection === 'concurrency' && subView.concurrency === 'live') {
+          renderThreadRadarInto(document.getElementById('live-radar-host'));
+        }
       } else if (msg.type === 'jvmSnapshot') {
         latestJvm = msg.snapshot;
         jvmLoading = false;

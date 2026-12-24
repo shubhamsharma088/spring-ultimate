@@ -46,12 +46,19 @@ import {
 } from './workbenchTypes';
 import { buildWorkbenchHtml } from './workbenchHtml';
 import { parseWebviewMessage } from './workbenchProtocol';
+import {
+  buildWebviewJvmFlagHelpMap,
+  buildWebviewJvmMemoryHelpMap,
+  buildWebviewThreadStateHelpMap,
+} from '../navigation/jvmHelpCatalog';
+import { TooltipDismissStore } from '../navigation/jvmHelpTooltipProvider';
 import { logger } from '../utils/logger';
 import { confirmMutatingAction, confirmTargetUrlIfRemote } from '../utils/vscodeSecurity';
 
 export class SpringWorkbenchPanel {
   private static currentPanel: SpringWorkbenchPanel | undefined;
   private static runtimeManager: SpringRuntimeSessionManager | undefined;
+  private static tooltipStore: TooltipDismissStore | undefined;
   private readonly panel: vscode.WebviewPanel;
   private readonly disposables: vscode.Disposable[] = [];
 
@@ -70,6 +77,10 @@ export class SpringWorkbenchPanel {
 
   public static setRuntimeManager(runtime: SpringRuntimeSessionManager): void {
     SpringWorkbenchPanel.runtimeManager = runtime;
+  }
+
+  public static setTooltipStore(store: TooltipDismissStore): void {
+    SpringWorkbenchPanel.tooltipStore = store;
   }
 
   private static getOpenMode(): 'active' | 'beside' | 'newWindow' {
@@ -344,6 +355,15 @@ export class SpringWorkbenchPanel {
       })
     );
 
+    const ts = SpringWorkbenchPanel.tooltipStore;
+    if (ts) {
+      this.disposables.push(
+        ts.onDidChange(() => {
+          if (this.webviewReady) this.pushTooltipPrefs();
+        })
+      );
+    }
+
     if (rt) {
       this.disposables.push(
         rt.onDidIngestLogs((chunk) => {
@@ -507,6 +527,7 @@ export class SpringWorkbenchPanel {
 
     if (type === 'ready') {
       this.webviewReady = true;
+      this.pushTooltipPrefs();
       await this.pushWorkspaceData();
       this.hydrateLogsFromRuntime();
       if (this.pendingRoute) {
@@ -766,6 +787,14 @@ export class SpringWorkbenchPanel {
       }
       return;
     }
+    if (type === 'dismissTooltip' && typeof msg.topicId === 'string') {
+      await vscode.commands.executeCommand('springUltimate.dismissTooltip', msg.topicId);
+      return;
+    }
+    if (type === 'manageTooltips') {
+      await vscode.commands.executeCommand('springUltimate.manageTooltips');
+      return;
+    }
     if (type === 'captureHistogram') {
       await this.pushClassHistogram();
       return;
@@ -972,7 +1001,16 @@ export class SpringWorkbenchPanel {
       return;
     }
     if (type === 'enableLiveLogTap') {
-      if (rt) {
+      const ts = SpringWorkbenchPanel.tooltipStore;
+    if (ts) {
+      this.disposables.push(
+        ts.onDidChange(() => {
+          if (this.webviewReady) this.pushTooltipPrefs();
+        })
+      );
+    }
+
+    if (rt) {
         const res = await rt.enableLiveLogTapForCurrentSession();
         if (!res.ok) {
           vscode.window.showWarningMessage(res.error || 'Could not enable live log tap.');
@@ -1067,6 +1105,19 @@ export class SpringWorkbenchPanel {
     };
   }
 
+  private pushTooltipPrefs(): void {
+    const store = SpringWorkbenchPanel.tooltipStore;
+    void this.panel.webview.postMessage({
+      type: 'tooltipPrefs',
+      prefs: store
+        ? store.getSnapshot()
+        : { enabled: true, dismissedIds: [], dismissedCategories: [] },
+      flagHelp: buildWebviewJvmFlagHelpMap(),
+      threadStateHelp: buildWebviewThreadStateHelpMap(),
+      memoryAreaHelp: buildWebviewJvmMemoryHelpMap(),
+    });
+  }
+
   private async pushJvmSnapshot(): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
     const identity = rt ? rt.getWorkspaceIdentity() : this.buildFallbackWorkspaceIdentity();
@@ -1082,6 +1133,15 @@ export class SpringWorkbenchPanel {
   private async pushLiveSnapshot(): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
     const actuatorUrl = this.index.getActuatorBaseUrl();
+    const ts = SpringWorkbenchPanel.tooltipStore;
+    if (ts) {
+      this.disposables.push(
+        ts.onDidChange(() => {
+          if (this.webviewReady) this.pushTooltipPrefs();
+        })
+      );
+    }
+
     if (rt) {
       const portCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl);
       if (!portCheck.ok) {
@@ -1130,6 +1190,15 @@ export class SpringWorkbenchPanel {
   private async pushMemoryPulse(): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
     const actuatorUrl = this.index.getActuatorBaseUrl();
+    const ts = SpringWorkbenchPanel.tooltipStore;
+    if (ts) {
+      this.disposables.push(
+        ts.onDidChange(() => {
+          if (this.webviewReady) this.pushTooltipPrefs();
+        })
+      );
+    }
+
     if (rt) {
       const portCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl);
       if (!portCheck.ok) {
@@ -1169,6 +1238,15 @@ export class SpringWorkbenchPanel {
   private async pushThreadRadar(): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
     const actuatorUrl = this.index.getActuatorBaseUrl();
+    const ts = SpringWorkbenchPanel.tooltipStore;
+    if (ts) {
+      this.disposables.push(
+        ts.onDidChange(() => {
+          if (this.webviewReady) this.pushTooltipPrefs();
+        })
+      );
+    }
+
     if (rt) {
       const portCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl);
       if (!portCheck.ok) {

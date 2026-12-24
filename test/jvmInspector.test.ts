@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  classifyMemoryPoolArea,
   decodeJvmClassName,
   parseClassLoaderStatsOutput,
   parseCodeCacheOutput,
@@ -38,14 +39,21 @@ describe('jvmInspector parsers', () => {
     expect(cmd.classPathCount).toBe(3);
   });
 
-  it('parses VM.flags and extracts GC algorithm and heap sizes', () => {
+  it('parses VM.flags and extracts GC algorithm, heap sizes, and thread stack size', () => {
     const parsed = parseVmFlagsOutput(
-      '12345:\n-XX:CICompilerCount=4 -XX:InitialHeapSize=268435456 -XX:MaxHeapSize=1073741824 -XX:+UseG1GC -XX:+UseCompressedOops'
+      '12345:\n-XX:CICompilerCount=4 -XX:InitialHeapSize=268435456 -XX:MaxHeapSize=1073741824 -XX:ThreadStackSize=512 -XX:+UseG1GC -XX:+UseCompressedOops'
     );
     expect(parsed.gcAlgorithm).toBe('G1GC');
     expect(parsed.initialHeapFlagMb).toBe(256);
     expect(parsed.maxHeapFlagMb).toBe(1024);
-    expect(parsed.flags).toHaveLength(5);
+    expect(parsed.threadStackSizeKb).toBe(512);
+    expect(parsed.flags).toHaveLength(6);
+
+    expect(classifyMemoryPoolArea('G1 Eden Space')).toBe('heap');
+    expect(classifyMemoryPoolArea('G1 Old Gen')).toBe('heap');
+    expect(classifyMemoryPoolArea('Metaspace')).toBe('nonheap');
+    expect(classifyMemoryPoolArea('Compressed Class Space')).toBe('nonheap');
+    expect(classifyMemoryPoolArea("CodeHeap 'non-profiled nmethods'")).toBe('nonheap');
   });
 
   it('parses VM.system_properties and redacts secrets', () => {

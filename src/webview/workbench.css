@@ -428,6 +428,231 @@
       interest-delay: 0.25s 0.1s;
     }
 
+    /* Interactive JVM Flag / Learning Tooltip Popover */
+    .jvm-help-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border-bottom: 1px dotted color-mix(in srgb, var(--blue) 70%, transparent);
+      cursor: help;
+    }
+    .jvm-help-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 15px;
+      height: 15px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      background: color-mix(in srgb, var(--blue) 22%, transparent);
+      color: var(--blue);
+      flex: none;
+    }
+    .jvm-help-pop {
+      position: fixed;
+      z-index: 999;
+      max-width: 360px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--vscode-editorHoverWidget-background, var(--card));
+      color: var(--vscode-editorHoverWidget-foreground, var(--fg));
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .jvm-help-pop[hidden] {
+      display: none;
+    }
+    .jvm-help-pop-title {
+      font-weight: 700;
+      margin-bottom: 4px;
+      color: var(--fg);
+    }
+    .jvm-help-pop-meta {
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .jvm-help-pop-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 8px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+    }
+
+    /* Thread Activity Breakdown Cards */
+    .td-diag-stack {
+      margin-bottom: 10px;
+    }
+    .td-activity-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .td-activity-card {
+      text-align: left;
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: color-mix(in srgb, var(--surface) 55%, var(--card));
+      cursor: pointer;
+      transition: border-color 140ms ease, background 140ms ease;
+    }
+    .td-activity-card:hover {
+      border-color: var(--blue);
+    }
+    .td-activity-card.is-active {
+      border-color: var(--blue);
+      background: color-mix(in srgb, var(--blue) 14%, var(--card));
+    }
+    .td-activity-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .td-activity-cnt {
+      font-size: 16px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    .td-activity-lbl {
+      font-size: 11.5px;
+      margin-top: 2px;
+      color: var(--fg);
+      font-weight: 500;
+    }
+
+    /* Visual JVM Memory Architecture Layout */
+    .jvm-view-toggle {
+      display: inline-flex;
+      gap: 4px;
+      align-items: center;
+    }
+    .jvm-mem-blueprint {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .jvm-mem-bp-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .jvm-mem-footprint-bar {
+      display: flex;
+      height: 12px;
+      border-radius: 6px;
+      overflow: hidden;
+      background: color-mix(in srgb, var(--border) 50%, transparent);
+      gap: 2px;
+    }
+    .jvm-mem-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .jvm-mem-leg-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .jvm-mem-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      display: inline-block;
+    }
+    .jvm-mem-tier {
+      border: 1px solid var(--border);
+      border-left-width: 4px;
+      border-radius: 8px;
+      padding: 10px 12px;
+      background: color-mix(in srgb, var(--surface) 55%, var(--card));
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .jvm-mem-tier.tier-heap {
+      border-left-color: var(--green);
+    }
+    .jvm-mem-tier.tier-nonheap {
+      border-left-color: var(--purple);
+    }
+    .jvm-mem-tier.tier-offheap {
+      border-left-color: var(--orange);
+    }
+    .jvm-mem-tier-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .jvm-mem-tier-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--fg);
+    }
+    .jvm-mem-tier-foot {
+      font-size: 11px;
+      padding-top: 4px;
+      border-top: 1px dashed color-mix(in srgb, var(--border) 70%, transparent);
+    }
+    .jvm-mem-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 8px;
+    }
+    .jvm-mem-box {
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--blue);
+      border-radius: 6px;
+      padding: 8px 10px;
+      background: var(--card);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .jvm-mem-box.is-clickable {
+      cursor: pointer;
+      transition: border-color 140ms ease, transform 120ms ease;
+    }
+    .jvm-mem-box.is-clickable:hover {
+      border-color: var(--blue);
+      transform: translateY(-1px);
+    }
+    .jvm-mem-box-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .jvm-mem-box-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--fg);
+    }
+    .jvm-mem-box-val {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--fg);
+    }
+    .jvm-mem-box-sub {
+      font-size: 11px;
+    }
+
     .row { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
     .stack { display: flex; flex-direction: column; gap: 12px; }
     .muted { color: var(--muted); font-size: 0.88em; }

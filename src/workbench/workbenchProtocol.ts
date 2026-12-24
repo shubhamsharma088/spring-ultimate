@@ -27,6 +27,8 @@ export const ALLOWED_WEBVIEW_MESSAGE_TYPES = new Set([
   'refreshJvm',
   'runJvmCommand',
   'triggerJvmGc',
+  'dismissTooltip',
+  'manageTooltips',
   'captureHistogram',
   'refreshThreads',
   'captureThreadDump',
@@ -67,8 +69,9 @@ export type WebviewMessageType =
   typeof ALLOWED_WEBVIEW_MESSAGE_TYPES extends Set<infer T> ? T : never;
 
 export type WebviewToHostMessage =
-  | { type: 'ready' | 'refresh' | 'popOut' | 'toggleMaximize' | 'switchProfile' | 'selectModule' | 'configureFeatures' | 'runSpringApp' | 'clearFocus' | 'refreshLive' | 'refreshMemory' | 'refreshJvm' | 'triggerJvmGc' | 'captureHistogram' | 'refreshThreads' | 'captureThreadDump' | 'openDumpFile' | 'captureJcmdVt' | 'clearHistory' | 'stopSse' | 'logClear' | 'logStop' | 'attachRunningApp' | 'focusSpringTerminal' | 'startSpringAppLogs' | 'restartInAttachedTerminal' | 'enableLiveLogTap' | 'startActuatorLogfile' | 'openLogFile' | 'loadActiveEditorLogs' }
+  | { type: 'ready' | 'refresh' | 'popOut' | 'toggleMaximize' | 'switchProfile' | 'selectModule' | 'configureFeatures' | 'runSpringApp' | 'clearFocus' | 'refreshLive' | 'refreshMemory' | 'refreshJvm' | 'triggerJvmGc' | 'manageTooltips' | 'captureHistogram' | 'refreshThreads' | 'captureThreadDump' | 'openDumpFile' | 'captureJcmdVt' | 'clearHistory' | 'stopSse' | 'logClear' | 'logStop' | 'attachRunningApp' | 'focusSpringTerminal' | 'startSpringAppLogs' | 'restartInAttachedTerminal' | 'enableLiveLogTap' | 'startActuatorLogfile' | 'openLogFile' | 'loadActiveEditorLogs' }
   | { type: 'runJvmCommand'; commandId: string }
+  | { type: 'dismissTooltip'; topicId: string }
   | { type: 'sectionChanged'; section: WorkbenchSection; sub?: string }
   | { type: 'jump'; uri: string; line?: number; col?: number }
   | { type: 'openBeanClass'; fqn: string; typeName?: string }
@@ -133,6 +136,9 @@ export function parseWebviewMessage(raw: unknown): Record<string, unknown> | und
       break;
     case 'runJvmCommand':
       if (typeof obj.commandId !== 'string' || !obj.commandId.trim()) return undefined;
+      break;
+    case 'dismissTooltip':
+      if (typeof obj.topicId !== 'string' || !obj.topicId.trim()) return undefined;
       break;
     default:
       break;

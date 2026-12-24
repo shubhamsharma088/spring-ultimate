@@ -66,6 +66,15 @@ export interface JvmBufferPoolMetric {
   count?: number;
 }
 
+export interface JvmMemoryPoolMetric {
+  id: string;
+  area: 'heap' | 'nonheap';
+  usedMb: number;
+  committedMb?: number;
+  maxMb?: number;
+  usedPct?: number;
+}
+
 export interface LiveJvmSnapshot {
   online: boolean;
   fetchedAt: string;
@@ -80,12 +89,14 @@ export interface LiveJvmSnapshot {
   gcAlgorithm?: string;
   maxHeapFlagMb?: number;
   initialHeapFlagMb?: number;
+  threadStackSizeKb?: number;
   javaCommand?: string;
   jvmArgs: string[];
   classPathCount: number;
   flags: JvmFlagEntry[];
   systemProperties: JvmSysPropEntry[];
   memoryPulse?: LiveMemoryPulse;
+  memoryPools: JvmMemoryPoolMetric[];
   heapRegions: JvmHeapRegionInfo[];
   rawHeapInfo?: string;
   codeCache: JvmCodeCachePool[];
@@ -235,6 +246,7 @@ export function parseVmFlagsOutput(raw: string): {
   gcAlgorithm?: string;
   maxHeapFlagMb?: number;
   initialHeapFlagMb?: number;
+  threadStackSizeKb?: number;
 } {
   const tokens = raw
     .split(/\r?\n/)
@@ -248,6 +260,7 @@ export function parseVmFlagsOutput(raw: string): {
   let gcAlgorithm: string | undefined;
   let maxHeapFlagMb: number | undefined;
   let initialHeapFlagMb: number | undefined;
+  let threadStackSizeKb: number | undefined;
 
   for (const tok of tokens) {
     if (tok.startsWith('-XX:')) {
@@ -280,12 +293,16 @@ export function parseVmFlagsOutput(raw: string): {
       if (name === 'InitialHeapSize' && /^\d+$/.test(value)) {
         initialHeapFlagMb = Math.round(Number(value) / (1024 * 1024));
       }
+      if (name === 'ThreadStackSize' && /^\d+$/.test(value)) {
+        const parsed = Number(value);
+        if (parsed > 0) threadStackSizeKb = parsed;
+      }
     } else {
       flags.push({ raw: tok, name: tok, value: '', category: classifyVmFlag(tok) });
     }
   }
 
-  return { flags, gcAlgorithm, maxHeapFlagMb, initialHeapFlagMb };
+  return { flags, gcAlgorithm, maxHeapFlagMb, initialHeapFlagMb, threadStackSizeKb };
 }
 
 export function parseSystemPropertiesOutput(raw: string): JvmSysPropEntry[] {
@@ -462,6 +479,44 @@ function getMetricValue(data: Record<string, unknown> | undefined): number | und
   return typeof first?.value === 'number' ? first.value : undefined;
 }
 
+function bytesToMb(bytes: number | undefined): number | undefined {
+  if (bytes === undefined || bytes < 0) return undefined;
+  return Number((bytes / (1024 * 1024)).toFixed(1));
+}
+
+async function fetchTaggedActuatorMetric(
+  baseUrl: string,
+  metric: string,
+  tag: string,
+  authHeader?: string
+): Promise<Record<string, unknown> | undefined> {
+  const base = baseUrl.replace(/\/+$/, '');
+  const url = `${base}/metrics/${encodeURIComponent(metric)}?tag=${encodeURIComponent(tag)}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2000);
+  try {
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.spring-boot.actuator.v3+json, application/json',
+    };
+    if (authHeader) headers.Authorization = authHeader;
+    const res = await fetch(url, { headers, signal: controller.signal });
+    if (!res.ok) return undefined;
+    return (await res.json()) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function classifyMemoryPoolArea(poolId: string): 'heap' | 'nonheap' {
+  const lower = poolId.toLowerCase();
+  if (/metaspace|code\s*cache|codeheap|compressed class/.test(lower)) {
+    return 'nonheap';
+  }
+  return 'heap';
+}
+
 interface ActuatorJvmExtras {
   liveThreads?: number;
   daemonThreads?: number;
@@ -469,13 +524,14 @@ interface ActuatorJvmExtras {
   loadedClasses?: number;
   unloadedClasses?: number;
   bufferPools: JvmBufferPoolMetric[];
+  memoryPools: JvmMemoryPoolMetric[];
 }
 
 async function fetchActuatorJvmExtras(
   actuatorBaseUrl: string,
   authHeader?: string
 ): Promise<ActuatorJvmExtras> {
-  const [live, daemon, peak, loaded, unloaded, bufMem, bufCount] = await Promise.all([
+  const [live, daemon, peak, loaded, unloaded, bufMem, bufCount, memUsedRoot] = await Promise.all([
     fetchMetricDetail(actuatorBaseUrl, 'jvm.threads.live', authHeader),
     fetchMetricDetail(actuatorBaseUrl, 'jvm.threads.daemon', authHeader),
     fetchMetricDetail(actuatorBaseUrl, 'jvm.threads.peak', authHeader),
@@ -483,6 +539,7 @@ async function fetchActuatorJvmExtras(
     fetchMetricDetail(actuatorBaseUrl, 'jvm.classes.unloaded', authHeader),
     fetchMetricDetail(actuatorBaseUrl, 'jvm.buffer.memory.used', authHeader),
     fetchMetricDetail(actuatorBaseUrl, 'jvm.buffer.count', authHeader),
+    fetchMetricDetail(actuatorBaseUrl, 'jvm.memory.used', authHeader),
   ]);
 
   const bufferPools: JvmBufferPoolMetric[] = [];
@@ -496,6 +553,42 @@ async function fetchActuatorJvmExtras(
     });
   }
 
+  // Discover individual JVM memory pool IDs (G1 Eden/Survivor/Old Gen, Metaspace, CodeHeap, etc.)
+  const memoryPools: JvmMemoryPoolMetric[] = [];
+  const availTags = Array.isArray(memUsedRoot?.availableTags)
+    ? (memUsedRoot.availableTags as Array<{ tag?: string; values?: string[] }>)
+    : [];
+  const idTag = availTags.find((t) => t.tag === 'id');
+  const poolIds = (idTag?.values ?? []).slice(0, 12);
+  if (poolIds.length > 0) {
+    const poolResults = await Promise.all(
+      poolIds.map(async (id) => {
+        const [uRes, cRes, mRes] = await Promise.all([
+          fetchTaggedActuatorMetric(actuatorBaseUrl, 'jvm.memory.used', `id:${id}`, authHeader),
+          fetchTaggedActuatorMetric(actuatorBaseUrl, 'jvm.memory.committed', `id:${id}`, authHeader),
+          fetchTaggedActuatorMetric(actuatorBaseUrl, 'jvm.memory.max', `id:${id}`, authHeader),
+        ]);
+        const usedMb = bytesToMb(getMetricValue(uRes));
+        if (usedMb === undefined) return undefined;
+        const committedMb = bytesToMb(getMetricValue(cRes));
+        const maxMb = bytesToMb(getMetricValue(mRes));
+        const denom = maxMb && maxMb > 0 ? maxMb : committedMb && committedMb > 0 ? committedMb : undefined;
+        const usedPct = denom ? Math.min(100, Math.round((usedMb / denom) * 100)) : undefined;
+        return {
+          id,
+          area: classifyMemoryPoolArea(id),
+          usedMb,
+          committedMb,
+          maxMb,
+          usedPct,
+        } satisfies JvmMemoryPoolMetric;
+      })
+    );
+    for (const p of poolResults) {
+      if (p) memoryPools.push(p);
+    }
+  }
+
   return {
     liveThreads: getMetricValue(live) !== undefined ? Math.round(getMetricValue(live)!) : undefined,
     daemonThreads: getMetricValue(daemon) !== undefined ? Math.round(getMetricValue(daemon)!) : undefined,
@@ -503,6 +596,7 @@ async function fetchActuatorJvmExtras(
     loadedClasses: getMetricValue(loaded) !== undefined ? Math.round(getMetricValue(loaded)!) : undefined,
     unloadedClasses: getMetricValue(unloaded) !== undefined ? Math.round(getMetricValue(unloaded)!) : undefined,
     bufferPools,
+    memoryPools,
   };
 }
 
@@ -522,7 +616,7 @@ export async function fetchLiveJvmSnapshot(
     discoverWorkspaceSpringJvms(workspaceIdentity, preferredPid).catch(() => []),
     fetchLiveMemoryPulse(actuatorBaseUrl, authHeader).catch(() => undefined),
     fetchActuatorJvmExtras(actuatorBaseUrl, authHeader).catch(
-      (): ActuatorJvmExtras => ({ bufferPools: [] })
+      (): ActuatorJvmExtras => ({ bufferPools: [], memoryPools: [] })
     ),
   ]);
 
@@ -541,6 +635,7 @@ export async function fetchLiveJvmSnapshot(
         flags: [],
         systemProperties: [],
         memoryPulse,
+        memoryPools: actuatorExtras.memoryPools,
         heapRegions: [],
         codeCache: [],
         classLoaders: [],
@@ -563,6 +658,7 @@ export async function fetchLiveJvmSnapshot(
       classPathCount: 0,
       flags: [],
       systemProperties: [],
+      memoryPools: [],
       heapRegions: [],
       codeCache: [],
       classLoaders: [],
@@ -617,12 +713,14 @@ export async function fetchLiveJvmSnapshot(
     gcAlgorithm: parsedFlags.gcAlgorithm,
     maxHeapFlagMb: parsedFlags.maxHeapFlagMb,
     initialHeapFlagMb: parsedFlags.initialHeapFlagMb,
+    threadStackSizeKb: parsedFlags.threadStackSizeKb,
     javaCommand: cmdLine.javaCommand,
     jvmArgs: cmdLine.jvmArgs,
     classPathCount: cmdLine.classPathCount,
     flags: parsedFlags.flags,
     systemProperties,
     memoryPulse: hasActuator ? memoryPulse : undefined,
+    memoryPools: actuatorExtras.memoryPools,
     heapRegions,
     rawHeapInfo: heapOut.trim() || undefined,
     codeCache,

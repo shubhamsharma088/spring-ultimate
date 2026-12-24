@@ -29,6 +29,11 @@ import {
   showEnhancedJvmStructurePicker,
   SpringJvmDocumentSymbolProvider,
 } from './navigation/springJvmOutlineProvider';
+import {
+  JvmHelpTooltipProvider,
+  registerTooltipCommands,
+  TooltipDismissStore,
+} from './navigation/jvmHelpTooltipProvider';
 import { SpringModulithDecorationProvider } from './navigation/modulithDecorationProvider';
 import { SpringAopCodeLensProvider } from './navigation/springAopNavigator';
 import { SpringQueryDocumentHighlightProvider } from './navigation/springQueryNavigator';
@@ -65,6 +70,19 @@ const SPRING_LANGUAGES: vscode.DocumentSelector = [
 const CONFIG_LANGUAGES: vscode.DocumentSelector = [
   { language: 'yaml', scheme: 'file' },
   { language: 'properties', scheme: 'file' },
+];
+
+const JVM_HELP_LANGUAGES: vscode.DocumentSelector = [
+  { language: 'java', scheme: 'file' },
+  { language: 'kotlin', scheme: 'file' },
+  { language: 'xml', scheme: 'file' },
+  { language: 'groovy', scheme: 'file' },
+  { language: 'dockerfile', scheme: 'file' },
+  { language: 'yaml', scheme: 'file' },
+  { language: 'properties', scheme: 'file' },
+  { language: 'shellscript', scheme: 'file' },
+  { language: 'plaintext', scheme: 'file' },
+  { language: 'log', scheme: 'file' },
 ];
 
 function extractEndpoint(arg: unknown): SpringEndpoint | undefined {
@@ -116,7 +134,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   const index = new SpringIndex();
   const runtime = new SpringRuntimeSessionManager(index);
+  const tooltipStore = new TooltipDismissStore(context);
   SpringWorkbenchPanel.setRuntimeManager(runtime);
+  SpringWorkbenchPanel.setTooltipStore(tooltipStore);
 
   const endpointsTree = new EndpointsTreeProvider(index);
   const actuatorTree = new ActuatorTreeProvider(index, runtime);
@@ -131,6 +151,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const gutterDecorator = new SpringGutterDecorator(context.extensionUri, index);
   const defProvider = new SpringDefinitionProvider(index);
   const hoverProvider = new SpringHoverProvider(index);
+  const jvmHelpHoverProvider = new JvmHelpTooltipProvider(tooltipStore);
   const inlayHintsProvider = new SpringInlayHintsProvider(index);
   const completionProvider = new SpringCompletionProvider(index);
   const configSymbolProvider = new SpringConfigDocumentSymbolProvider(index);
@@ -190,6 +211,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(
     index,
     runtime,
+    tooltipStore,
+    ...registerTooltipCommands(tooltipStore),
     actuatorTree,
     gutterDecorator,
     modulithDecorationProvider,
@@ -215,6 +238,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.languages.registerDefinitionProvider(SPRING_LANGUAGES, defProvider),
     vscode.languages.registerReferenceProvider(SPRING_LANGUAGES, defProvider),
     vscode.languages.registerHoverProvider(SPRING_LANGUAGES, hoverProvider),
+    vscode.languages.registerHoverProvider(JVM_HELP_LANGUAGES, jvmHelpHoverProvider),
     vscode.languages.registerInlayHintsProvider(SPRING_LANGUAGES, inlayHintsProvider),
     vscode.languages.registerCompletionItemProvider(SPRING_LANGUAGES, completionProvider, '.', ':', ' ', '{', '"', '@', '#'),
     vscode.languages.registerDocumentSymbolProvider(CONFIG_LANGUAGES, configSymbolProvider),

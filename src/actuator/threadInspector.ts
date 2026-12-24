@@ -5,10 +5,46 @@ import { fetchMetricDetail, fetchThreadDump } from './actuatorClient';
 import { execFileAsync } from '../utils/exec';
 import { discoverWorkspaceSpringJvms, WorkspaceJvmIdentity } from '../runtime/workspaceJvmMatcher';
 
+export type ThreadActivityKind =
+  | 'active-cpu'
+  | 'io-wait'
+  | 'lock-wait'
+  | 'db-pool-wait'
+  | 'idle-worker'
+  | 'sleeping'
+  | 'jvm-daemon';
+
+export interface ThreadActivityBucket {
+  kind: ThreadActivityKind;
+  label: string;
+  count: number;
+  pct: number;
+  summary: string;
+}
+
+export interface ThreadDiagnosticFinding {
+  severity: 'critical' | 'warn' | 'ok';
+  title: string;
+  detail: string;
+  actionFilterState?: string;
+  actionFilterActivity?: ThreadActivityKind;
+  actionSearch?: string;
+  jumpFrame?: string;
+}
+
+export interface ThreadBlockerSummary {
+  ownerThread: string;
+  blockedCount: number;
+  lockName: string;
+  appFrame?: string;
+}
+
 export interface LiveThreadSample {
   id: number;
   name: string;
   state: string;
+  activity: ThreadActivityKind;
+  activityLabel: string;
   daemon: boolean;
   lockName?: string;
   lockOwnerName?: string;
@@ -55,6 +91,10 @@ export interface LiveThreadRadar {
   contention: LockContentionEdge[];
   deadlocks: string[][];
   hotStacks?: ThreadStackHotspot[];
+  activities?: ThreadActivityBucket[];
+  diagnostics?: ThreadDiagnosticFinding[];
+  topBlockers?: ThreadBlockerSummary[];
+  httpPoolUtilization?: { active: number; idle: number; total: number; busyPct: number };
   metrics: Record<string, number>;
 }
 
@@ -159,6 +199,104 @@ interface NormalizedRawThread {
   stackLines: string[];
 }
 
+const ACTIVITY_META: Record<ThreadActivityKind, { label: string; summary: string; rank: number }> = {
+  'lock-wait': { label: 'Lock Contention', summary: 'Blocked on synchronized monitors or ReentrantLock/Semaphore', rank: 0 },
+  'db-pool-wait': { label: 'DB Pool Wait', summary: 'Waiting to acquire a database connection (HikariCP/JDBC pool)', rank: 1 },
+  'active-cpu': { label: 'Active CPU / App', summary: 'Running Java/Spring application code on CPU', rank: 2 },
+  'io-wait': { label: 'Network / Socket I/O', summary: 'RUNNABLE threads waiting on socket, HTTP, DB, or epoll I/O', rank: 3 },
+  sleeping: { label: 'Sleeping / Timers', summary: 'Thread.sleep, retry backoff, or scheduled delay wait', rank: 4 },
+  'idle-worker': { label: 'Idle Pool Workers', summary: 'Healthy parked workers ready to accept new requests/tasks', rank: 5 },
+  'jvm-daemon': { label: 'JVM / GC Daemons', summary: 'Internal JVM reference, finalizer, signal, and runtime threads', rank: 6 },
+};
+
+/**
+ * Classifies a thread's semantic activity from its JVM state, pool category, and stack frames
+ * so engineers immediately see WHY threads are in RUNNABLE / WAITING / TIMED_WAITING / BLOCKED.
+ */
+export function classifyThreadActivity(
+  state: string,
+  poolCategory: LiveThreadPoolGroup['category'],
+  stackLines: string[],
+  hasAppFrame: boolean
+): ThreadActivityKind {
+  const joined = stackLines.slice(0, 12).join('\n');
+  const top = stackLines[0] || '';
+
+  if (state === 'BLOCKED') {
+    return 'lock-wait';
+  }
+
+  if (
+    /HikariPool\.getConnection|ConcurrentBag\.borrow|BasicDataSource\.getConnection|DataSourceUtils\.doGetConnection/i.test(
+      joined
+    )
+  ) {
+    return 'db-pool-wait';
+  }
+
+  if (
+    (state === 'WAITING' || state === 'TIMED_WAITING') &&
+    /AbstractQueuedSynchronizer|ReentrantLock|ReentrantReadWriteLock|Semaphore\.acquire|StampedLock/i.test(
+      joined
+    ) &&
+    !/ThreadPoolExecutor\.getTask|LinkedBlockingQueue\.take|SynchronousQueue|DelayQueue|ScheduledThreadPoolExecutor/i.test(
+      joined
+    )
+  ) {
+    return 'lock-wait';
+  }
+
+  if (poolCategory === 'jvm' && !hasAppFrame) {
+    return 'jvm-daemon';
+  }
+
+  if (state === 'RUNNABLE') {
+    if (
+      /socketRead|socketWrite|socketAccept|SocketInputStream|SocketOutputStream|EPoll\.wait|KQueue\.poll|Net\.poll|SelectorImpl\.doSelect|FileDispatcher|NativeSocket|NioEndpoint\$Poller|epollWait|kevent/i.test(
+        joined
+      ) ||
+      (/java\.net\.|sun\.nio\.ch\.|io\.netty\.channel\.epoll|io\.netty\.channel\.kqueue/i.test(top) &&
+        !hasAppFrame)
+    ) {
+      return 'io-wait';
+    }
+    if (
+      /jdbc|postgresql|mysql|oracle\.jdbc|mariadb|SocketChannelImpl\.read|SSLSocketImpl\.read/i.test(
+        joined
+      )
+    ) {
+      return 'io-wait';
+    }
+    return 'active-cpu';
+  }
+
+  if (
+    /ThreadPoolExecutor\.getTask|ForkJoinPool\.awaitWork|TaskQueue\.take|ScheduledThreadPoolExecutor\$DelayedWorkQueue|BlockingQueue\.take|SynchronousQueue|Poller\.run|Acceptor\.run/i.test(
+      joined
+    )
+  ) {
+    return 'idle-worker';
+  }
+
+  if (state === 'TIMED_WAITING') {
+    if (/Thread\.sleep|TimeUnit\.sleep|DelayQueue|TimerThread|ScheduledExecutor|HouseKeeper/i.test(joined)) {
+      return 'sleeping';
+    }
+    if (!hasAppFrame && (poolCategory === 'http' || poolCategory === 'executor' || poolCategory === 'carrier')) {
+      return 'idle-worker';
+    }
+    return 'sleeping';
+  }
+
+  if (state === 'WAITING') {
+    if (!hasAppFrame && (poolCategory === 'http' || poolCategory === 'executor' || poolCategory === 'carrier' || poolCategory === 'scheduler')) {
+      return 'idle-worker';
+    }
+  }
+
+  return hasAppFrame ? 'sleeping' : 'jvm-daemon';
+}
+
 function buildRadarFromNormalizedThreads(
   threads: NormalizedRawThread[],
   opts: {
@@ -176,9 +314,13 @@ function buildRadarFromNormalizedThreads(
     TIMED_WAITING: 0,
     BLOCKED: 0,
   };
+  const activityCounts = new Map<ThreadActivityKind, number>();
   const groups = new Map<string, LiveThreadPoolGroup>();
   const contention: LockContentionEdge[] = [];
   const hotspotMap = new Map<string, ThreadStackHotspot>();
+  let httpTotal = 0;
+  let httpIdle = 0;
+  let carrierBlocked = 0;
 
   for (const t of threads) {
     const state = t.state || 'UNKNOWN';
@@ -186,6 +328,17 @@ function buildRadarFromNormalizedThreads(
 
     const topFrame = t.stackLines[0];
     const appFrame = t.stackLines.find((fr) => opts.appPackages.some((pkg) => pkg && fr.includes(pkg)));
+    const { poolName, category } = classifyPool(t.name);
+    const activity = classifyThreadActivity(state, category, t.stackLines, Boolean(appFrame));
+    activityCounts.set(activity, (activityCounts.get(activity) ?? 0) + 1);
+
+    if (category === 'http') {
+      httpTotal++;
+      if (activity === 'idle-worker') httpIdle++;
+    }
+    if (category === 'carrier' && (state === 'BLOCKED' || activity === 'lock-wait')) {
+      carrierBlocked++;
+    }
 
     const hotspotKeyFrame = appFrame || topFrame;
     if (hotspotKeyFrame) {
@@ -211,7 +364,6 @@ function buildRadarFromNormalizedThreads(
       });
     }
 
-    const { poolName, category } = classifyPool(t.name);
     let grp = groups.get(poolName);
     if (!grp) {
       grp = {
@@ -238,6 +390,8 @@ function buildRadarFromNormalizedThreads(
         id: t.id,
         name: t.name,
         state,
+        activity,
+        activityLabel: ACTIVITY_META[activity].label,
         daemon: t.daemon,
         lockName: t.lockName,
         lockOwnerName: t.lockOwnerName,
@@ -284,6 +438,113 @@ function buildRadarFromNormalizedThreads(
     }
   }
 
+  // Group top blocker owner threads
+  const blockerMap = new Map<string, ThreadBlockerSummary>();
+  for (const edge of contention) {
+    const cur = blockerMap.get(edge.ownerThread);
+    if (cur) {
+      cur.blockedCount++;
+    } else {
+      blockerMap.set(edge.ownerThread, {
+        ownerThread: edge.ownerThread,
+        blockedCount: 1,
+        lockName: edge.lockName,
+        appFrame: edge.appFrame,
+      });
+    }
+  }
+  const topBlockers = [...blockerMap.values()].sort((a, b) => b.blockedCount - a.blockedCount).slice(0, 5);
+
+  const totalCount = Math.max(1, threads.length);
+  const activities: ThreadActivityBucket[] = ([...activityCounts.entries()] as Array<[ThreadActivityKind, number]>)
+    .map(([kind, count]) => ({
+      kind,
+      label: ACTIVITY_META[kind].label,
+      count,
+      pct: Math.round((count / totalCount) * 100),
+      summary: ACTIVITY_META[kind].summary,
+    }))
+    .sort((a, b) => ACTIVITY_META[a.kind].rank - ACTIVITY_META[b.kind].rank);
+
+  const httpPoolUtilization =
+    httpTotal > 0
+      ? {
+          active: httpTotal - httpIdle,
+          idle: httpIdle,
+          total: httpTotal,
+          busyPct: Math.round(((httpTotal - httpIdle) / httpTotal) * 100),
+        }
+      : undefined;
+
+  // Build actionable diagnostics so users don't have to interpret raw counts manually
+  const diagnostics: ThreadDiagnosticFinding[] = [];
+  if (deadlocks.length > 0) {
+    diagnostics.push({
+      severity: 'critical',
+      title: `Deadlock cycle detected (${deadlocks.length})`,
+      detail: deadlocks.map((c) => c.join(' → ')).join(' | '),
+      actionFilterState: 'BLOCKED',
+    });
+  }
+  const dbWaitCount = activityCounts.get('db-pool-wait') ?? 0;
+  if (dbWaitCount > 0) {
+    diagnostics.push({
+      severity: dbWaitCount >= 3 ? 'critical' : 'warn',
+      title: `${dbWaitCount} thread${dbWaitCount === 1 ? '' : 's'} waiting for DB connections`,
+      detail: 'Threads are stalled inside HikariPool/DataSource getConnection() — check slow queries, connection leaks, or spring.datasource.hikari.maximum-pool-size.',
+      actionFilterActivity: 'db-pool-wait',
+    });
+  }
+  const lockWaitCount = activityCounts.get('lock-wait') ?? 0;
+  if (topBlockers.length > 0) {
+    const topB = topBlockers[0];
+    diagnostics.push({
+      severity: topB.blockedCount >= 3 ? 'critical' : 'warn',
+      title: `"${topB.ownerThread}" is blocking ${topB.blockedCount} thread${topB.blockedCount === 1 ? '' : 's'}`,
+      detail: `Holding monitor ${topB.lockName.split('.').pop() || topB.lockName}. Inspect this owner thread to relieve contention.`,
+      actionSearch: topB.ownerThread,
+      jumpFrame: topB.appFrame,
+    });
+  } else if (lockWaitCount > 0) {
+    diagnostics.push({
+      severity: lockWaitCount >= 3 ? 'warn' : 'ok',
+      title: `${lockWaitCount} thread${lockWaitCount === 1 ? '' : 's'} queued on ReentrantLock / AQS`,
+      detail: 'Hidden lock contention: these threads appear as WAITING (not BLOCKED) in raw JVM dumps.',
+      actionFilterActivity: 'lock-wait',
+    });
+  }
+  if (carrierBlocked > 0) {
+    diagnostics.push({
+      severity: 'warn',
+      title: `${carrierBlocked} Virtual Thread carrier${carrierBlocked === 1 ? '' : 's'} under lock contention`,
+      detail: 'Run a 6s JFR Pinning Trace to confirm if synchronized blocks are pinning JDK 21+ carrier threads.',
+      actionFilterActivity: 'lock-wait',
+    });
+  }
+  if (httpPoolUtilization && httpPoolUtilization.busyPct >= 75 && httpPoolUtilization.total >= 4) {
+    const ioCnt = activityCounts.get('io-wait') ?? 0;
+    const cpuCnt = activityCounts.get('active-cpu') ?? 0;
+    diagnostics.push({
+      severity: httpPoolUtilization.busyPct >= 90 ? 'critical' : 'warn',
+      title: `HTTP worker pool ${httpPoolUtilization.busyPct}% saturated (${httpPoolUtilization.active}/${httpPoolUtilization.total} busy)`,
+      detail:
+        ioCnt >= cpuCnt
+          ? `Mostly I/O-bound (${ioCnt} threads waiting on downstream network/DB I/O). Consider Virtual Threads or async clients.`
+          : `Mostly CPU-bound (${cpuCnt} threads active in app code). Inspect Top Stack Hotspots below.`,
+      actionFilterActivity: ioCnt >= cpuCnt ? 'io-wait' : 'active-cpu',
+    });
+  }
+  if (diagnostics.length === 0) {
+    const activeApp = activityCounts.get('active-cpu') ?? 0;
+    const ioCnt = activityCounts.get('io-wait') ?? 0;
+    const idleCnt = activityCounts.get('idle-worker') ?? 0;
+    diagnostics.push({
+      severity: 'ok',
+      title: 'Thread pools look healthy — no contention or deadlocks',
+      detail: `${activeApp} active CPU, ${ioCnt} network/DB I/O, ${idleCnt} idle pool workers ready for traffic.`,
+    });
+  }
+
   const hotStacks = [...hotspotMap.values()]
     .sort((a, b) => Number(b.isAppFrame) - Number(a.isAppFrame) || b.count - a.count)
     .slice(0, 8);
@@ -300,6 +561,10 @@ function buildRadarFromNormalizedThreads(
     contention,
     deadlocks,
     hotStacks,
+    activities,
+    diagnostics,
+    topBlockers,
+    httpPoolUtilization,
     metrics: opts.metrics ?? {},
   };
 }
@@ -969,6 +1234,21 @@ export function formatLiveThreadAiContext(
     lines.push(
       `Live Threads (${radar.fetchedAt}): total=${radar.totalThreads} [RUN=${st.RUNNABLE || 0}, WAIT=${st.WAITING || 0}, TIMED=${st.TIMED_WAITING || 0}, BLK=${st.BLOCKED || 0}]`
     );
+    if (radar.activities && radar.activities.length) {
+      lines.push(
+        `Activity Breakdown: ${radar.activities.map((a) => `${a.label}=${a.count} (${a.pct}%)`).join(' | ')}`
+      );
+    }
+    if (radar.httpPoolUtilization) {
+      const h = radar.httpPoolUtilization;
+      lines.push(`HTTP Pool Utilization: ${h.active}/${h.total} busy (${h.busyPct}%)`);
+    }
+    if (radar.diagnostics && radar.diagnostics.length) {
+      lines.push('Diagnostics:');
+      for (const d of radar.diagnostics) {
+        lines.push(`- [${d.severity.toUpperCase()}] ${d.title}: ${d.detail}`);
+      }
+    }
     const metricPairs = Object.entries(radar.metrics).map(([k, v]) => `${k}=${v}`);
     if (metricPairs.length) lines.push(`Metrics: ${metricPairs.join(', ')}`);
     const topPools = radar.pools
