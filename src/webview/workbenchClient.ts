@@ -1492,841 +1492,822 @@ const vscode = acquireVsCodeApi();
     }
   
     
-    // ==================== WORKSPACE: EXPERT JAVA CODE PANEL ====================
-    let javaTypeSearch = '';
-    let javaTypeFilter = 'all'; // 'all' | 'class' | 'interface' | 'record' | 'enum' | 'bean' | 'pojo' | 'exception' | 'test'
-    let javaTypeSort = 'name'; // 'name' | 'complexity' | 'loc' | 'methods' | 'fanIn' | 'fanOut'
-    let selectedJavaTypeFqn = '';
-    let javaHotspotSearch = '';
-    let javaHotspotHideTests = true;
-    let javaSmellSev = 'all'; // 'all' | 'error' | 'warn' | 'info'
-    let javaSmellCat = 'all';
-    let javaSmellSearch = '';
-    let javaPkgSearch = '';
+    // ==================== WORKSPACE: LIVE JVM RUNTIME INSPECTOR ====================
+    let latestJvm = null;
+    let jvmLoading = false;
+    let jvmFlagCategory = 'all'; // 'all' | 'gc' | 'memory' | 'jit' | 'threads' | 'diagnostics' | 'other'
+    let jvmFlagSearch = '';
+    let jvmPropSearch = '';
+    let jvmHistSearch = '';
+    let jvmClSearch = '';
+    let jvmCmdOutput = null; // { ok, commandId, pid, capturedAt, output, filePath, error }
+    let jvmCmdRunning = '';
 
-    function javaKindColor(kind) {
-      if (kind === 'interface') return 'var(--cyan)';
-      if (kind === 'record') return 'var(--purple)';
-      if (kind === 'enum') return 'var(--orange)';
-      if (kind === 'annotation') return 'var(--gold)';
-      return 'var(--blue)';
+    const JVM_JCMD_PRESETS = [
+      { id: 'GC.heap_info', label: 'GC.heap_info', desc: 'Live Heap & Metaspace layout' },
+      { id: 'VM.info', label: 'VM.info', desc: 'Full JVM, OS, CPU & container cgroups' },
+      { id: 'VM.metaspace', label: 'VM.metaspace', desc: 'Metaspace arenas & chunks' },
+      { id: 'VM.classloader_stats', label: 'VM.classloader_stats', desc: 'Loaded ClassLoaders' },
+      { id: 'Compiler.codecache', label: 'Compiler.codecache', desc: 'JIT CodeCache pools' },
+      { id: 'Compiler.queue', label: 'Compiler.queue', desc: 'Pending C1/C2 compile queue' },
+      { id: 'VM.native_memory', label: 'VM.native_memory', desc: 'Native Memory Tracking (NMT)' },
+      { id: 'VM.flags', label: 'VM.flags -all', desc: 'All ergonomic & set VM flags' },
+      { id: 'Thread.print', label: 'Thread.print -l', desc: 'Thread dump with locks' },
+      { id: 'GC.class_histogram', label: 'GC.class_histogram', desc: 'Live heap object histogram' },
+    ];
+
+    function formatJvmUptime(sec) {
+      if (sec === undefined || sec === null) return '—';
+      const s = Math.max(0, Math.floor(sec));
+      const d = Math.floor(s / 86400);
+      const h = Math.floor((s % 86400) / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      if (d > 0) return d + 'd ' + h + 'h ' + m + 'm';
+      if (h > 0) return h + 'h ' + m + 'm ' + r + 's';
+      if (m > 0) return m + 'm ' + r + 's';
+      return r + 's';
     }
 
-    function javaSevColor(sev) {
-      if (sev === 'error') return 'var(--red)';
-      if (sev === 'warn') return 'var(--orange)';
-      return 'var(--blue)';
+    function formatKb(kb) {
+      if (kb === undefined || kb === null) return '—';
+      if (kb >= 1024 * 1024) return (kb / (1024 * 1024)).toFixed(2) + ' GB';
+      if (kb >= 1024) return (kb / 1024).toFixed(1) + ' MB';
+      return kb + ' KB';
     }
 
-    function javaCcColor(cc) {
-      if (cc >= 15) return 'var(--red)';
-      if (cc >= 8) return 'var(--orange)';
-      return 'var(--green)';
+    function decodeJvmType(raw) {
+      const s = String(raw || '').trim();
+      let dims = 0;
+      let i = 0;
+      while (i < s.length && s[i] === '[') { dims++; i++; }
+      if (dims === 0) return s;
+      const rest = s.slice(i);
+      const suffix = '[]'.repeat(dims);
+      const prims = { B: 'byte', C: 'char', D: 'double', F: 'float', I: 'int', J: 'long', S: 'short', Z: 'boolean' };
+      if (rest.length === 1 && prims[rest]) return prims[rest] + suffix;
+      if (rest.startsWith('L') && rest.endsWith(';')) return rest.slice(1, -1) + suffix;
+      return s;
     }
 
-    function getFilteredJavaTypes(jm) {
-      const q = (javaTypeSearch || '').trim().toLowerCase();
-      const filtered = (jm.types || []).filter((t) => {
-        if (javaTypeFilter === 'class' && t.kind !== 'class') return false;
-        if (javaTypeFilter === 'interface' && t.kind !== 'interface') return false;
-        if (javaTypeFilter === 'record' && t.kind !== 'record') return false;
-        if (javaTypeFilter === 'enum' && t.kind !== 'enum') return false;
-        if (javaTypeFilter === 'bean' && !t.isSpringBean) return false;
-        if (javaTypeFilter === 'pojo' && (t.isSpringBean || t.isTest || t.kind === 'interface')) return false;
-        if (javaTypeFilter === 'exception' && !t.isException) return false;
-        if (javaTypeFilter === 'test' && !t.isTest) return false;
-        if (!q) return true;
-        const hay = [
-          t.name, t.fqn, t.packageName, t.kind,
-          ...(t.annotations || []), ...(t.extendsTypes || []), ...(t.implementsTypes || []),
-          ...(t.methods || []).map((m) => m.name),
-        ].join(' ').toLowerCase();
-        return hay.includes(q);
-      });
-
-      const sorted = [...filtered];
-      if (javaTypeSort === 'complexity') sorted.sort((a, b) => b.wmc - a.wmc || b.maxMethodCC - a.maxMethodCC);
-      else if (javaTypeSort === 'loc') sorted.sort((a, b) => b.loc - a.loc);
-      else if (javaTypeSort === 'methods') sorted.sort((a, b) => b.methods.length - a.methods.length);
-      else if (javaTypeSort === 'fanIn') sorted.sort((a, b) => b.fanIn - a.fanIn || b.fanOut - a.fanOut);
-      else if (javaTypeSort === 'fanOut') sorted.sort((a, b) => b.fanOut - a.fanOut || b.fanIn - a.fanIn);
-      else sorted.sort((a, b) => Number(a.isTest) - Number(b.isTest) || a.name.localeCompare(b.name));
-      return sorted;
+    function mkJvmMeterBar(pct, color) {
+      const track = document.createElement('div');
+      track.style.cssText = 'height:8px;border-radius:999px;background:color-mix(in srgb, var(--border) 60%, transparent);overflow:hidden;margin-top:6px;';
+      const fill = document.createElement('div');
+      const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+      fill.style.cssText = 'height:100%;width:' + clamped + '%;background:' + (color || (clamped >= 85 ? 'var(--red)' : clamped >= 70 ? 'var(--orange)' : 'var(--green)')) + ';transition:width 200ms ease;';
+      track.appendChild(fill);
+      return track;
     }
 
-    function getFilteredJavaSmells(jm) {
-      const q = (javaSmellSearch || '').trim().toLowerCase();
-      return (jm.smells || []).filter((s) => {
-        if (javaSmellSev !== 'all' && s.severity !== javaSmellSev) return false;
-        if (javaSmellCat !== 'all' && s.category !== javaSmellCat) return false;
-        if (!q) return true;
-        return (s.title + ' ' + s.detail + ' ' + s.className + ' ' + (s.memberName || '') + ' ' + s.category + ' ' + s.rule).toLowerCase().includes(q);
-      });
-    }
-
-    function openJavaTypeInPanel(fqnOrName) {
-      if (!vizState || !vizState.javaCode) return;
-      const jm = vizState.javaCode;
-      const match = (jm.types || []).find((t) => t.fqn === fqnOrName || t.name === fqnOrName);
-      if (match) {
-        selectedJavaTypeFqn = match.fqn;
-        javaTypeFilter = 'all';
-        subView.java = 'types';
-        if (activeSection !== 'java') selectSection('java', false, false);
-        else renderJavaWorkspace();
+    function mkJvmKpi(label, val, subText, color) {
+      const card = document.createElement('div');
+      card.className = 'metric-card';
+      const k = document.createElement('div');
+      k.className = 'k';
+      k.textContent = label;
+      const v = document.createElement('div');
+      v.className = 'v';
+      v.textContent = String(val);
+      if (color) v.style.color = color;
+      card.append(k, v);
+      if (subText) {
+        const sub = document.createElement('div');
+        sub.className = 'muted';
+        sub.style.cssText = 'font-size:11px;margin-top:3px;';
+        sub.textContent = subText;
+        card.appendChild(sub);
       }
+      return card;
+    }
+
+    function requestJvmRefresh() {
+      jvmLoading = true;
+      renderJavaWorkspace();
+      vscode.postMessage({ type: 'refreshJvm' });
     }
 
     function renderJavaWorkspace() {
-      if (!vizState || !vizState.javaCode) return;
-      const jm = vizState.javaCode;
-      const s = jm.summary;
-      const smellTotal = (jm.smells || []).length;
+      const validSubs = ['overview', 'memory', 'flags', 'runtime', 'jcmd'];
+      if (!validSubs.includes(subView.java)) subView.java = 'overview';
+
+      const j = latestJvm;
+      const pidTag = j && j.online && j.pid ? ' (PID ' + j.pid + ')' : '';
+      const flagCnt = j && j.flags ? j.flags.length : 0;
+      const clCnt = j && j.classLoaders ? j.classLoaders.length : 0;
 
       renderSubBar('java-sub-bar', 'java', [
-        { key: 'overview', label: 'Overview & Health (' + s.healthScore + '/100)' },
-        { key: 'types', label: 'Types & Hierarchy (' + s.typeCount + ')' },
-        { key: 'hotspots', label: 'Complexity & Hotspots (' + s.methodCount + ')' },
-        { key: 'smells', label: 'Java Audit (' + smellTotal + ')' },
-        { key: 'packages', label: 'Packages & Coupling (' + s.packageCount + ')' },
+        { key: 'overview', label: 'JVM Overview' + pidTag },
+        { key: 'memory', label: 'Heap, GC & Native Memory' },
+        { key: 'flags', label: 'Flags & System Props' + (flagCnt ? ' (' + flagCnt + ')' : '') },
+        { key: 'runtime', label: 'ClassLoaders & JIT' + (clCnt ? ' (' + clCnt + ')' : '') },
+        { key: 'jcmd', label: 'jcmd Console' },
       ]);
 
       const body = document.getElementById('java-body');
       if (!body) return;
       body.textContent = '';
 
-      if (s.fileCount === 0) {
-        const empty = document.createElement('div'); empty.className = 'card muted';
-        empty.textContent = 'No .java source files found in this workspace window.';
-        body.appendChild(empty);
+      // Top JVM Action & Identity Strip
+      const topCard = document.createElement('div');
+      topCard.className = 'card';
+      const topRow = document.createElement('div');
+      topRow.className = 'row';
+      topRow.style.justifyContent = 'space-between';
+
+      const idWrap = document.createElement('div');
+      idWrap.className = 'row';
+      if (j && j.online) {
+        idWrap.appendChild(makeStatusBadge('JVM ONLINE', 'ok'));
+        const meta = document.createElement('span');
+        meta.className = 'mono';
+        meta.style.fontWeight = '600';
+        meta.textContent =
+          (j.pid ? 'PID ' + j.pid : 'Actuator JVM') +
+          (j.jdkVersion ? ' • JDK ' + j.jdkVersion : '') +
+          (j.gcAlgorithm ? ' • ' + j.gcAlgorithm : '') +
+          (j.uptimeSec !== undefined ? ' • up ' + formatJvmUptime(j.uptimeSec) : '');
+        idWrap.appendChild(meta);
+        const srcBadge = document.createElement('span');
+        srcBadge.className = 'pill';
+        srcBadge.style.cursor = 'default';
+        srcBadge.textContent = j.source + ' @ ' + j.fetchedAt;
+        idWrap.appendChild(srcBadge);
+      } else {
+        idWrap.appendChild(makeStatusBadge(jvmLoading ? 'PROBING JVM…' : 'JVM OFFLINE', 'warn'));
+        const offlineNote = document.createElement('span');
+        offlineNote.className = 'muted';
+        const cfgJava = vizState && vizState.javaCode && vizState.javaCode.javaVersion ? ' (Project Java ' + vizState.javaCode.javaVersion + ')' : '';
+        offlineNote.textContent = 'No running JVM detected for this workspace window' + cfgJava;
+        idWrap.appendChild(offlineNote);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'row';
+      const refBtn = mkPill(jvmLoading ? 'Refreshing…' : '↻ Refresh JVM', () => requestJvmRefresh(), 'Re-query live JVM via jcmd and Actuator');
+      refBtn.className = 'primary';
+      actions.appendChild(refBtn);
+
+      if (j && j.online) {
+        actions.appendChild(
+          mkPill('Heap Histogram', () => {
+            subView.java = 'memory';
+            vscode.postMessage({ type: 'captureHistogram' });
+            renderJavaWorkspace();
+          }, 'Run jcmd GC.class_histogram')
+        );
+        actions.appendChild(
+          mkPill('Run GC', () => vscode.postMessage({ type: 'triggerJvmGc' }), 'Trigger jcmd GC.run (confirmation required)')
+        );
+        actions.appendChild(
+          mkPill('Live Threads →', () => {
+            subView.concurrency = 'live';
+            selectSection('concurrency', false, false);
+          }, 'Inspect live threads, virtual threads, and JFR pinning')
+        );
+      } else {
+        actions.appendChild(
+          mkPill('▶ Start Spring App', () => vscode.postMessage({ type: 'runSpringApp' }), 'Launch Spring Boot application in this workspace')
+        );
+      }
+
+      topRow.append(idWrap, actions);
+      topCard.appendChild(topRow);
+      if (j && j.online && (j.vmName || j.javaCommand)) {
+        const subLine = document.createElement('div');
+        subLine.className = 'muted mono';
+        subLine.style.cssText = 'margin-top:6px;font-size:11.5px;';
+        subLine.textContent = [j.vmName, j.vmVendor, j.javaCommand ? 'Main: ' + j.javaCommand : ''].filter(Boolean).join('  •  ');
+        topCard.appendChild(subLine);
+      }
+      body.appendChild(topCard);
+
+      if (!j || !j.online) {
+        const emptyCard = document.createElement('div');
+        emptyCard.className = 'card stack';
+        const h = document.createElement('h3');
+        h.textContent = 'Live JVM Runtime Inspector';
+        const p = document.createElement('p');
+        p.className = 'muted';
+        p.textContent =
+          (j && j.error) ||
+          'Start your Spring Boot application in this workspace (terminal, debugger, or Services sidebar), then click Refresh JVM to inspect live Heap/Metaspace regions, GC pauses, Heap Class Histogram, Native Memory (NMT), VM Flags, System Properties, ClassLoaders, JIT CodeCache, and interactive jcmd diagnostics.';
+        emptyCard.append(h, p);
+        body.appendChild(emptyCard);
         return;
       }
 
       if (subView.java === 'overview') {
-        renderJavaOverview(body, jm);
-      } else if (subView.java === 'types') {
-        renderJavaTypesExplorer(body, jm);
-      } else if (subView.java === 'hotspots') {
-        renderJavaHotspots(body, jm);
-      } else if (subView.java === 'smells') {
-        renderJavaSmells(body, jm);
-      } else if (subView.java === 'packages') {
-        renderJavaPackages(body, jm);
+        renderJvmOverview(body, j);
+      } else if (subView.java === 'memory') {
+        renderJvmMemory(body, j);
+      } else if (subView.java === 'flags') {
+        renderJvmFlagsAndProps(body, j);
+      } else if (subView.java === 'runtime') {
+        renderJvmRuntime(body, j);
+      } else if (subView.java === 'jcmd') {
+        renderJvmJcmdConsole(body, j);
       }
     }
 
-    function renderJavaOverview(body, jm) {
-      const s = jm.summary;
-      const mj = jm.modernJava;
+    function renderJvmOverview(body, j) {
+      const mp = j.memoryPulse;
+      const heapRegion = (j.heapRegions || []).find((r) => !/metaspace|class space/i.test(r.name));
+      const metaRegion = (j.heapRegions || []).find((r) => /metaspace/i.test(r.name));
 
-      // 1. KPI Metric Strip
+      const heapUsedLabel = mp
+        ? mp.heapUsedMb + ' / ' + mp.heapMaxMb + ' MB'
+        : heapRegion && heapRegion.usedKb !== undefined
+          ? formatKb(heapRegion.usedKb) + (j.maxHeapFlagMb ? ' / ' + j.maxHeapFlagMb + ' MB' : '')
+          : '—';
+      const heapPct = mp
+        ? mp.heapPct
+        : heapRegion && heapRegion.usedKb && j.maxHeapFlagMb
+          ? Math.round((heapRegion.usedKb / (j.maxHeapFlagMb * 1024)) * 100)
+          : undefined;
+      const metaLabel = mp
+        ? mp.nonHeapUsedMb + ' MB'
+        : metaRegion && metaRegion.usedKb !== undefined
+          ? formatKb(metaRegion.usedKb)
+          : '—';
+
       const kpiGrid = document.createElement('div');
       kpiGrid.className = 'metrics-grid';
-      const mkKpi = (label, val, color) => {
-        const c = document.createElement('div'); c.className = 'metric-card';
-        const k = document.createElement('div'); k.className = 'k'; k.textContent = label;
-        const v = document.createElement('div'); v.className = 'v'; v.textContent = val;
-        if (color) v.style.color = color;
-        c.append(k, v);
-        return c;
-      };
-      kpiGrid.append(
-        mkKpi('Code Health', s.healthScore + ' / 100', s.healthScore >= 80 ? 'var(--green)' : s.healthScore >= 60 ? 'var(--orange)' : 'var(--red)'),
-        mkKpi('Java Version', jm.javaVersion || 'Auto', 'var(--blue)'),
-        mkKpi('Java Files', s.mainFileCount + ' main / ' + s.testFileCount + ' test'),
-        mkKpi('Types', s.typeCount + ' (' + s.classCount + 'c · ' + s.interfaceCount + 'i · ' + s.recordCount + 'r · ' + s.enumCount + 'e)'),
-        mkKpi('Methods', String(s.methodCount)),
-        mkKpi('Code LOC', s.codeLoc.toLocaleString() + ' / ' + s.totalLoc.toLocaleString()),
-        mkKpi('Avg Method CC', String(s.avgComplexity), javaCcColor(s.avgComplexity)),
-        mkKpi('Pkg Cycles', String(s.packageCycleCount), s.packageCycleCount > 0 ? 'var(--red)' : 'var(--green)')
+
+      const heapCard = mkJvmKpi(
+        'Heap Memory',
+        heapUsedLabel,
+        heapPct !== undefined ? heapPct + '% used' + (mp ? ' • committed ' + mp.heapCommittedMb + ' MB' : '') : (j.maxHeapFlagMb ? '-Xmx ' + j.maxHeapFlagMb + ' MB' : 'Live via jcmd'),
+        heapPct !== undefined && heapPct >= 85 ? 'var(--red)' : heapPct !== undefined && heapPct >= 70 ? 'var(--orange)' : 'var(--green)'
       );
+      if (heapPct !== undefined) heapCard.appendChild(mkJvmMeterBar(heapPct));
+      kpiGrid.appendChild(heapCard);
+
+      kpiGrid.appendChild(
+        mkJvmKpi(
+          'Non-Heap / Metaspace',
+          metaLabel,
+          metaRegion && metaRegion.committedKb ? 'committed ' + formatKb(metaRegion.committedKb) : 'Metaspace + CodeCache',
+          'var(--purple)'
+        )
+      );
+
+      kpiGrid.appendChild(
+        mkJvmKpi(
+          'Process CPU',
+          mp && mp.processCpuPct !== undefined ? mp.processCpuPct + '%' : '—',
+          mp && mp.systemCpuPct !== undefined ? 'System CPU: ' + mp.systemCpuPct + '%' : 'Expose Actuator /metrics for CPU',
+          mp && mp.processCpuPct >= 80 ? 'var(--red)' : 'var(--cyan)'
+        )
+      );
+
+      kpiGrid.appendChild(
+        mkJvmKpi(
+          'GC (' + (j.gcAlgorithm || 'Default') + ')',
+          mp && mp.gcPauseCount !== undefined ? mp.gcPauseCount + ' pauses' : (j.gcAlgorithm || 'Active'),
+          mp && mp.gcPauseMaxMs !== undefined ? 'max ' + mp.gcPauseMaxMs + ' ms • total ' + (mp.gcPauseTotalSec || 0) + 's' : 'Inspect Heap & GC tab for details',
+          mp && mp.gcPauseMaxMs >= 200 ? 'var(--orange)' : 'var(--blue)'
+        )
+      );
+
+      kpiGrid.appendChild(
+        mkJvmKpi(
+          'Live Threads',
+          j.liveThreadCount !== undefined ? String(j.liveThreadCount) : '—',
+          j.daemonThreadCount !== undefined ? j.daemonThreadCount + ' daemon • peak ' + (j.peakThreadCount ?? '?') : 'Open Concurrency → Live Threads',
+          'var(--gold)'
+        )
+      );
+
+      kpiGrid.appendChild(
+        mkJvmKpi(
+          'Loaded Classes',
+          j.totalLoadedClasses !== undefined ? j.totalLoadedClasses.toLocaleString() : '—',
+          (j.classLoaders ? j.classLoaders.length + ' ClassLoaders' : '') + (j.unloadedClasses ? ' • ' + j.unloadedClasses + ' unloaded' : ''),
+          'var(--blue)'
+        )
+      );
+
       body.appendChild(kpiGrid);
 
-      // 2. Package Cycle Alert Banner (if any)
-      if (jm.packageCycles && jm.packageCycles.length > 0) {
-        const alertCard = document.createElement('div');
-        alertCard.className = 'callout warn';
-        const h = document.createElement('strong');
-        h.textContent = 'Circular Package Dependencies Detected (' + jm.packageCycles.length + ')';
-        const ul = document.createElement('div'); ul.className = 'stack'; ul.style.marginTop = '6px';
-        for (const cyc of jm.packageCycles.slice(0, 4)) {
-          const row = document.createElement('div'); row.className = 'row'; row.style.justifyContent = 'space-between';
-          const pathTxt = document.createElement('span'); pathTxt.className = 'mono';
-          pathTxt.textContent = cyc.packages.map((p) => p.split('.').slice(-2).join('.')).join(' → ');
-          pathTxt.title = cyc.packages.join(' → ');
-          row.appendChild(pathTxt);
-          if (cyc.sampleImport) {
-            const btn = mkPill('Jump to ' + cyc.sampleImport.fileName + ':' + (cyc.sampleImport.line + 1), () => {
-              vscode.postMessage({ type: 'jump', uri: cyc.sampleImport.uri, line: cyc.sampleImport.line });
-            });
-            row.appendChild(btn);
-          }
-          ul.appendChild(row);
-        }
-        alertCard.append(h, ul);
-        body.appendChild(alertCard);
-      }
+      // Heap Regions + CodeCache side-by-side cards
+      if (j.heapRegions && j.heapRegions.length > 0) {
+        const regCard = document.createElement('div');
+        regCard.className = 'card';
+        const rh = document.createElement('div');
+        rh.className = 'row';
+        rh.style.justifyContent = 'space-between';
+        const rt = document.createElement('h3');
+        rt.textContent = 'Live Heap & Metaspace Layout (GC.heap_info)';
+        rh.append(rt, mkPill('Heap & GC Details →', () => { subView.java = 'memory'; renderJavaWorkspace(); }));
+        regCard.appendChild(rh);
 
-      // 3. Modern Java Language Adoption Card
-      const modCard = document.createElement('div'); modCard.className = 'card';
-      const modH = document.createElement('h2'); modH.textContent = 'Modern Java Feature Adoption (This Window)';
-      modCard.appendChild(modH);
-      const pillRow = document.createElement('div'); pillRow.className = 'pill-wrap';
-      [
-        ['Records', mj.records, 'var(--purple)'],
-        ['Sealed Types', mj.sealedTypes, 'var(--cyan)'],
-        ['Switch Expressions (->)', mj.switchExpressions, 'var(--blue)'],
-        ['Pattern instanceof', mj.patternMatchingInstanceof, 'var(--blue)'],
-        ['Text Blocks (""")', mj.textBlocks, 'var(--green)'],
-        ['Local var', mj.varUsage, 'var(--green)'],
-        ['Optional', mj.optionalUsage, 'var(--cyan)'],
-        ['Stream Pipelines', mj.streamPipelines, 'var(--green)'],
-        ['Lambdas', mj.lambdas, 'var(--slate)'],
-        ['try-with-resources', mj.tryWithResources, 'var(--green)'],
-        ['Virtual Threads', mj.virtualThreads, 'var(--orange)'],
-      ].forEach(([lbl, cnt, col]) => {
-        pillRow.appendChild(mkBadge(lbl + ': ' + cnt, cnt > 0 ? col : 'var(--muted)'));
-      });
-      modCard.appendChild(pillRow);
-      body.appendChild(modCard);
-
-      // 4. Two-Column Expert Highlights: Top Complex Methods & Highest Blast-Radius Types
-      const twoCol = document.createElement('div'); twoCol.className = 'java-two-col';
-
-      // Left: Top Complex Methods
-      const leftCard = document.createElement('div'); leftCard.className = 'card';
-      const lh = document.createElement('div'); lh.className = 'row'; lh.style.justifyContent = 'space-between'; lh.style.marginBottom = '8px';
-      const lt = document.createElement('h2'); lt.style.margin = '0'; lt.textContent = 'Top Complexity Hotspots (Main Code)';
-      const moreHotBtn = mkPill('All Hotspots →', () => { subView.java = 'hotspots'; renderJavaWorkspace(); });
-      lh.append(lt, moreHotBtn);
-      leftCard.appendChild(lh);
-
-      const mainHot = (jm.hotMethods || []).filter((m) => !m.isTest).slice(0, 8);
-      if (mainHot.length === 0) {
-        const p = document.createElement('div'); p.className = 'muted'; p.textContent = 'No methods found in src/main.';
-        leftCard.appendChild(p);
-      } else {
-        leftCard.appendChild(mkResponsiveTable('Top complex Java methods', ['Method', 'CC', 'Depth', 'LOC'], (tb, headers) => {
-          for (const m of mainHot) {
-            const tr = document.createElement('tr'); tr.style.cursor = 'pointer';
-            tr.addEventListener('click', () => vscode.postMessage({ type: 'jump', uri: m.uri, line: m.line }));
-            const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono';
-            c1.textContent = m.className + '.' + m.methodName + '()';
-            const c2 = document.createElement('td'); c2.dataset.label = headers[1];
-            c2.appendChild(mkBadge(String(m.cyclomaticComplexity), javaCcColor(m.cyclomaticComplexity)));
-            const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = String(m.maxNestingDepth);
-            const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.textContent = String(m.loc);
-            tr.append(c1, c2, c3, c4); tb.appendChild(tr);
-          }
-        }));
-      }
-
-      // Right: Highest Blast-Radius Types (Fan-In) & Audit Summary
-      const rightCard = document.createElement('div'); rightCard.className = 'card';
-      const rh = document.createElement('div'); rh.className = 'row'; rh.style.justifyContent = 'space-between'; rh.style.marginBottom = '8px';
-      const rt = document.createElement('h2'); rt.style.margin = '0'; rt.textContent = 'Highest Blast-Radius Types (Fan-In)';
-      const moreTypeBtn = mkPill('Type Explorer →', () => { javaTypeSort = 'fanIn'; subView.java = 'types'; renderJavaWorkspace(); });
-      rh.append(rt, moreTypeBtn);
-      rightCard.appendChild(rh);
-
-      const topBlast = [...(jm.types || [])].filter((t) => !t.isTest).sort((a, b) => b.fanIn - a.fanIn || b.wmc - a.wmc).slice(0, 8);
-      if (topBlast.length === 0) {
-        const p = document.createElement('div'); p.className = 'muted'; p.textContent = 'No main types found.';
-        rightCard.appendChild(p);
-      } else {
-        rightCard.appendChild(mkResponsiveTable('Highest blast radius Java types', ['Type', 'Kind', 'Used By', 'Deps'], (tb, headers) => {
-          for (const t of topBlast) {
-            const tr = document.createElement('tr'); tr.style.cursor = 'pointer';
-            tr.addEventListener('click', () => openJavaTypeInPanel(t.fqn));
-            const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.textContent = t.name;
-            const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.appendChild(mkBadge(t.kind, javaKindColor(t.kind)));
-            const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = t.fanIn + ' types';
-            const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.textContent = String(t.fanOut);
-            tr.append(c1, c2, c3, c4); tb.appendChild(tr);
-          }
-        }));
-      }
-
-      twoCol.append(leftCard, rightCard);
-      body.appendChild(twoCol);
-
-      // 5. Audit Summary Strip
-      const auditCard = document.createElement('div'); auditCard.className = 'card';
-      const ah = document.createElement('div'); ah.className = 'row'; ah.style.justifyContent = 'space-between'; ah.style.marginBottom = '6px';
-      const at = document.createElement('h2'); at.style.margin = '0'; at.textContent = 'Java Craftsmanship & Bug Audit Summary';
-      const openAuditBtn = mkPill('Inspect All Findings →', () => { subView.java = 'smells'; renderJavaWorkspace(); });
-      ah.append(at, openAuditBtn);
-      auditCard.appendChild(ah);
-
-      const sevRow = document.createElement('div'); sevRow.className = 'pill-wrap';
-      sevRow.append(
-        mkBadge('Errors: ' + s.errorSmells, s.errorSmells > 0 ? 'var(--red)' : 'var(--green)'),
-        mkBadge('Warnings: ' + s.warnSmells, s.warnSmells > 0 ? 'var(--orange)' : 'var(--green)'),
-        mkBadge('Info / Modernization: ' + s.infoSmells, 'var(--blue)')
-      );
-      auditCard.appendChild(sevRow);
-
-      const topSmells = (jm.smells || []).slice(0, 5);
-      if (topSmells.length > 0) {
-        const list = document.createElement('div'); list.className = 'stack'; list.style.marginTop = '8px';
-        for (const sm of topSmells) {
-          const item = document.createElement('div'); item.className = 'java-smell-mini';
-          item.style.cursor = 'pointer';
-          item.addEventListener('click', () => vscode.postMessage({ type: 'jump', uri: sm.uri, line: sm.line }));
-          item.append(
-            mkBadge(sm.severity.toUpperCase(), javaSevColor(sm.severity)),
-            mkBadge(sm.category, 'var(--slate)'),
-            Object.assign(document.createElement('span'), { textContent: sm.title }),
-            Object.assign(document.createElement('span'), { className: 'muted mono', textContent: sm.fileName + ':' + (sm.line + 1) })
-          );
-          list.appendChild(item);
-        }
-        auditCard.appendChild(list);
-      } else {
-        const clean = document.createElement('div'); clean.className = 'muted'; clean.style.marginTop = '6px';
-        clean.textContent = 'No Java code smells or concurrency traps detected in this workspace.';
-        auditCard.appendChild(clean);
-      }
-      body.appendChild(auditCard);
-    }
-
-    function renderJavaTypesExplorer(body, jm) {
-      const bar = document.createElement('div'); bar.className = 'row'; bar.style.flexWrap = 'wrap'; bar.style.gap = '6px';
-      const searchIn = document.createElement('input');
-      searchIn.type = 'search'; searchIn.style.flex = '1'; searchIn.style.minWidth = '200px';
-      searchIn.placeholder = 'Search Java types, annotations, methods, superclasses...';
-      searchIn.value = javaTypeSearch;
-
-      const sortSel = document.createElement('select');
-      sortSel.setAttribute('aria-label', 'Sort Java types');
-      [
-        ['name', 'Sort: Name'],
-        ['complexity', 'Sort: Complexity (WMC)'],
-        ['loc', 'Sort: LOC'],
-        ['methods', 'Sort: Method Count'],
-        ['fanIn', 'Sort: Fan-In (Blast Radius)'],
-        ['fanOut', 'Sort: Fan-Out (Coupling)'],
-      ].forEach(([val, lbl]) => {
-        const opt = document.createElement('option'); opt.value = val; opt.textContent = lbl;
-        if (javaTypeSort === val) opt.selected = true;
-        sortSel.appendChild(opt);
-      });
-      sortSel.addEventListener('change', () => { javaTypeSort = sortSel.value; renderJavaTypesListAndDetail(); });
-
-      bar.append(searchIn, sortSel);
-      body.appendChild(bar);
-
-      const filterPills = document.createElement('div'); filterPills.className = 'sub-pills';
-      [
-        ['all', 'All'],
-        ['class', 'Classes'],
-        ['interface', 'Interfaces'],
-        ['record', 'Records'],
-        ['enum', 'Enums'],
-        ['bean', 'Spring Beans'],
-        ['pojo', 'Plain Java'],
-        ['exception', 'Exceptions'],
-        ['test', 'Tests'],
-      ].forEach(([key, lbl]) => {
-        const b = document.createElement('button'); b.type = 'button'; b.textContent = lbl;
-        if (javaTypeFilter === key) b.className = 'active';
-        b.addEventListener('click', () => {
-          javaTypeFilter = key;
-          renderJavaWorkspace();
-        });
-        filterPills.appendChild(b);
-      });
-      body.appendChild(filterPills);
-
-      const split = document.createElement('div'); split.className = 'java-master-detail';
-      const listPane = document.createElement('div'); listPane.className = 'card java-type-list';
-      const detailPane = document.createElement('div'); detailPane.className = 'card java-type-detail';
-      split.append(listPane, detailPane);
-      body.appendChild(split);
-
-      const typeByFqn = new Map((jm.types || []).map((t) => [t.fqn, t]));
-
-      const renderDetail = (t) => {
-        detailPane.textContent = '';
-        if (!t) {
-          detailPane.appendChild(Object.assign(document.createElement('div'), { className: 'muted', textContent: 'Select a Java type on the left to inspect its full hierarchy, members, complexity, and cross-references.' }));
-          return;
-        }
-
-        // Header + Jump
-        const head = document.createElement('div'); head.className = 'row'; head.style.justifyContent = 'space-between'; head.style.flexWrap = 'wrap';
-        const titleWrap = document.createElement('div');
-        const h3 = document.createElement('h3'); h3.className = 'mono';
-        h3.textContent = t.name + (t.typeParams || '');
-        const pkg = document.createElement('div'); pkg.className = 'muted mono'; pkg.style.fontSize = '0.84em';
-        pkg.textContent = (t.packageName || '(default package)') + ' • ' + t.fileName + ':' + (t.line + 1) + ' (' + t.loc + ' LOC)';
-        titleWrap.append(h3, pkg);
-
-        const jumpBtn = document.createElement('button'); jumpBtn.type = 'button'; jumpBtn.className = 'primary';
-        jumpBtn.textContent = 'Open Source →';
-        jumpBtn.addEventListener('click', () => vscode.postMessage({ type: 'jump', uri: t.uri, line: t.line }));
-        head.append(titleWrap, jumpBtn);
-        detailPane.appendChild(head);
-
-        // Badges row
-        const badges = document.createElement('div'); badges.className = 'pill-wrap'; badges.style.margin = '8px 0';
-        badges.appendChild(mkBadge(t.visibility + ' ' + (t.modifiers.length ? t.modifiers.join(' ') + ' ' : '') + t.kind, javaKindColor(t.kind)));
-        if (t.springStereotype) badges.appendChild(mkBadge('@' + t.springStereotype, 'var(--green)'));
-        if (t.isTest) badges.appendChild(mkBadge('TEST', 'var(--slate)'));
-        if (t.isException) badges.appendChild(mkBadge('EXCEPTION', 'var(--red)'));
-        badges.appendChild(mkBadge('WMC: ' + t.wmc, javaCcColor(t.maxMethodCC)));
-        badges.appendChild(mkBadge('Fan-In: ' + t.fanIn, 'var(--blue)'));
-        badges.appendChild(mkBadge('Fan-Out: ' + t.fanOut, 'var(--cyan)'));
-        if (t.mutableInstanceFieldCount > 0) badges.appendChild(mkBadge('Mutable Fields: ' + t.mutableInstanceFieldCount, 'var(--orange)'));
-        for (const ann of (t.annotations || []).slice(0, 8)) {
-          badges.appendChild(mkBadge('@' + ann, 'var(--purple)'));
-        }
-        detailPane.appendChild(badges);
-
-        // Type Hierarchy (Ancestors + Implementations/Subtypes)
-        if (t.extendsTypes.length || t.implementsTypes.length || t.permitsTypes.length || t.subTypes.length) {
-          const hSec = document.createElement('div'); hSec.className = 'java-detail-section';
-          const hh = document.createElement('h4'); hh.textContent = 'Type Hierarchy';
-          hSec.appendChild(hh);
-          const addRelRow = (label, list) => {
-            if (!list || !list.length) return;
-            const r = document.createElement('div'); r.className = 'pill-wrap'; r.style.marginBottom = '4px';
-            r.appendChild(Object.assign(document.createElement('span'), { className: 'muted', textContent: label + ':' }));
-            for (const item of list) {
-              const target = typeByFqn.get(item) || (jm.types || []).find((x) => x.name === item);
-              const simple = item.split('.').pop() || item;
-              if (target) {
-                r.appendChild(mkPill(simple, () => { selectedJavaTypeFqn = target.fqn; renderJavaTypesListAndDetail(); }, target.fqn));
-              } else {
-                r.appendChild(mkBadge(simple, 'var(--slate)'));
-              }
-            }
-            hSec.appendChild(r);
-          };
-          addRelRow('extends', t.extendsTypes);
-          addRelRow('implements', t.implementsTypes);
-          addRelRow('permits', t.permitsTypes);
-          addRelRow('subtypes / impls (' + t.subTypes.length + ')', t.subTypes);
-          detailPane.appendChild(hSec);
-        }
-
-        // Fields
-        if (t.fields && t.fields.length > 0) {
-          const fSec = document.createElement('div'); fSec.className = 'java-detail-section';
-          const fh = document.createElement('h4'); fh.textContent = 'Fields (' + t.fields.length + ')';
-          fSec.appendChild(fh);
-          fSec.appendChild(mkResponsiveTable('Fields of ' + t.name, ['Field', 'Type', 'Flags'], (tb, headers) => {
-            for (const f of t.fields) {
-              const tr = document.createElement('tr'); tr.style.cursor = 'pointer';
-              tr.addEventListener('click', () => vscode.postMessage({ type: 'jump', uri: t.uri, line: f.line }));
-              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.textContent = f.name;
-              const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.className = 'mono muted'; c2.textContent = f.type;
-              const c3 = document.createElement('td'); c3.dataset.label = headers[2];
-              const flags = [];
-              if (f.isStatic) flags.push('static');
-              if (f.isFinal) flags.push('final');
-              if (f.isVolatile) flags.push('volatile');
-              if (f.isInjected) flags.push('DI');
-              if (!f.isStatic && !f.isFinal && !f.isInjected) flags.push('mutable');
-              c3.textContent = flags.join(', ') || f.visibility;
-              tr.append(c1, c2, c3); tb.appendChild(tr);
-            }
-          }));
-          detailPane.appendChild(fSec);
-        }
-
-        // Methods & Constructors with Complexity
-        if (t.methods && t.methods.length > 0) {
-          const mSec = document.createElement('div'); mSec.className = 'java-detail-section';
-          const mh = document.createElement('h4'); mh.textContent = 'Methods & Constructors (' + t.methods.length + ')';
-          mSec.appendChild(mh);
-          mSec.appendChild(mkResponsiveTable('Methods of ' + t.name, ['Signature', 'Returns', 'CC', 'Depth', 'LOC'], (tb, headers) => {
-            for (const m of t.methods) {
-              const tr = document.createElement('tr'); tr.style.cursor = 'pointer';
-              tr.addEventListener('click', () => vscode.postMessage({ type: 'jump', uri: t.uri, line: m.line }));
-              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono';
-              const prefix = (m.isSynchronized ? '🔒 ' : '') + (m.isStatic ? 'static ' : '');
-              c1.textContent = prefix + m.name + '(' + m.paramsSummary + ')';
-              const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.className = 'mono muted'; c2.textContent = m.isConstructor ? 'ctor' : m.returnType;
-              const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.appendChild(mkBadge(String(m.cyclomaticComplexity), javaCcColor(m.cyclomaticComplexity)));
-              const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.textContent = String(m.maxNestingDepth);
-              const c5 = document.createElement('td'); c5.dataset.label = headers[4]; c5.textContent = String(m.loc);
-              tr.append(c1, c2, c3, c4, c5); tb.appendChild(tr);
-            }
-          }));
-          detailPane.appendChild(mSec);
-        }
-
-        // Cross-references (Depends On / Used By)
-        if (t.usedBy.length || t.dependsOn.length) {
-          const xSec = document.createElement('div'); xSec.className = 'java-detail-section';
-          const xh = document.createElement('h4'); xh.textContent = 'Workspace Cross-References';
-          xSec.appendChild(xh);
-          const mkRefList = (lbl, refs) => {
-            if (!refs.length) return;
-            const r = document.createElement('div'); r.className = 'pill-wrap'; r.style.marginBottom = '6px';
-            r.appendChild(Object.assign(document.createElement('span'), { className: 'muted', textContent: lbl + ' (' + refs.length + '):' }));
-            for (const refFqn of refs.slice(0, 24)) {
-              const target = typeByFqn.get(refFqn);
-              const simple = refFqn.split('.').pop() || refFqn;
-              r.appendChild(mkPill(simple, () => {
-                if (target) { selectedJavaTypeFqn = target.fqn; renderJavaTypesListAndDetail(); }
-              }, refFqn));
-            }
-            xSec.appendChild(r);
-          };
-          mkRefList('Used By (Blast Radius)', t.usedBy);
-          mkRefList('Depends On', t.dependsOn);
-          detailPane.appendChild(xSec);
-        }
-      };
-
-      const renderJavaTypesListAndDetail = () => {
-        listPane.textContent = '';
-        const list = getFilteredJavaTypes(jm);
-        const hdr = document.createElement('div'); hdr.className = 'muted'; hdr.style.fontSize = '0.82em'; hdr.style.marginBottom = '6px';
-        hdr.textContent = list.length + ' type' + (list.length === 1 ? '' : 's');
-        listPane.appendChild(hdr);
-
-        if (list.length === 0) {
-          listPane.appendChild(Object.assign(document.createElement('div'), { className: 'muted', textContent: 'No matching Java types.' }));
-          renderDetail(null);
-          return;
-        }
-
-        let selected = list.find((x) => x.fqn === selectedJavaTypeFqn);
-        if (!selected) {
-          selected = list[0];
-          selectedJavaTypeFqn = selected.fqn;
-        }
-
-        for (const t of list.slice(0, 200)) {
-          const item = document.createElement('button');
-          item.type = 'button';
-          item.className = 'java-type-row' + (t.fqn === selected.fqn ? ' is-selected' : '');
-          const top = document.createElement('div'); top.className = 'row'; top.style.justifyContent = 'space-between'; top.style.width = '100%';
-          const nm = document.createElement('span'); nm.className = 'mono'; nm.style.fontWeight = '600'; nm.textContent = t.name;
-          top.append(nm, mkBadge(t.kind, javaKindColor(t.kind)));
-          const meta = document.createElement('div'); meta.className = 'muted mono'; meta.style.fontSize = '0.78em';
-          meta.textContent = (t.packageName ? t.packageName.split('.').slice(-2).join('.') + ' • ' : '') + t.methods.length + 'm • WMC ' + t.wmc + ' • in:' + t.fanIn + '/out:' + t.fanOut;
-          item.append(top, meta);
-          item.addEventListener('click', () => {
-            selectedJavaTypeFqn = t.fqn;
-            renderJavaTypesListAndDetail();
-          });
-          item.addEventListener('dblclick', () => vscode.postMessage({ type: 'jump', uri: t.uri, line: t.line }));
-          listPane.appendChild(item);
-        }
-
-        renderDetail(selected);
-      };
-
-      searchIn.addEventListener('input', () => {
-        javaTypeSearch = searchIn.value;
-        renderJavaTypesListAndDetail();
-      });
-      renderJavaTypesListAndDetail();
-    }
-
-    function renderJavaHotspots(body, jm) {
-      const ctrl = document.createElement('div'); ctrl.className = 'row'; ctrl.style.flexWrap = 'wrap';
-      const searchIn = document.createElement('input');
-      searchIn.type = 'search'; searchIn.style.flex = '1'; searchIn.style.minWidth = '200px';
-      searchIn.placeholder = 'Filter methods by class or method name...';
-      searchIn.value = javaHotspotSearch;
-      const hideTestBtn = document.createElement('button'); hideTestBtn.type = 'button'; hideTestBtn.className = 'chip';
-      hideTestBtn.setAttribute('aria-pressed', String(javaHotspotHideTests));
-      hideTestBtn.textContent = 'Hide Test Methods';
-      hideTestBtn.addEventListener('click', () => {
-        javaHotspotHideTests = !javaHotspotHideTests;
-        hideTestBtn.setAttribute('aria-pressed', String(javaHotspotHideTests));
-        drawHotspots();
-      });
-      ctrl.append(searchIn, hideTestBtn);
-      body.appendChild(ctrl);
-
-      const host = document.createElement('div'); host.className = 'stack';
-      body.appendChild(host);
-
-      const drawHotspots = () => {
-        host.textContent = '';
-        const q = (javaHotspotSearch || '').trim().toLowerCase();
-        const methods = (jm.hotMethods || []).filter((m) => {
-          if (javaHotspotHideTests && m.isTest) return false;
-          if (!q) return true;
-          return (m.className + '.' + m.methodName + ' ' + m.returnType).toLowerCase().includes(q);
-        });
-
-        const mCard = document.createElement('div'); mCard.className = 'card';
-        const mh = document.createElement('h2'); mh.textContent = 'Method Cyclomatic Complexity & Nesting Depth (' + methods.length + ' shown)';
-        mCard.appendChild(mh);
-        mCard.appendChild(mkResponsiveTable('Method complexity hotspots', ['Method', 'CC', 'Max Depth', 'Params', 'LOC', 'Risk'], (tb, headers) => {
-          methods.slice(0, 60).forEach((m, idx) => {
-            const tr = document.createElement('tr'); tr.style.cursor = 'pointer';
-            if (idx >= 15) tr.className = 'defer-row';
-            tr.addEventListener('click', () => vscode.postMessage({ type: 'jump', uri: m.uri, line: m.line }));
-            const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono';
-            c1.textContent = m.className + '.' + m.methodName + '()';
-            const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.appendChild(mkBadge(String(m.cyclomaticComplexity), javaCcColor(m.cyclomaticComplexity)));
-            const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = String(m.maxNestingDepth);
-            const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.textContent = String(m.paramCount);
-            const c5 = document.createElement('td'); c5.dataset.label = headers[4]; c5.textContent = String(m.loc);
-            const c6 = document.createElement('td'); c6.dataset.label = headers[5];
-            const risk = m.cyclomaticComplexity >= 15 || m.maxNestingDepth >= 5 ? 'HIGH' : m.cyclomaticComplexity >= 8 || m.maxNestingDepth >= 4 || m.loc >= 60 ? 'MED' : 'OK';
-            c6.appendChild(mkBadge(risk, risk === 'HIGH' ? 'var(--red)' : risk === 'MED' ? 'var(--orange)' : 'var(--green)'));
-            tr.append(c1, c2, c3, c4, c5, c6); tb.appendChild(tr);
-          });
-        }));
-        host.appendChild(mCard);
-
-        // Class Weight & Coupling Leaderboard
-        const heavyTypes = [...(jm.types || [])]
-          .filter((t) => (!javaHotspotHideTests || !t.isTest) && (!q || t.name.toLowerCase().includes(q)))
-          .sort((a, b) => b.wmc - a.wmc || b.loc - a.loc)
-          .slice(0, 25);
-
-        const cCard = document.createElement('div'); cCard.className = 'card';
-        const ch = document.createElement('h2'); ch.textContent = 'Class Complexity & Coupling Leaderboard (WMC / Fan-In / Fan-Out)';
-        cCard.appendChild(ch);
-        cCard.appendChild(mkResponsiveTable('Class complexity leaderboard', ['Type', 'WMC', 'Max CC', 'Methods', 'LOC', 'Fan-In / Out', 'Mutable'], (tb, headers) => {
-          for (const t of heavyTypes) {
-            const tr = document.createElement('tr'); tr.style.cursor = 'pointer';
-            tr.addEventListener('click', () => openJavaTypeInPanel(t.fqn));
-            const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.textContent = t.name;
-            const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.textContent = String(t.wmc);
-            const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.appendChild(mkBadge(String(t.maxMethodCC), javaCcColor(t.maxMethodCC)));
-            const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.textContent = String(t.methods.length);
-            const c5 = document.createElement('td'); c5.dataset.label = headers[4]; c5.textContent = String(t.loc);
-            const c6 = document.createElement('td'); c6.dataset.label = headers[5]; c6.textContent = t.fanIn + ' / ' + t.fanOut;
-            const c7 = document.createElement('td'); c7.dataset.label = headers[6];
-            if (t.mutableInstanceFieldCount > 0) c7.appendChild(mkBadge(String(t.mutableInstanceFieldCount), 'var(--orange)'));
-            else c7.textContent = '0';
-            tr.append(c1, c2, c3, c4, c5, c6, c7); tb.appendChild(tr);
-          }
-        }));
-        host.appendChild(cCard);
-      };
-
-      searchIn.addEventListener('input', () => { javaHotspotSearch = searchIn.value; drawHotspots(); });
-      drawHotspots();
-    }
-
-    function renderJavaSmells(body, jm) {
-      const cats = ['all', ...new Set((jm.smells || []).map((s) => s.category))];
-      const ctrl = document.createElement('div'); ctrl.className = 'row'; ctrl.style.flexWrap = 'wrap';
-      const searchIn = document.createElement('input');
-      searchIn.type = 'search'; searchIn.style.flex = '1'; searchIn.style.minWidth = '180px';
-      searchIn.placeholder = 'Filter Java audit findings...';
-      searchIn.value = javaSmellSearch;
-
-      const sevPills = document.createElement('div'); sevPills.className = 'sub-pills';
-      [['all', 'All'], ['error', 'Errors'], ['warn', 'Warnings'], ['info', 'Info']].forEach(([k, lbl]) => {
-        const b = document.createElement('button'); b.type = 'button'; b.textContent = lbl;
-        if (javaSmellSev === k) b.className = 'active';
-        b.addEventListener('click', () => { javaSmellSev = k; renderJavaWorkspace(); });
-        sevPills.appendChild(b);
-      });
-
-      const catSel = document.createElement('select');
-      catSel.setAttribute('aria-label', 'Filter audit category');
-      for (const c of cats) {
-        const opt = document.createElement('option'); opt.value = c; opt.textContent = c === 'all' ? 'All Categories' : c;
-        if (javaSmellCat === c) opt.selected = true;
-        catSel.appendChild(opt);
-      }
-      catSel.addEventListener('change', () => { javaSmellCat = catSel.value; drawSmells(); });
-      ctrl.append(searchIn, sevPills, catSel);
-      body.appendChild(ctrl);
-
-      const host = document.createElement('div'); host.className = 'stack';
-      body.appendChild(host);
-
-      const drawSmells = () => {
-        host.textContent = '';
-        const list = getFilteredJavaSmells(jm);
-        if (list.length === 0) {
-          const ok = document.createElement('div'); ok.className = 'card muted';
-          ok.textContent = 'No matching Java code audit findings.';
-          host.appendChild(ok);
-          return;
-        }
-        for (const sm of list.slice(0, 120)) {
-          const card = document.createElement('div'); card.className = 'card java-smell-card sev-' + sm.severity;
-          const head = document.createElement('div'); head.className = 'row'; head.style.justifyContent = 'space-between'; head.style.flexWrap = 'wrap';
-          const left = document.createElement('div'); left.className = 'row';
-          left.append(
-            mkBadge(sm.severity.toUpperCase(), javaSevColor(sm.severity)),
-            mkBadge(sm.category, 'var(--purple)'),
-            Object.assign(document.createElement('strong'), { textContent: sm.title })
-          );
-          const jmp = mkPill(sm.fileName + ':' + (sm.line + 1) + ' →', () => vscode.postMessage({ type: 'jump', uri: sm.uri, line: sm.line }));
-          head.append(left, jmp);
-          const detail = document.createElement('div'); detail.style.marginTop = '4px'; detail.textContent = sm.detail;
-          const fix = document.createElement('div'); fix.className = 'muted'; fix.style.marginTop = '4px'; fix.style.fontSize = '0.9em';
-          fix.textContent = 'Fix: ' + sm.suggestion;
-          card.append(head, detail, fix);
-          host.appendChild(card);
-        }
-      };
-
-      searchIn.addEventListener('input', () => { javaSmellSearch = searchIn.value; drawSmells(); });
-      drawSmells();
-    }
-
-    function renderJavaPackages(body, jm) {
-      const searchIn = document.createElement('input');
-      searchIn.type = 'search'; searchIn.style.width = '100%';
-      searchIn.placeholder = 'Filter packages...';
-      searchIn.value = javaPkgSearch;
-      body.appendChild(searchIn);
-
-      const host = document.createElement('div'); host.className = 'stack';
-      body.appendChild(host);
-
-      const drawPkgs = () => {
-        host.textContent = '';
-        const q = (javaPkgSearch || '').trim().toLowerCase();
-
-        if (jm.packageCycles && jm.packageCycles.length > 0) {
-          const cCard = document.createElement('div'); cCard.className = 'callout warn';
-          const h = document.createElement('strong'); h.textContent = 'Circular Package Dependencies (' + jm.packageCycles.length + ')';
-          cCard.appendChild(h);
-          for (const cyc of jm.packageCycles) {
-            const row = document.createElement('div'); row.className = 'row'; row.style.justifyContent = 'space-between'; row.style.marginTop = '4px';
-            row.appendChild(Object.assign(document.createElement('span'), { className: 'mono', textContent: cyc.packages.join(' → ') }));
-            if (cyc.sampleImport) {
-              row.appendChild(mkPill('Break Cycle @ ' + cyc.sampleImport.fileName + ':' + (cyc.sampleImport.line + 1), () => {
-                vscode.postMessage({ type: 'jump', uri: cyc.sampleImport.uri, line: cyc.sampleImport.line });
-              }));
-            }
-            cCard.appendChild(row);
-          }
-          host.appendChild(cCard);
-        }
-
-        const pkgs = (jm.packages || []).filter((p) => !q || p.packageName.toLowerCase().includes(q));
-        const pCard = document.createElement('div'); pCard.className = 'card';
-        const ph = document.createElement('h2'); ph.textContent = 'Robert C. Martin Package Coupling & Stability Metrics (' + pkgs.length + ' packages)';
-        pCard.appendChild(ph);
-        pCard.appendChild(mkResponsiveTable('Java package metrics', ['Package', 'Types', 'LOC', 'Avg CC', 'Ca (In)', 'Ce (Out)', 'Instability (I)', 'Abstractness (A)', 'Zone'], (tb, headers) => {
-          for (const p of pkgs) {
-            const tr = document.createElement('tr');
-            const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.textContent = p.packageName;
-            const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.textContent = String(p.typeCount);
-            const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = String(p.loc);
-            const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.textContent = String(p.avgComplexity);
-            const c5 = document.createElement('td'); c5.dataset.label = headers[4]; c5.textContent = String(p.ca);
-            const c6 = document.createElement('td'); c6.dataset.label = headers[5]; c6.textContent = String(p.ce);
-            const c7 = document.createElement('td'); c7.dataset.label = headers[6]; c7.textContent = p.instability.toFixed(2);
-            const c8 = document.createElement('td'); c8.dataset.label = headers[7]; c8.textContent = p.abstractness.toFixed(2);
-            const c9 = document.createElement('td'); c9.dataset.label = headers[8];
-            const zCol = p.zone === 'pain' ? 'var(--red)' : p.zone === 'uselessness' ? 'var(--orange)' : 'var(--green)';
-            const zLbl = p.zone === 'pain' ? 'Zone of Pain' : p.zone === 'uselessness' ? 'Uselessness' : 'Balanced';
-            c9.appendChild(mkBadge(zLbl, zCol));
-            tr.append(c1, c2, c3, c4, c5, c6, c7, c8, c9); tb.appendChild(tr);
-          }
-        }));
-        host.appendChild(pCard);
-
-        // Expandable Package Dependency Edges
-        const depCard = document.createElement('div'); depCard.className = 'card';
-        const dh = document.createElement('h2'); dh.textContent = 'Package-to-Package Dependencies';
-        depCard.appendChild(dh);
-        for (const p of pkgs.filter((x) => x.outgoingPackages.length > 0 || x.incomingPackages.length > 0).slice(0, 30)) {
-          const det = document.createElement('details'); det.className = 'mwg-details'; det.style.marginBottom = '6px';
-          const sum = document.createElement('summary');
-          sum.append(
-            Object.assign(document.createElement('span'), { className: 'mono', textContent: p.packageName + ' ' }),
-            mkBadge('out:' + p.ce, 'var(--cyan)'),
-            mkBadge('in:' + p.ca, 'var(--blue)')
-          );
-          det.appendChild(sum);
-          const inner = document.createElement('div'); inner.className = 'stack'; inner.style.marginTop = '6px';
-          if (p.outgoingPackages.length) {
-            inner.appendChild(Object.assign(document.createElement('div'), { className: 'mono muted', textContent: 'Depends on → ' + p.outgoingPackages.join(', ') }));
-          }
-          if (p.incomingPackages.length) {
-            inner.appendChild(Object.assign(document.createElement('div'), { className: 'mono muted', textContent: 'Used by ← ' + p.incomingPackages.join(', ') }));
-          }
-          det.appendChild(inner);
-          depCard.appendChild(det);
-        }
-        host.appendChild(depCard);
-
-        // External Library Imports
-        if (jm.externalImports && jm.externalImports.length > 0) {
-          const extCard = document.createElement('div'); extCard.className = 'card';
-          const eh = document.createElement('h2'); eh.textContent = 'Top External Package Imports';
-          extCard.appendChild(eh);
-          extCard.appendChild(mkResponsiveTable('Top external Java imports', ['Package Prefix', 'Import Count', 'Sample Types'], (tb, headers) => {
-            for (const ex of jm.externalImports) {
+        regCard.appendChild(
+          mkResponsiveTable('JVM Heap and Metaspace regions', ['Region', 'Used', 'Committed', 'Reserved / Max'], (tbody, headers) => {
+            for (const r of j.heapRegions) {
               const tr = document.createElement('tr');
-              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.textContent = ex.prefix;
-              const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.textContent = String(ex.count);
-              const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.className = 'mono muted'; c3.textContent = (ex.sampleTypes || []).join(', ');
-              tr.append(c1, c2, c3); tb.appendChild(tr);
+              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.textContent = r.name;
+              const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.textContent = formatKb(r.usedKb);
+              const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = formatKb(r.committedKb);
+              const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.textContent = formatKb(r.maxKb);
+              tr.append(c1, c2, c3, c4);
+              tbody.appendChild(tr);
             }
-          }));
-          host.appendChild(extCard);
-        }
-      };
+          })
+        );
+        body.appendChild(regCard);
+      }
 
-      searchIn.addEventListener('input', () => { javaPkgSearch = searchIn.value; drawPkgs(); });
-      drawPkgs();
+      if (j.codeCache && j.codeCache.length > 0) {
+        const ccCard = document.createElement('div');
+        ccCard.className = 'card';
+        const ch = document.createElement('div');
+        ch.className = 'row';
+        ch.style.justifyContent = 'space-between';
+        const ct = document.createElement('h3');
+        ct.textContent = 'JIT CodeCache Pools (Compiler.codecache)';
+        ch.append(ct, mkPill('ClassLoaders & JIT →', () => { subView.java = 'runtime'; renderJavaWorkspace(); }));
+        ccCard.appendChild(ch);
+
+        const ccGrid = document.createElement('div');
+        ccGrid.className = 'metrics-grid';
+        ccGrid.style.marginTop = '8px';
+        for (const p of j.codeCache) {
+          const item = mkJvmKpi(
+            p.name,
+            formatKb(p.usedKb) + ' / ' + formatKb(p.sizeKb),
+            p.usedPct + '% used • max ' + formatKb(p.maxUsedKb) + ' • free ' + formatKb(p.freeKb)
+          );
+          item.appendChild(mkJvmMeterBar(p.usedPct, p.usedPct >= 85 ? 'var(--red)' : 'var(--cyan)'));
+          ccGrid.appendChild(item);
+        }
+        ccCard.appendChild(ccGrid);
+        body.appendChild(ccCard);
+      }
+
+      // JVM Launch Arguments & Classpath summary
+      const argCard = document.createElement('div');
+      argCard.className = 'card';
+      const ah = document.createElement('div');
+      ah.className = 'row';
+      ah.style.justifyContent = 'space-between';
+      const at = document.createElement('h3');
+      at.textContent = 'JVM Launch Arguments & Effective Flags';
+      ah.append(at, mkPill('All Flags & System Props →', () => { subView.java = 'flags'; renderJavaWorkspace(); }));
+      argCard.appendChild(ah);
+
+      const metaLine = document.createElement('div');
+      metaLine.className = 'muted';
+      metaLine.style.margin = '6px 0';
+      metaLine.textContent =
+        'Active VM Flags: ' + (j.flags ? j.flags.length : 0) +
+        ' • Classpath entries: ' + (j.classPathCount || 0) +
+        (j.initialHeapFlagMb ? ' • -Xms ' + j.initialHeapFlagMb + ' MB' : '') +
+        (j.maxHeapFlagMb ? ' • -Xmx ' + j.maxHeapFlagMb + ' MB' : '');
+      argCard.appendChild(metaLine);
+
+      if (j.jvmArgs && j.jvmArgs.length > 0) {
+        const pre = document.createElement('pre');
+        pre.className = 'mono';
+        pre.style.cssText = 'white-space:pre-wrap;font-size:11.5px;margin:0;padding:8px;border-radius:6px;background:color-mix(in srgb, var(--surface) 60%, var(--card));';
+        pre.textContent = j.jvmArgs.join('\n');
+        argCard.appendChild(pre);
+      }
+      body.appendChild(argCard);
+    }
+
+    function renderJvmMemory(body, j) {
+      // 1. Live Heap Class Histogram
+      const histCard = document.createElement('div');
+      histCard.className = 'card stack';
+      const hh = document.createElement('div');
+      hh.className = 'row';
+      hh.style.justifyContent = 'space-between';
+      const ht = document.createElement('h3');
+      ht.textContent = 'Live Heap Class Histogram (GC.class_histogram)';
+      const hBtns = document.createElement('div');
+      hBtns.className = 'row';
+      const capBtn = mkPill('Capture Histogram', () => vscode.postMessage({ type: 'captureHistogram' }), 'Run jcmd GC.class_histogram');
+      capBtn.className = 'primary';
+      hBtns.appendChild(capBtn);
+      if (latestHistogram && latestHistogram.dumpFilePath) {
+        hBtns.appendChild(
+          mkPill('Open Raw Dump', () => vscode.postMessage({ type: 'jump', uri: 'file://' + latestHistogram.dumpFilePath, line: 0 }))
+        );
+      }
+      hh.append(ht, hBtns);
+      histCard.appendChild(hh);
+
+      if (latestHistogram && latestHistogram.ok && latestHistogram.entries && latestHistogram.entries.length > 0) {
+        const searchIn = document.createElement('input');
+        searchIn.type = 'search';
+        searchIn.placeholder = 'Filter classes (e.g. byte[], String, HashMap, com.example)...';
+        searchIn.value = jvmHistSearch;
+        searchIn.style.maxWidth = '420px';
+        histCard.appendChild(searchIn);
+
+        const histHost = document.createElement('div');
+        histCard.appendChild(histHost);
+
+        const drawHist = () => {
+          histHost.textContent = '';
+          const q = (jvmHistSearch || '').trim().toLowerCase();
+          const rows = latestHistogram.entries.filter((e) => !q || decodeJvmType(e.className).toLowerCase().includes(q) || e.className.toLowerCase().includes(q));
+          const summary = document.createElement('div');
+          summary.className = 'muted';
+          summary.style.marginBottom = '6px';
+          summary.textContent = 'Captured @ ' + latestHistogram.capturedAt + ' (PID ' + latestHistogram.pid + ') • Total Heap Live Objects: ' + (latestHistogram.totalMb ?? '?') + ' MB • Showing ' + rows.length + ' top classes';
+          histHost.appendChild(summary);
+          histHost.appendChild(
+            mkResponsiveTable('Heap class histogram', ['#', 'Class', 'Instances', 'Size (MB)', '% of Heap'], (tbody, headers) => {
+              const totalMb = latestHistogram.totalMb || 0;
+              for (const e of rows) {
+                const tr = document.createElement('tr');
+                const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.textContent = '#' + e.rank;
+                const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.className = 'mono'; c2.textContent = decodeJvmType(e.className);
+                const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = e.instances.toLocaleString();
+                const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.style.fontWeight = '600'; c4.textContent = e.bytesMb + ' MB';
+                const c5 = document.createElement('td'); c5.dataset.label = headers[4]; c5.textContent = totalMb > 0 ? ((e.bytesMb / totalMb) * 100).toFixed(1) + '%' : '—';
+                tr.append(c1, c2, c3, c4, c5);
+                tbody.appendChild(tr);
+              }
+            })
+          );
+        };
+        searchIn.addEventListener('input', () => { jvmHistSearch = searchIn.value; drawHist(); });
+        drawHist();
+      } else {
+        const note = document.createElement('div');
+        note.className = 'muted';
+        note.textContent = latestHistogram && latestHistogram.error
+          ? latestHistogram.error
+          : 'Click "Capture Histogram" to inspect the top live heap object allocators via jcmd GC.class_histogram.';
+        histCard.appendChild(note);
+      }
+      body.appendChild(histCard);
+
+      // 2. Native Memory Tracking (NMT)
+      const nmtCard = document.createElement('div');
+      nmtCard.className = 'card stack';
+      const nh = document.createElement('h3');
+      nh.textContent = 'Native Memory Tracking (VM.native_memory summary)';
+      nmtCard.appendChild(nh);
+
+      const nmt = j.nativeMemory;
+      if (nmt && nmt.enabled && nmt.categories && nmt.categories.length > 0) {
+        const tot = document.createElement('div');
+        tot.className = 'muted';
+        tot.textContent = 'Total Native Memory — Committed: ' + formatKb(nmt.totalCommittedKb) + ' • Reserved: ' + formatKb(nmt.totalReservedKb);
+        nmtCard.appendChild(tot);
+        nmtCard.appendChild(
+          mkResponsiveTable('Native memory tracking categories', ['Category', 'Committed', 'Reserved'], (tbody, headers) => {
+            for (const c of nmt.categories) {
+              const tr = document.createElement('tr');
+              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.textContent = c.category;
+              const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.style.fontWeight = '600'; c2.textContent = formatKb(c.committedKb);
+              const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = formatKb(c.reservedKb);
+              tr.append(c1, c2, c3);
+              tbody.appendChild(tr);
+            }
+          })
+        );
+      } else {
+        const p = document.createElement('div');
+        p.className = 'muted';
+        p.textContent = (nmt && nmt.note) || 'Start your JVM with -XX:NativeMemoryTracking=summary to inspect off-heap/native memory by subsystem.';
+        nmtCard.appendChild(p);
+      }
+      body.appendChild(nmtCard);
+
+      // 3. Raw GC.heap_info & NIO Buffer Pools
+      if (j.bufferPools && j.bufferPools.length > 0) {
+        const bufCard = document.createElement('div');
+        bufCard.className = 'card';
+        const bh = document.createElement('h3'); bh.textContent = 'NIO Direct & Mapped Buffer Pools';
+        bufCard.appendChild(bh);
+        bufCard.appendChild(
+          mkResponsiveTable('NIO buffer pools', ['Pool', 'Used (MB)', 'Buffer Count'], (tbody, headers) => {
+            for (const bp of j.bufferPools) {
+              const tr = document.createElement('tr');
+              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.textContent = bp.id;
+              const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.textContent = bp.usedMb + ' MB';
+              const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = bp.count !== undefined ? String(bp.count) : '—';
+              tr.append(c1, c2, c3); tbody.appendChild(tr);
+            }
+          })
+        );
+        body.appendChild(bufCard);
+      }
+
+      if (j.rawHeapInfo) {
+        const rawCard = document.createElement('div');
+        rawCard.className = 'card';
+        const rh = document.createElement('h3'); rh.textContent = 'Raw GC.heap_info Output';
+        const pre = document.createElement('pre');
+        pre.className = 'mono';
+        pre.style.cssText = 'white-space:pre-wrap;font-size:11.5px;margin:8px 0 0;max-height:260px;overflow:auto;';
+        pre.textContent = j.rawHeapInfo;
+        rawCard.append(rh, pre);
+        body.appendChild(rawCard);
+      }
+    }
+
+    function renderJvmFlagsAndProps(body, j) {
+      // 1. VM Flags
+      const flagCard = document.createElement('div');
+      flagCard.className = 'card stack';
+      const fh = document.createElement('div');
+      fh.className = 'row';
+      fh.style.justifyContent = 'space-between';
+      const ft = document.createElement('h3');
+      ft.textContent = 'Active JVM Flags (' + (j.flags ? j.flags.length : 0) + ')';
+      const fSearch = document.createElement('input');
+      fSearch.type = 'search';
+      fSearch.placeholder = 'Filter flags (e.g. Heap, GC, Compressed, CodeCache)...';
+      fSearch.value = jvmFlagSearch;
+      fSearch.style.maxWidth = '340px';
+      fh.append(ft, fSearch);
+      flagCard.appendChild(fh);
+
+      const catRow = document.createElement('div');
+      catRow.className = 'row';
+      const cats = [
+        { k: 'all', l: 'All' },
+        { k: 'gc', l: 'GC' },
+        { k: 'memory', l: 'Memory' },
+        { k: 'jit', l: 'JIT' },
+        { k: 'threads', l: 'Threads' },
+        { k: 'diagnostics', l: 'Diagnostics' },
+        { k: 'other', l: 'Other' },
+      ];
+      const flagHost = document.createElement('div');
+      const drawFlags = () => {
+        catRow.textContent = '';
+        for (const c of cats) {
+          const btn = mkPill(c.l, () => { jvmFlagCategory = c.k; drawFlags(); });
+          if (jvmFlagCategory === c.k) btn.classList.add('active');
+          catRow.appendChild(btn);
+        }
+        flagHost.textContent = '';
+        const q = (jvmFlagSearch || '').trim().toLowerCase();
+        const filtered = (j.flags || []).filter((f) => {
+          if (jvmFlagCategory !== 'all' && f.category !== jvmFlagCategory) return false;
+          if (!q) return true;
+          return (f.name + ' ' + f.value + ' ' + f.raw).toLowerCase().includes(q);
+        });
+        if (filtered.length === 0) {
+          const em = document.createElement('div'); em.className = 'muted'; em.textContent = 'No matching JVM flags.';
+          flagHost.appendChild(em);
+          return;
+        }
+        flagHost.appendChild(
+          mkResponsiveTable('Active JVM flags', ['Flag', 'Value', 'Category', 'Raw'], (tbody, headers) => {
+            for (const f of filtered.slice(0, 120)) {
+              const tr = document.createElement('tr');
+              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.style.fontWeight = '600'; c1.textContent = f.name;
+              const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.className = 'mono'; c2.textContent = f.value || '—';
+              const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = f.category;
+              const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.className = 'mono muted'; c4.textContent = f.raw;
+              tr.append(c1, c2, c3, c4);
+              tbody.appendChild(tr);
+            }
+          })
+        );
+      };
+      fSearch.addEventListener('input', () => { jvmFlagSearch = fSearch.value; drawFlags(); });
+      flagCard.append(catRow, flagHost);
+      drawFlags();
+      body.appendChild(flagCard);
+
+      // 2. JVM System Properties (with sensitive value redaction)
+      const propCard = document.createElement('div');
+      propCard.className = 'card stack';
+      const ph = document.createElement('div');
+      ph.className = 'row';
+      ph.style.justifyContent = 'space-between';
+      const pt = document.createElement('h3');
+      pt.textContent = 'JVM System Properties (' + (j.systemProperties ? j.systemProperties.length : 0) + ')';
+      const pSearch = document.createElement('input');
+      pSearch.type = 'search';
+      pSearch.placeholder = 'Search properties (e.g. java.home, os., user., file.encoding)...';
+      pSearch.value = jvmPropSearch;
+      pSearch.style.maxWidth = '360px';
+      ph.append(pt, pSearch);
+      propCard.appendChild(ph);
+
+      const propHost = document.createElement('div');
+      propCard.appendChild(propHost);
+
+      const drawProps = () => {
+        propHost.textContent = '';
+        const q = (jvmPropSearch || '').trim().toLowerCase();
+        const filtered = (j.systemProperties || []).filter((p) => !q || (p.key + ' ' + p.value).toLowerCase().includes(q));
+        if (filtered.length === 0) {
+          const em = document.createElement('div'); em.className = 'muted'; em.textContent = 'No matching system properties.';
+          propHost.appendChild(em);
+          return;
+        }
+        propHost.appendChild(
+          mkResponsiveTable('JVM system properties', ['Property Key', 'Value'], (tbody, headers) => {
+            for (const p of filtered.slice(0, 150)) {
+              const tr = document.createElement('tr');
+              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.style.fontWeight = '600'; c1.textContent = p.key;
+              const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.className = 'mono';
+              if (p.redacted) c2.style.color = 'var(--orange)';
+              c2.textContent = p.value;
+              tr.append(c1, c2);
+              tbody.appendChild(tr);
+            }
+          })
+        );
+      };
+      pSearch.addEventListener('input', () => { jvmPropSearch = pSearch.value; drawProps(); });
+      drawProps();
+      body.appendChild(propCard);
+    }
+
+    function renderJvmRuntime(body, j) {
+      // 1. JIT CodeCache Pools
+      const ccCard = document.createElement('div');
+      ccCard.className = 'card stack';
+      const ch = document.createElement('h3');
+      ch.textContent = 'JIT Compiler CodeCache (Compiler.codecache)';
+      ccCard.appendChild(ch);
+      if (j.codeCache && j.codeCache.length > 0) {
+        ccCard.appendChild(
+          mkResponsiveTable('JIT CodeCache pools', ['CodeHeap Pool', 'Used', 'Max Used', 'Free', 'Total Size', 'Usage'], (tbody, headers) => {
+            for (const p of j.codeCache) {
+              const tr = document.createElement('tr');
+              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.textContent = p.name;
+              const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.textContent = formatKb(p.usedKb);
+              const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = formatKb(p.maxUsedKb);
+              const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.textContent = formatKb(p.freeKb);
+              const c5 = document.createElement('td'); c5.dataset.label = headers[4]; c5.textContent = formatKb(p.sizeKb);
+              const c6 = document.createElement('td'); c6.dataset.label = headers[5]; c6.style.fontWeight = '600'; c6.textContent = p.usedPct + '%';
+              tr.append(c1, c2, c3, c4, c5, c6);
+              tbody.appendChild(tr);
+            }
+          })
+        );
+      } else {
+        const em = document.createElement('div'); em.className = 'muted'; em.textContent = 'CodeCache telemetry unavailable for this JVM.';
+        ccCard.appendChild(em);
+      }
+      body.appendChild(ccCard);
+
+      // 2. ClassLoaders
+      const clCard = document.createElement('div');
+      clCard.className = 'card stack';
+      const clh = document.createElement('div');
+      clh.className = 'row';
+      clh.style.justifyContent = 'space-between';
+      const clt = document.createElement('h3');
+      clt.textContent = 'ClassLoader Hierarchy & Memory (' + (j.totalLoadedClasses !== undefined ? j.totalLoadedClasses.toLocaleString() + ' total classes' : (j.classLoaders ? j.classLoaders.length : 0) + ' loaders') + ')';
+      const clSearch = document.createElement('input');
+      clSearch.type = 'search';
+      clSearch.placeholder = 'Filter ClassLoaders (e.g. AppClassLoader, RestartClassLoader)...';
+      clSearch.value = jvmClSearch;
+      clSearch.style.maxWidth = '360px';
+      clh.append(clt, clSearch);
+      clCard.appendChild(clh);
+
+      const clHost = document.createElement('div');
+      clCard.appendChild(clHost);
+      const drawCl = () => {
+        clHost.textContent = '';
+        const q = (jvmClSearch || '').trim().toLowerCase();
+        const rows = (j.classLoaders || []).filter((c) => !q || c.classLoader.toLowerCase().includes(q));
+        if (rows.length === 0) {
+          const em = document.createElement('div'); em.className = 'muted'; em.textContent = 'No ClassLoader entries matched.';
+          clHost.appendChild(em);
+          return;
+        }
+        clHost.appendChild(
+          mkResponsiveTable('JVM ClassLoader stats', ['ClassLoader', 'Loaded Classes', 'Chunk Memory', 'Block Memory'], (tbody, headers) => {
+            for (const c of rows) {
+              const tr = document.createElement('tr');
+              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.textContent = c.classLoader;
+              const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.style.fontWeight = '600'; c2.textContent = c.classes.toLocaleString();
+              const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = formatKb(c.chunkKb);
+              const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.textContent = formatKb(c.blockKb);
+              tr.append(c1, c2, c3, c4);
+              tbody.appendChild(tr);
+            }
+          })
+        );
+      };
+      clSearch.addEventListener('input', () => { jvmClSearch = clSearch.value; drawCl(); });
+      drawCl();
+      body.appendChild(clCard);
+    }
+
+    function renderJvmJcmdConsole(body, j) {
+      const card = document.createElement('div');
+      card.className = 'card stack';
+      const h = document.createElement('h3');
+      h.textContent = 'Live jcmd Diagnostic Console' + (j.pid ? ' (PID ' + j.pid + ')' : '');
+      const sub = document.createElement('div');
+      sub.className = 'muted';
+      sub.textContent = 'Run safe, curated read-only jcmd diagnostic commands directly against this workspace JVM.';
+      card.append(h, sub);
+
+      const btnRow = document.createElement('div');
+      btnRow.className = 'row';
+      for (const preset of JVM_JCMD_PRESETS) {
+        const b = mkPill(
+          jvmCmdRunning === preset.id ? 'Running ' + preset.label + '…' : preset.label,
+          () => {
+            jvmCmdRunning = preset.id;
+            renderJavaWorkspace();
+            vscode.postMessage({ type: 'runJvmCommand', commandId: preset.id });
+          },
+          preset.desc
+        );
+        if (jvmCmdOutput && jvmCmdOutput.commandId === preset.id) b.classList.add('active');
+        btnRow.appendChild(b);
+      }
+      card.appendChild(btnRow);
+
+      if (jvmCmdOutput) {
+        const outBar = document.createElement('div');
+        outBar.className = 'row';
+        outBar.style.justifyContent = 'space-between';
+        const status = document.createElement('div');
+        status.className = 'row';
+        status.appendChild(makeStatusBadge(jvmCmdOutput.ok ? 'OK' : 'ERROR', jvmCmdOutput.ok ? 'ok' : 'err'));
+        const lbl = document.createElement('span');
+        lbl.className = 'mono muted';
+        lbl.textContent = 'jcmd ' + (jvmCmdOutput.pid || '?') + ' ' + jvmCmdOutput.commandId + ' @ ' + jvmCmdOutput.capturedAt;
+        status.appendChild(lbl);
+
+        const outBtns = document.createElement('div');
+        outBtns.className = 'row';
+        if (jvmCmdOutput.output) {
+          outBtns.appendChild(mkPill('Copy Output', () => vscode.postMessage({ type: 'copyText', text: jvmCmdOutput.output })));
+        }
+        if (jvmCmdOutput.filePath) {
+          outBtns.appendChild(mkPill('Open Full File', () => vscode.postMessage({ type: 'jump', uri: 'file://' + jvmCmdOutput.filePath, line: 0 })));
+        }
+        outBar.append(status, outBtns);
+        card.appendChild(outBar);
+
+        const pre = document.createElement('pre');
+        pre.className = 'mono';
+        pre.style.cssText = 'white-space:pre-wrap;font-size:11.5px;max-height:480px;overflow:auto;padding:10px;border-radius:6px;background:color-mix(in srgb, var(--surface) 60%, var(--card));margin:0;';
+        pre.textContent = jvmCmdOutput.ok ? (jvmCmdOutput.output || '(empty output)') : (jvmCmdOutput.error || 'Command failed');
+        card.appendChild(pre);
+      }
+
+      body.appendChild(card);
     }
 
     function buildJavaAiContext() {
-      if (!vizState || !vizState.javaCode) return '';
-      const jm = vizState.javaCode;
-      const s = jm.summary;
-      if (subView.java === 'types') {
-        const list = getFilteredJavaTypes(jm);
-        const sel = list.find((t) => t.fqn === selectedJavaTypeFqn);
-        const lines = ['# Java Types & Hierarchy (' + list.length + ' shown, filter=' + javaTypeFilter + ', sort=' + javaTypeSort + ')'];
-        if (sel) {
-          lines.push(
-            'Selected: ' + sel.visibility + ' ' + sel.kind + ' ' + sel.fqn + ' (' + sel.loc + ' LOC, WMC=' + sel.wmc + ', fanIn=' + sel.fanIn + ', fanOut=' + sel.fanOut + ')',
-            ...(sel.extendsTypes.length ? ['Extends: ' + sel.extendsTypes.join(', ')] : []),
-            ...(sel.implementsTypes.length ? ['Implements: ' + sel.implementsTypes.join(', ')] : []),
-            ...(sel.subTypes.length ? ['Subtypes: ' + sel.subTypes.join(', ')] : []),
-            ...(sel.methods.length ? ['Methods: ' + sel.methods.slice(0, 20).map((m) => m.name + '(' + m.paramsSummary + '):CC=' + m.cyclomaticComplexity).join(' | ')] : []),
-            ...(sel.usedBy.length ? ['Used By: ' + sel.usedBy.slice(0, 15).map((x) => x.split('.').pop()).join(', ')] : [])
-          );
-        } else {
-          lines.push(...list.slice(0, 30).map((t) => '- [' + t.kind + '] ' + t.name + ' (WMC=' + t.wmc + ', in=' + t.fanIn + ', out=' + t.fanOut + ')'));
+      const j = latestJvm;
+      if (!j || !j.online) {
+        return '# Live JVM Inspector\nStatus: Offline (no running JVM detected for this workspace window).';
+      }
+      const mp = j.memoryPulse;
+      if (subView.java === 'flags') {
+        return [
+          '# JVM Flags & System Properties (PID ' + (j.pid || '?') + ', JDK ' + (j.jdkVersion || '?') + ')',
+          'GC: ' + (j.gcAlgorithm || 'Default') + (j.maxHeapFlagMb ? ' | -Xmx=' + j.maxHeapFlagMb + 'MB' : ''),
+          'Flags (' + (j.flags || []).length + '): ' + (j.flags || []).slice(0, 30).map((f) => f.raw).join(' '),
+        ].join('\n');
+      }
+      if (subView.java === 'runtime') {
+        return [
+          '# JVM ClassLoaders & JIT CodeCache (PID ' + (j.pid || '?') + ')',
+          'Total Loaded Classes: ' + (j.totalLoadedClasses ?? '?'),
+          'CodeCache: ' + (j.codeCache || []).map((p) => p.name + '=' + formatKb(p.usedKb) + '/' + formatKb(p.sizeKb) + ' (' + p.usedPct + '%)').join(' | '),
+          'Top ClassLoaders:',
+          ...(j.classLoaders || []).slice(0, 12).map((c) => '- ' + c.classLoader + ': ' + c.classes + ' classes (' + formatKb(c.chunkKb) + ')'),
+        ].join('\n');
+      }
+      if (subView.java === 'memory') {
+        const lines = ['# JVM Heap, GC & Native Memory (PID ' + (j.pid || '?') + ')'];
+        if (mp) {
+          lines.push('Heap: ' + mp.heapUsedMb + '/' + mp.heapMaxMb + ' MB (' + mp.heapPct + '%) | NonHeap: ' + mp.nonHeapUsedMb + ' MB | GC Pauses: ' + (mp.gcPauseCount ?? 0) + ' (max ' + (mp.gcPauseMaxMs ?? 0) + 'ms)');
+        }
+        for (const r of (j.heapRegions || []).slice(0, 8)) {
+          lines.push('- ' + r.rawLine);
+        }
+        if (latestHistogram && latestHistogram.ok) {
+          lines.push('Top Heap Classes:', ...latestHistogram.entries.slice(0, 12).map((e) => '- #' + e.rank + ' ' + decodeJvmType(e.className) + ': ' + e.bytesMb + 'MB (' + e.instances + ')'));
         }
         return lines.join('\n');
       }
-      if (subView.java === 'hotspots') {
-        const hot = (jm.hotMethods || []).filter((m) => !javaHotspotHideTests || !m.isTest).slice(0, 20);
-        return [
-          '# Java Complexity Hotspots (avgCC=' + s.avgComplexity + ')',
-          ...hot.map((m) => '- ' + m.className + '.' + m.methodName + '() CC=' + m.cyclomaticComplexity + ' depth=' + m.maxNestingDepth + ' LOC=' + m.loc + ' (' + m.fileName + ':' + (m.line + 1) + ')'),
-        ].join('\n');
-      }
-      if (subView.java === 'smells') {
-        const list = getFilteredJavaSmells(jm).slice(0, 30);
-        return [
-          '# Java Code Audit (' + list.length + ' shown, sev=' + javaSmellSev + ', cat=' + javaSmellCat + ')',
-          ...list.map((sm) => '- [' + sm.severity.toUpperCase() + '/' + sm.category + '] ' + sm.title + ' (' + sm.fileName + ':' + (sm.line + 1) + ') -> ' + sm.suggestion),
-        ].join('\n');
-      }
-      if (subView.java === 'packages') {
-        return [
-          '# Java Package Coupling & Architecture (' + s.packageCount + ' packages, ' + s.packageCycleCount + ' cycles)',
-          ...(jm.packageCycles || []).map((c) => 'CYCLE: ' + c.packages.join(' -> ')),
-          ...(jm.packages || []).slice(0, 25).map((p) => '- ' + p.packageName + ': types=' + p.typeCount + ', Ca=' + p.ca + ', Ce=' + p.ce + ', I=' + p.instability + ', A=' + p.abstractness + ', zone=' + p.zone),
-        ].join('\n');
+      if (subView.java === 'jcmd' && jvmCmdOutput && jvmCmdOutput.output) {
+        return '# jcmd ' + (jvmCmdOutput.pid || '?') + ' ' + jvmCmdOutput.commandId + '\n' + jvmCmdOutput.output.slice(0, 3000);
       }
       return [
-        '# Java Codebase Overview (Java ' + (jm.javaVersion || '?') + ', Health ' + s.healthScore + '/100)',
-        'Files=' + s.mainFileCount + ' main/' + s.testFileCount + ' test | Types=' + s.typeCount + ' (' + s.classCount + 'c,' + s.interfaceCount + 'i,' + s.recordCount + 'r,' + s.enumCount + 'e) | Methods=' + s.methodCount + ' | CodeLOC=' + s.codeLoc + ' | AvgCC=' + s.avgComplexity,
-        'Audit: errors=' + s.errorSmells + ', warnings=' + s.warnSmells + ', info=' + s.infoSmells + ', pkgCycles=' + s.packageCycleCount,
-        'Modern Java: records=' + jm.modernJava.records + ', sealed=' + jm.modernJava.sealedTypes + ', switchExpr=' + jm.modernJava.switchExpressions + ', patternInstanceof=' + jm.modernJava.patternMatchingInstanceof + ', streams=' + jm.modernJava.streamPipelines + ', virtualThreads=' + jm.modernJava.virtualThreads,
+        '# Live JVM Overview (PID ' + (j.pid || '?') + ', JDK ' + (j.jdkVersion || '?') + ', ' + (j.gcAlgorithm || 'Default GC') + ')',
+        'VM: ' + (j.vmName || '?') + ' | Uptime: ' + formatJvmUptime(j.uptimeSec) + ' | Main: ' + (j.javaCommand || '?'),
+        mp ? 'Heap: ' + mp.heapUsedMb + '/' + mp.heapMaxMb + ' MB (' + mp.heapPct + '%) | NonHeap: ' + mp.nonHeapUsedMb + ' MB | CPU: ' + (mp.processCpuPct ?? '?') + '%' : 'Heap Regions: ' + (j.heapRegions || []).map((r) => r.name + '=' + formatKb(r.usedKb)).join(', '),
+        'Threads: live=' + (j.liveThreadCount ?? '?') + ', daemon=' + (j.daemonThreadCount ?? '?') + ', peak=' + (j.peakThreadCount ?? '?') + ' | Loaded Classes: ' + (j.totalLoadedClasses ?? '?'),
       ].join('\n');
     }
-  
-    
+
+
     // ==================== WORKSPACE 2: SPRING MAGIC ====================
     let depViewMode = 'project'; // 'project' | 'guide'
     let depCategoryFilter = 'all';
@@ -5736,12 +5717,21 @@ const vscode = acquireVsCodeApi();
         subView.concurrency = 'health';
         if (activeSection !== 'concurrency') selectSection('concurrency', false, false);
         else renderConcurrencyWorkspace();
+      } else if (msg.type === 'jvmSnapshot') {
+        latestJvm = msg.snapshot;
+        jvmLoading = false;
+        if (activeSection === 'java') renderJavaWorkspace();
+      } else if (msg.type === 'jvmCommandResult') {
+        jvmCmdOutput = msg.result;
+        jvmCmdRunning = '';
+        if (activeSection === 'java' && subView.java === 'jcmd') renderJavaWorkspace();
       } else if (msg.type === 'memoryPulse') {
         latestMemory = msg.pulse;
         if (activeSection === 'concurrency' && subView.concurrency === 'memory') renderConcurrencyWorkspace();
       } else if (msg.type === 'classHistogram') {
         latestHistogram = msg.report;
         if (activeSection === 'concurrency' && subView.concurrency === 'memory') renderConcurrencyWorkspace();
+        if (activeSection === 'java' && subView.java === 'memory') renderJavaWorkspace();
       } else if (msg.type === 'threadRadar') {
         latestRadar = msg.radar;
         if (activeSection === 'concurrency' && subView.concurrency === 'live') renderThreadRadarInto(document.getElementById('live-radar-host'));

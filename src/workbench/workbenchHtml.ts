@@ -64,7 +64,7 @@ export function buildWorkbenchHtml(
 
       <div id="wb-tablist" class="wb-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Spring Ultimate workspaces">
         <button type="button" role="tab" id="tab-arch" ${tabAttrs('arch')}>Arch &amp; Graph</button>
-        <button type="button" role="tab" id="tab-java" ${tabAttrs('java')}>Java Code</button>
+        <button type="button" role="tab" id="tab-java" ${tabAttrs('java')}>JVM</button>
         <button type="button" role="tab" id="tab-magic" ${tabAttrs('magic')}>Spring Magic</button>
         <button type="button" role="tab" id="tab-concurrency" ${tabAttrs('concurrency')}>Concurrency &amp; Runtime</button>
         <button type="button" role="tab" id="tab-http" ${tabAttrs('http')}>HTTP &amp; Burst</button>
@@ -183,7 +183,7 @@ export function buildWorkbenchHtml(
         </div>
       </section>
 
-      <!-- 1b. EXPERT JAVA CODE INSPECTOR PANEL (Searchable via hidden="until-found" + beforematch) -->
+      <!-- 1b. LIVE JVM RUNTIME INSPECTOR PANEL (Searchable via hidden="until-found" + beforematch) -->
       <section id="ws-java" ${untilFoundAttrs('java')} role="tabpanel" aria-labelledby="tab-java">
         <div class="ws-scroll-inner ws-reading-scroll">
           <div class="ws-max stack">

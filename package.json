@@ -101,8 +101,8 @@
         },
         {
           "id": "springUltimate.javaExplorer",
-          "name": "Java Code Inspector",
-          "contextualTitle": "Java Code",
+          "name": "JVM Inspector",
+          "contextualTitle": "JVM",
           "icon": "media/tab-graph.svg"
         },
         {
@@ -121,8 +121,13 @@
       },
       {
         "command": "springUltimate.openJavaPanel",
-        "title": "Spring Ultimate: Open Expert Java Code Inspector Panel",
-        "icon": "$(symbol-class)"
+        "title": "Spring Ultimate: Open Live JVM Inspector Panel",
+        "icon": "$(vm-running)"
+      },
+      {
+        "command": "springUltimate.showEnhancedStructure",
+        "title": "Spring Ultimate: Show Enhanced Java/Kotlin File Structure",
+        "icon": "$(list-tree)"
       },
       {
         "command": "springUltimate.openHttpRunner",
@@ -780,6 +785,12 @@
         "mac": "cmd+alt+i"
       },
       {
+        "command": "springUltimate.showEnhancedStructure",
+        "key": "ctrl+alt+o",
+        "mac": "cmd+alt+o",
+        "when": "editorTextFocus && (editorLangId == java || editorLangId == kotlin)"
+      },
+      {
         "command": "springUltimate.openConcurrencyVisualizer",
         "key": "ctrl+alt+t",
         "mac": "cmd+alt+t"
@@ -833,6 +844,11 @@
           "type": "boolean",
           "default": true,
           "description": "Show inline ghost hints with resolved @Value / YAML ${...} values and @Async / @Scheduled / CompletableFuture thread-hop targets."
+        },
+        "springUltimate.enhancedOutline": {
+          "type": "boolean",
+          "default": true,
+          "description": "Provide enhanced Java & Kotlin Outline / Breadcrumbs / File Structure with Spring HTTP routes, @Transactional, @Async, @KafkaListener, DI, @Value, JPA, reactive, and synchronized markers."
         },
         "springUltimate.enableDiagnostics": {
           "type": "boolean",

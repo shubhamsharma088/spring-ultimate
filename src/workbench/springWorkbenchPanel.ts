@@ -15,6 +15,11 @@ import {
   parseThreadDumpFile,
 } from '../actuator/threadInspector';
 import { captureClassHistogram, fetchLiveMemoryPulse } from '../actuator/memoryInspector';
+import {
+  fetchLiveJvmSnapshot,
+  runJvmDiagnosticCommand,
+  triggerJvmGc,
+} from '../actuator/jvmInspector';
 import { SpringRuntimeSessionManager } from '../runtime/springRuntimeManager';
 import { analyzeStackTrace } from '../logs/stackTraceAnalyzer';
 import { writeTempArtifact } from '../utils/tempFileStore';
@@ -136,7 +141,7 @@ export class SpringWorkbenchPanel {
   public static openJavaPanel(
     context: vscode.ExtensionContext,
     index: SpringIndex,
-    sub: 'overview' | 'types' | 'hotspots' | 'smells' | 'packages' = 'overview'
+    sub: 'overview' | 'memory' | 'flags' | 'runtime' | 'jcmd' = 'overview'
   ): void {
     SpringWorkbenchPanel.open(context, index, {
       section: 'java',
@@ -360,6 +365,9 @@ export class SpringWorkbenchPanel {
         rt.onDidAppBecomeReady(() => {
           if (!this.webviewReady) return;
           void Promise.all([this.pushLiveSnapshot(), this.pushMemoryPulse()]);
+          if (this.activeSection === 'java') {
+            void this.pushJvmSnapshot();
+          }
           if (this.activeSection === 'concurrency') {
             void this.pushThreadRadar();
           }
@@ -423,6 +431,10 @@ export class SpringWorkbenchPanel {
         this.index.getWebPipelineModel().exceptionHandlers
       );
       void this.panel.webview.postMessage({ type: 'stackAnalysis', analysis });
+    }
+
+    if (route.section === 'java') {
+      void this.pushJvmSnapshot();
     }
 
     if (route.section === 'concurrency') {
@@ -507,6 +519,9 @@ export class SpringWorkbenchPanel {
         this.pendingThreadRadar = undefined;
         void this.panel.webview.postMessage({ type: 'threadRadar', radar });
       }
+      if (this.activeSection === 'java') {
+        void this.pushJvmSnapshot();
+      }
       if (this.pendingActuatorInspect) {
         const payload = this.pendingActuatorInspect;
         this.pendingActuatorInspect = undefined;
@@ -517,6 +532,9 @@ export class SpringWorkbenchPanel {
 
     if (type === 'refresh') {
       await this.pushWorkspaceData();
+      if (this.activeSection === 'java') {
+        await this.pushJvmSnapshot();
+      }
       if (this.activeSection === 'concurrency') {
         await Promise.all([this.pushLiveSnapshot(), this.pushMemoryPulse()]);
       }
@@ -525,7 +543,9 @@ export class SpringWorkbenchPanel {
 
     if (type === 'sectionChanged' && typeof msg.section === 'string') {
       this.activeSection = msg.section as WorkbenchSection;
-      if (this.activeSection === 'concurrency') {
+      if (this.activeSection === 'java') {
+        await this.pushJvmSnapshot();
+      } else if (this.activeSection === 'concurrency') {
         if (msg.sub === 'health' || msg.sub === 'memory') {
           await Promise.all([this.pushLiveSnapshot(), this.pushMemoryPulse()]);
         } else if (msg.sub === 'live') {
@@ -717,6 +737,33 @@ export class SpringWorkbenchPanel {
     }
     if (type === 'refreshMemory') {
       await this.pushMemoryPulse();
+      return;
+    }
+    if (type === 'refreshJvm') {
+      await this.pushJvmSnapshot();
+      return;
+    }
+    if (type === 'runJvmCommand' && typeof msg.commandId === 'string') {
+      const rt = SpringWorkbenchPanel.runtimeManager;
+      const identity = rt ? rt.getWorkspaceIdentity() : this.buildFallbackWorkspaceIdentity();
+      const result = await runJvmDiagnosticCommand(msg.commandId, identity, rt?.getPreferredPid());
+      void this.panel.webview.postMessage({ type: 'jvmCommandResult', result });
+      return;
+    }
+    if (type === 'triggerJvmGc') {
+      const confirmed = await confirmMutatingAction(
+        'Trigger a full Garbage Collection (jcmd GC.run) on the running workspace JVM?'
+      );
+      if (!confirmed) return;
+      const rt = SpringWorkbenchPanel.runtimeManager;
+      const identity = rt ? rt.getWorkspaceIdentity() : this.buildFallbackWorkspaceIdentity();
+      const res = await triggerJvmGc(identity, rt?.getPreferredPid());
+      if (res.ok) {
+        void vscode.window.showInformationMessage(res.message);
+        await this.pushJvmSnapshot();
+      } else {
+        void vscode.window.showWarningMessage(res.message);
+      }
       return;
     }
     if (type === 'captureHistogram') {
@@ -1007,6 +1054,31 @@ export class SpringWorkbenchPanel {
   }
 
   // ==================== RUNTIME / ACTUATOR HELPERS ====================
+  private buildFallbackWorkspaceIdentity() {
+    const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+    const apps = this.index.getSpringBootApps();
+    const appName = this.index.resolveProperty('spring.application.name');
+    return {
+      workspaceRoots,
+      appFqns: apps.map((a) => a.fqn).filter(Boolean),
+      appClassNames: apps.map((a) => a.className).filter(Boolean),
+      appNames: appName ? [appName] : [],
+      appPackages: this.getAppPackagePrefixes(),
+    };
+  }
+
+  private async pushJvmSnapshot(): Promise<void> {
+    const rt = SpringWorkbenchPanel.runtimeManager;
+    const identity = rt ? rt.getWorkspaceIdentity() : this.buildFallbackWorkspaceIdentity();
+    const snapshot = await fetchLiveJvmSnapshot(
+      this.index.getActuatorBaseUrl(),
+      this.index.getActuatorAuthHeader(),
+      identity,
+      rt?.getPreferredPid()
+    );
+    void this.panel.webview.postMessage({ type: 'jvmSnapshot', snapshot });
+  }
+
   private async pushLiveSnapshot(): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
     const actuatorUrl = this.index.getActuatorBaseUrl();

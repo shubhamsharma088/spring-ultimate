@@ -25,6 +25,10 @@ import {
   SpringConfigDocumentHighlightProvider,
   SpringConfigDocumentSymbolProvider,
 } from './navigation/springConfigLanguageProviders';
+import {
+  showEnhancedJvmStructurePicker,
+  SpringJvmDocumentSymbolProvider,
+} from './navigation/springJvmOutlineProvider';
 import { SpringModulithDecorationProvider } from './navigation/modulithDecorationProvider';
 import { SpringAopCodeLensProvider } from './navigation/springAopNavigator';
 import { SpringQueryDocumentHighlightProvider } from './navigation/springQueryNavigator';
@@ -118,7 +122,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const actuatorTree = new ActuatorTreeProvider(index, runtime);
   const servicesTree = new ServicesTreeProvider(index, runtime);
   const beansTree = new BeansTreeProvider(index);
-  const javaExplorerTree = new JavaExplorerTreeProvider(index);
+  const javaExplorerTree = new JavaExplorerTreeProvider(index, runtime);
   const propertiesTree = new PropertiesTreeProvider(index);
   const codeLensProvider = new EndpointCodeLensProvider(index);
   const beanCodeLensProvider = new BeanCodeLensProvider(index);
@@ -130,6 +134,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const inlayHintsProvider = new SpringInlayHintsProvider(index);
   const completionProvider = new SpringCompletionProvider(index);
   const configSymbolProvider = new SpringConfigDocumentSymbolProvider(index);
+  const jvmOutlineProvider = new SpringJvmDocumentSymbolProvider(index);
   const configHighlightProvider = new SpringConfigDocumentHighlightProvider(index);
   const modulithDecorationProvider = new SpringModulithDecorationProvider(index);
   const diagnosticsManager = new SpringDiagnosticsManager(index);
@@ -213,6 +218,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.languages.registerInlayHintsProvider(SPRING_LANGUAGES, inlayHintsProvider),
     vscode.languages.registerCompletionItemProvider(SPRING_LANGUAGES, completionProvider, '.', ':', ' ', '{', '"', '@', '#'),
     vscode.languages.registerDocumentSymbolProvider(CONFIG_LANGUAGES, configSymbolProvider),
+    vscode.languages.registerDocumentSymbolProvider(JVM_LANGUAGES, jvmOutlineProvider, {
+      label: 'Spring Ultimate',
+    }),
     vscode.languages.registerDocumentHighlightProvider(CONFIG_LANGUAGES, configHighlightProvider),
     vscode.languages.registerDocumentHighlightProvider(JVM_LANGUAGES, queryHighlightProvider),
     vscode.languages.registerCodeActionsProvider(
@@ -241,8 +249,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       SpringWorkbenchPanel.open(context, index, { section: 'arch', sub: 'graph' });
     }),
 
-    vscode.commands.registerCommand('springUltimate.openJavaPanel', (sub?: 'overview' | 'types' | 'hotspots' | 'smells' | 'packages') => {
+    vscode.commands.registerCommand('springUltimate.openJavaPanel', (sub?: 'overview' | 'memory' | 'flags' | 'runtime' | 'jcmd') => {
       SpringWorkbenchPanel.openJavaPanel(context, index, sub ?? 'overview');
+    }),
+
+    vscode.commands.registerCommand('springUltimate.showEnhancedStructure', async () => {
+      await showEnhancedJvmStructurePicker(jvmOutlineProvider);
     }),
 
     vscode.commands.registerCommand('springUltimate.openHttpRunner', (arg?: unknown) => {
@@ -270,6 +282,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     vscode.commands.registerCommand('springUltimate.refreshIndex', async () => {
       await index.rebuild();
+      javaExplorerTree.refresh();
       gutterDecorator.updateAllVisibleEditors();
       diagnosticsManager.refresh();
       versionChecker.refresh();
@@ -278,6 +291,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     vscode.commands.registerCommand('springUltimate.refreshActuator', async () => {
       await actuatorTree.refresh();
+      javaExplorerTree.refresh();
     }),
 
     vscode.commands.registerCommand('springUltimate.toggleActuatorAutoRefresh', () => {

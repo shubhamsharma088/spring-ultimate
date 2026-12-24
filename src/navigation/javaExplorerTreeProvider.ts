@@ -1,6 +1,8 @@
 import * as vscode from 'vscode';
 import { SpringIndex } from '../index/springIndex';
-import { JavaTypeDeep } from '../index/javaCodeAnalyzer';
+import { SpringRuntimeSessionManager } from '../runtime/springRuntimeManager';
+import { fetchLiveJvmSnapshot, LiveJvmSnapshot } from '../actuator/jvmInspector';
+import { WorkspaceJvmIdentity } from '../runtime/workspaceJvmMatcher';
 
 export class JavaExplorerNode extends vscode.TreeItem {
   constructor(
@@ -12,199 +14,251 @@ export class JavaExplorerNode extends vscode.TreeItem {
   }
 }
 
+function formatKbShort(kb: number | undefined): string {
+  if (kb === undefined) return '—';
+  if (kb >= 1024 * 1024) return `${(kb / (1024 * 1024)).toFixed(2)} GB`;
+  if (kb >= 1024) return `${(kb / 1024).toFixed(1)} MB`;
+  return `${kb} KB`;
+}
+
+function formatUptimeShort(sec: number | undefined): string {
+  if (sec === undefined) return '—';
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${r}s`;
+  return `${r}s`;
+}
+
 export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExplorerNode> {
   private readonly _onDidChangeTreeData = new vscode.EventEmitter<JavaExplorerNode | undefined | void>();
   public readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
+  private lastSnapshot: LiveJvmSnapshot | undefined;
+  private fetching = false;
 
-  constructor(private readonly index: SpringIndex) {
-    index.onDidChange(() => this._onDidChangeTreeData.fire());
+  constructor(
+    private readonly index: SpringIndex,
+    private readonly runtime?: SpringRuntimeSessionManager
+  ) {
+    index.onDidChange(() => {
+      if (!this.lastSnapshot?.online) {
+        this._onDidChangeTreeData.fire();
+      }
+    });
+    runtime?.onDidAppBecomeReady(() => {
+      void this.refreshLive();
+    });
+    runtime?.onDidSessionChange((sess) => {
+      if (sess.status === 'running' || sess.status === 'stopped') {
+        void this.refreshLive();
+      }
+    });
   }
 
   public refresh(): void {
-    this._onDidChangeTreeData.fire();
+    void this.refreshLive();
+  }
+
+  private buildWorkspaceIdentity(): WorkspaceJvmIdentity {
+    if (this.runtime) return this.runtime.getWorkspaceIdentity();
+    const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+    const apps = this.index.getSpringBootApps();
+    const appName = this.index.resolveProperty('spring.application.name');
+    const pkgs = new Set<string>();
+    for (const b of this.index.getBeans()) {
+      if (b.packageName) {
+        pkgs.add(b.packageName.split('.').slice(0, 2).join('.'));
+      }
+    }
+    return {
+      workspaceRoots,
+      appFqns: apps.map((a) => a.fqn).filter(Boolean),
+      appClassNames: apps.map((a) => a.className).filter(Boolean),
+      appNames: appName ? [appName] : [],
+      appPackages: [...pkgs],
+    };
+  }
+
+  public async refreshLive(): Promise<void> {
+    if (this.fetching) return;
+    this.fetching = true;
+    try {
+      this.lastSnapshot = await fetchLiveJvmSnapshot(
+        this.index.getActuatorBaseUrl(),
+        this.index.getActuatorAuthHeader(),
+        this.buildWorkspaceIdentity(),
+        this.runtime?.getPreferredPid()
+      );
+    } finally {
+      this.fetching = false;
+      this._onDidChangeTreeData.fire();
+    }
   }
 
   public getTreeItem(element: JavaExplorerNode): vscode.TreeItem {
     return element;
   }
 
-  public getChildren(element?: JavaExplorerNode): JavaExplorerNode[] {
+  public async getChildren(element?: JavaExplorerNode): Promise<JavaExplorerNode[]> {
     if (element?.childrenFn) {
       return element.childrenFn();
     }
 
-    const jm = this.index.getJavaCodeModel();
-    const s = jm.summary;
-    if (s.fileCount === 0) {
-      const empty = new JavaExplorerNode('No Java files in this window', vscode.TreeItemCollapsibleState.None);
-      empty.iconPath = new vscode.ThemeIcon('info');
-      return [empty];
+    if (!this.lastSnapshot && !this.fetching) {
+      await this.refreshLive();
     }
 
+    const snap = this.lastSnapshot;
     const nodes: JavaExplorerNode[] = [];
 
-    // 1. Open Full Expert Java Panel button
+    if (!snap || !snap.online) {
+      const statusNode = new JavaExplorerNode(
+        'JVM Offline — Open JVM Inspector',
+        vscode.TreeItemCollapsibleState.None
+      );
+      statusNode.description = 'No running workspace JVM';
+      statusNode.iconPath = new vscode.ThemeIcon('vm-outline', new vscode.ThemeColor('charts.orange'));
+      statusNode.command = {
+        command: 'springUltimate.openJavaPanel',
+        title: 'Open JVM Inspector Panel',
+        arguments: ['overview'],
+      };
+      nodes.push(statusNode);
+
+      const startNode = new JavaExplorerNode('Start Spring Boot App', vscode.TreeItemCollapsibleState.None);
+      startNode.iconPath = new vscode.ThemeIcon('play', new vscode.ThemeColor('charts.green'));
+      startNode.command = {
+        command: 'springUltimate.runSpringApp',
+        title: 'Start Spring Boot App',
+      };
+      nodes.push(startNode);
+      return nodes;
+    }
+
+    // 1. Live JVM Overview root button
     const openPanel = new JavaExplorerNode(
-      `Open Java Inspector Panel (${s.healthScore}/100)`,
+      `JVM PID ${snap.pid ?? 'Live'} • JDK ${snap.jdkVersion ?? '?'}`,
       vscode.TreeItemCollapsibleState.None
     );
-    openPanel.description = `${s.typeCount} types • ${s.methodCount} methods • CC ${s.avgComplexity}`;
-    openPanel.iconPath = new vscode.ThemeIcon(
-      'symbol-class',
-      new vscode.ThemeColor(s.healthScore >= 80 ? 'charts.green' : s.healthScore >= 60 ? 'charts.orange' : 'charts.red')
-    );
+    openPanel.description = `${snap.gcAlgorithm ?? 'GC'} • up ${formatUptimeShort(snap.uptimeSec)}`;
+    openPanel.tooltip = [snap.vmName, snap.vmVendor, snap.javaCommand].filter(Boolean).join('\n');
+    openPanel.iconPath = new vscode.ThemeIcon('vm-running', new vscode.ThemeColor('charts.green'));
     openPanel.command = {
       command: 'springUltimate.openJavaPanel',
-      title: 'Open Java Inspector Panel',
+      title: 'Open JVM Inspector Panel',
+      arguments: ['overview'],
     };
     nodes.push(openPanel);
 
-    // 2. Audit Findings summary node
-    if (jm.smells.length > 0) {
-      const auditNode = new JavaExplorerNode(
-        `Java Audit Findings (${jm.smells.length})`,
-        vscode.TreeItemCollapsibleState.Collapsed,
-        () =>
-          jm.smells.slice(0, 30).map((sm) => {
-            const item = new JavaExplorerNode(sm.title, vscode.TreeItemCollapsibleState.None);
-            item.description = `${sm.category} • ${sm.fileName}:${sm.line + 1}`;
-            item.tooltip = `${sm.detail}\n\nFix: ${sm.suggestion}`;
-            item.iconPath = new vscode.ThemeIcon(
-              sm.severity === 'error' ? 'error' : sm.severity === 'warn' ? 'warning' : 'info',
-              new vscode.ThemeColor(
-                sm.severity === 'error' ? 'charts.red' : sm.severity === 'warn' ? 'charts.orange' : 'charts.blue'
-              )
-            );
-            item.command = {
-              command: 'springUltimate.jumpToLocation',
-              title: 'Jump to Finding',
-              arguments: [sm.uri, sm.line, 0],
-            };
-            return item;
-          })
-      );
-      auditNode.description = `${s.errorSmells}E / ${s.warnSmells}W / ${s.infoSmells}I`;
-      auditNode.iconPath = new vscode.ThemeIcon(
-        'shield',
-        new vscode.ThemeColor(s.errorSmells > 0 ? 'charts.red' : s.warnSmells > 0 ? 'charts.orange' : 'charts.blue')
-      );
-      nodes.push(auditNode);
-    }
+    // 2. Heap, GC & Memory
+    const mp = snap.memoryPulse;
+    const heapDesc = mp
+      ? `${mp.heapUsedMb}/${mp.heapMaxMb} MB (${mp.heapPct}%)`
+      : snap.maxHeapFlagMb
+        ? `-Xmx ${snap.maxHeapFlagMb} MB`
+        : `${snap.heapRegions.length} regions`;
+    const memNode = new JavaExplorerNode(
+      'Heap, GC & Native Memory',
+      snap.heapRegions.length > 0 || mp ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None,
+      () => {
+        const items: JavaExplorerNode[] = [];
+        if (mp) {
+          const hItem = new JavaExplorerNode(`Heap: ${mp.heapUsedMb} / ${mp.heapMaxMb} MB (${mp.heapPct}%)`, vscode.TreeItemCollapsibleState.None);
+          hItem.description = `committed ${mp.heapCommittedMb} MB`;
+          hItem.iconPath = new vscode.ThemeIcon('database', new vscode.ThemeColor(mp.heapPct >= 85 ? 'charts.red' : 'charts.green'));
+          hItem.command = { command: 'springUltimate.openJavaPanel', title: 'Open Heap & GC', arguments: ['memory'] };
+          items.push(hItem);
 
-    // 3. Top Complexity Hotspots
-    const hotMain = jm.hotMethods.filter((m) => !m.isTest && (m.cyclomaticComplexity >= 5 || m.maxNestingDepth >= 3)).slice(0, 12);
-    if (hotMain.length > 0) {
-      const hotNode = new JavaExplorerNode(
-        `Complexity Hotspots (${hotMain.length})`,
-        vscode.TreeItemCollapsibleState.Collapsed,
-        () =>
-          hotMain.map((m) => {
-            const item = new JavaExplorerNode(`${m.className}.${m.methodName}()`, vscode.TreeItemCollapsibleState.None);
-            item.description = `CC ${m.cyclomaticComplexity} • depth ${m.maxNestingDepth} • ${m.loc}L`;
-            item.iconPath = new vscode.ThemeIcon(
-              'flame',
-              new vscode.ThemeColor(m.cyclomaticComplexity >= 12 ? 'charts.red' : 'charts.orange')
-            );
-            item.command = {
-              command: 'springUltimate.jumpToLocation',
-              title: 'Jump to Method',
-              arguments: [m.uri, m.line, 0],
-            };
-            return item;
-          })
-      );
-      hotNode.iconPath = new vscode.ThemeIcon('flame', new vscode.ThemeColor('charts.orange'));
-      nodes.push(hotNode);
-    }
+          if (mp.gcPauseCount !== undefined) {
+            const gcItem = new JavaExplorerNode(`GC Pauses: ${mp.gcPauseCount}`, vscode.TreeItemCollapsibleState.None);
+            gcItem.description = `max ${mp.gcPauseMaxMs ?? 0}ms • total ${mp.gcPauseTotalSec ?? 0}s`;
+            gcItem.iconPath = new vscode.ThemeIcon('pulse');
+            gcItem.command = { command: 'springUltimate.openJavaPanel', title: 'Open Heap & GC', arguments: ['memory'] };
+            items.push(gcItem);
+          }
+        }
+        for (const r of snap.heapRegions) {
+          const rn = new JavaExplorerNode(r.name, vscode.TreeItemCollapsibleState.None);
+          rn.description = `used ${formatKbShort(r.usedKb)}${r.committedKb ? ` / ${formatKbShort(r.committedKb)}` : ''}`;
+          rn.iconPath = new vscode.ThemeIcon('layers');
+          rn.command = { command: 'springUltimate.openJavaPanel', title: 'Open Heap & GC', arguments: ['memory'] };
+          items.push(rn);
+        }
+        return items;
+      }
+    );
+    memNode.description = heapDesc;
+    memNode.iconPath = new vscode.ThemeIcon('graph', new vscode.ThemeColor('charts.purple'));
+    nodes.push(memNode);
 
-    // 4. Packages -> Types -> Methods/Fields
-    const byPkg = new Map<string, JavaTypeDeep[]>();
-    for (const t of jm.types) {
-      const pkg = t.packageName || '(default)';
-      const list = byPkg.get(pkg) ?? [];
-      list.push(t);
-      byPkg.set(pkg, list);
-    }
+    // 3. Threads & CPU
+    const threadNode = new JavaExplorerNode(
+      'Threads & CPU',
+      vscode.TreeItemCollapsibleState.None
+    );
+    const tParts: string[] = [];
+    if (snap.liveThreadCount !== undefined) tParts.push(`${snap.liveThreadCount} live`);
+    if (mp?.processCpuPct !== undefined) tParts.push(`CPU ${mp.processCpuPct}%`);
+    threadNode.description = tParts.join(' • ') || 'Inspect live threads';
+    threadNode.iconPath = new vscode.ThemeIcon('flame', new vscode.ThemeColor('charts.orange'));
+    threadNode.command = {
+      command: 'springUltimate.openConcurrencyVisualizer',
+      title: 'Open Live Thread Radar',
+    };
+    nodes.push(threadNode);
 
-    const pkgGroup = new JavaExplorerNode(
-      `Packages (${byPkg.size})`,
-      vscode.TreeItemCollapsibleState.Expanded,
+    // 4. Flags & System Properties
+    const flagsNode = new JavaExplorerNode(
+      `Flags & System Props (${snap.flags.length})`,
+      snap.flags.length > 0 ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
       () =>
-        [...byPkg.entries()]
-          .sort((a, b) => a[0].localeCompare(b[0]))
-          .map(([pkg, types]) => {
-            const pMetric = jm.packages.find((p) => p.packageName === pkg);
-            const pNode = new JavaExplorerNode(
-              pkg,
-              vscode.TreeItemCollapsibleState.Collapsed,
-              () =>
-                types.map((t) => {
-                  const hasMembers = t.methods.length > 0 || t.fields.length > 0;
-                  const tNode = new JavaExplorerNode(
-                    t.name,
-                    hasMembers ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
-                    () => [
-                      ...t.fields.slice(0, 20).map((f) => {
-                        const fn = new JavaExplorerNode(`${f.name}: ${f.type}`, vscode.TreeItemCollapsibleState.None);
-                        fn.description = f.isFinal ? 'final' : f.isStatic ? 'static' : 'field';
-                        fn.iconPath = new vscode.ThemeIcon('symbol-field');
-                        fn.command = {
-                          command: 'springUltimate.jumpToLocation',
-                          title: 'Jump to Field',
-                          arguments: [t.uri, f.line, 0],
-                        };
-                        return fn;
-                      }),
-                      ...t.methods.slice(0, 30).map((m) => {
-                        const mn = new JavaExplorerNode(`${m.name}(${m.paramsSummary})`, vscode.TreeItemCollapsibleState.None);
-                        mn.description = `${m.isConstructor ? 'ctor' : m.returnType} • CC ${m.cyclomaticComplexity}`;
-                        mn.iconPath = new vscode.ThemeIcon(
-                          m.isConstructor ? 'symbol-constructor' : 'symbol-method',
-                          m.cyclomaticComplexity >= 12 ? new vscode.ThemeColor('charts.orange') : undefined
-                        );
-                        mn.command = {
-                          command: 'springUltimate.jumpToLocation',
-                          title: 'Jump to Method',
-                          arguments: [t.uri, m.line, 0],
-                        };
-                        return mn;
-                      }),
-                    ]
-                  );
-                  tNode.description = `${t.kind} • ${t.methods.length}m • WMC ${t.wmc}${t.fanIn > 0 ? ` • in:${t.fanIn}` : ''}`;
-                  tNode.iconPath = new vscode.ThemeIcon(
-                    t.kind === 'interface'
-                      ? 'symbol-interface'
-                      : t.kind === 'enum'
-                        ? 'symbol-enum'
-                        : t.kind === 'record'
-                          ? 'symbol-struct'
-                          : 'symbol-class',
-                    new vscode.ThemeColor(
-                      t.kind === 'interface'
-                        ? 'charts.blue'
-                        : t.kind === 'record'
-                          ? 'charts.purple'
-                          : t.kind === 'enum'
-                            ? 'charts.orange'
-                            : 'charts.green'
-                    )
-                  );
-                  tNode.command = {
-                    command: 'springUltimate.jumpToLocation',
-                    title: 'Open Type',
-                    arguments: [t.uri, t.line, 0],
-                  };
-                  return tNode;
-                })
-            );
-            pNode.description = `${types.length} types${pMetric ? ` • I=${pMetric.instability.toFixed(2)}` : ''}`;
-            pNode.iconPath = new vscode.ThemeIcon('symbol-package');
-            return pNode;
+        snap.flags
+          .filter((f) => f.category === 'gc' || f.category === 'memory' || f.category === 'threads')
+          .slice(0, 15)
+          .map((f) => {
+            const fn = new JavaExplorerNode(f.name, vscode.TreeItemCollapsibleState.None);
+            fn.description = f.value || f.category;
+            fn.iconPath = new vscode.ThemeIcon('settings-gear');
+            fn.command = { command: 'springUltimate.openJavaPanel', title: 'Open JVM Flags', arguments: ['flags'] };
+            return fn;
           })
     );
-    pkgGroup.iconPath = new vscode.ThemeIcon('package');
-    nodes.push(pkgGroup);
+    flagsNode.description = `${snap.systemProperties.length} sys props`;
+    flagsNode.iconPath = new vscode.ThemeIcon('sliders', new vscode.ThemeColor('charts.blue'));
+    nodes.push(flagsNode);
+
+    // 5. ClassLoaders & JIT CodeCache
+    const rtNode = new JavaExplorerNode(
+      'ClassLoaders & JIT CodeCache',
+      snap.codeCache.length > 0 ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
+      () =>
+        snap.codeCache.map((p) => {
+          const cn = new JavaExplorerNode(p.name, vscode.TreeItemCollapsibleState.None);
+          cn.description = `${formatKbShort(p.usedKb)} / ${formatKbShort(p.sizeKb)} (${p.usedPct}%)`;
+          cn.iconPath = new vscode.ThemeIcon('zap');
+          cn.command = { command: 'springUltimate.openJavaPanel', title: 'Open ClassLoaders & JIT', arguments: ['runtime'] };
+          return cn;
+        })
+    );
+    rtNode.description =
+      snap.totalLoadedClasses !== undefined
+        ? `${snap.totalLoadedClasses.toLocaleString()} classes`
+        : `${snap.classLoaders.length} loaders`;
+    rtNode.iconPath = new vscode.ThemeIcon('symbol-class', new vscode.ThemeColor('charts.blue'));
+    nodes.push(rtNode);
+
+    // 6. jcmd Console shortcut
+    const jcmdNode = new JavaExplorerNode('jcmd Diagnostic Console', vscode.TreeItemCollapsibleState.None);
+    jcmdNode.description = 'VM.info, Heap, Metaspace, Threads';
+    jcmdNode.iconPath = new vscode.ThemeIcon('terminal');
+    jcmdNode.command = {
+      command: 'springUltimate.openJavaPanel',
+      title: 'Open jcmd Diagnostic Console',
+      arguments: ['jcmd'],
+    };
+    nodes.push(jcmdNode);
 
     return nodes;
   }

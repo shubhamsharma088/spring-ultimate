@@ -7,6 +7,9 @@ describe('workbenchProtocol', () => {
     expect(parseWebviewMessage({ type: 'sectionChanged', section: 'java', sub: 'hotspots' })).toBeDefined();
     expect(parseWebviewMessage({ type: 'jump', uri: 'file:///ws/App.java', line: 10 })).toBeDefined();
     expect(parseWebviewMessage({ type: 'setLoggerLevel', logger: 'ROOT', level: 'DEBUG' })).toBeDefined();
+    expect(parseWebviewMessage({ type: 'refreshJvm' })).toBeDefined();
+    expect(parseWebviewMessage({ type: 'triggerJvmGc' })).toBeDefined();
+    expect(parseWebviewMessage({ type: 'runJvmCommand', commandId: 'GC.heap_info' })).toBeDefined();
   });
 
   it('rejects malformed, unknown, or invalid payloads', () => {
@@ -17,5 +20,6 @@ describe('workbenchProtocol', () => {
     expect(parseWebviewMessage({ type: 'sectionChanged', section: 'invalid' })).toBeUndefined();
     expect(parseWebviewMessage({ type: 'jump', uri: '' })).toBeUndefined();
     expect(parseWebviewMessage({ type: 'setLoggerLevel', logger: 'ROOT' })).toBeUndefined();
+    expect(parseWebviewMessage({ type: 'runJvmCommand', commandId: '' })).toBeUndefined();
   });
 });
