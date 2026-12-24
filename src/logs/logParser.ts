@@ -34,6 +34,8 @@ export interface SpringRuntimeSignal {
   appClass?: string;
   javaVersion?: string;
   pid?: number;
+  classPathDir?: string;
+  workingDir?: string;
   activeProfiles?: string[];
   port?: number;
   scheme?: 'http' | 'https';
@@ -84,15 +86,25 @@ export function detectSpringRuntimeSignal(rawLine: string): SpringRuntimeSignal 
     matched = true;
   }
 
-  // Starting ResilienceLabApplication using Java 21.0.4 with PID 12345 (/path/...)
+  // Starting ResilienceLabApplication using Java 21.0.4 with PID 12345 (/path/to/classes started by user in /path/to/dir)
   const startingMatch = line.match(
-    /\bStarting\s+([A-Za-z0-9_$.]+)\s+(?:v[\w.-]+\s+)?using\s+Java\s+([\w.+_-]+)\s+with\s+PID\s+(\d+)/
+    /\bStarting\s+([A-Za-z0-9_$.]+)\s+(?:v[\w.-]+\s+)?using\s+Java\s+([\w.+_-]+)\s+with\s+PID\s+(\d+)(?:\s+\(([^)]+)\))?/
   );
   if (startingMatch) {
     signal.isSpringSignature = true;
     signal.appClass = startingMatch[1];
     signal.javaVersion = startingMatch[2];
     signal.pid = Number(startingMatch[3]);
+    if (startingMatch[4]) {
+      const paren = startingMatch[4].trim();
+      const startedByMatch = paren.match(/^(.+?)\s+started\s+by\s+.+?\s+in\s+(.+)$/);
+      if (startedByMatch) {
+        signal.classPathDir = startedByMatch[1].trim();
+        signal.workingDir = startedByMatch[2].trim();
+      } else {
+        signal.classPathDir = paren;
+      }
+    }
     matched = true;
   }
 

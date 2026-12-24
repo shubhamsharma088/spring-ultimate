@@ -52,7 +52,10 @@
       {
         "scopeName": "spring.embedded.injection",
         "path": "./syntaxes/spring-embedded.tmLanguage.json",
-        "injectTo": ["source.java", "source.kotlin"]
+        "injectTo": [
+          "source.java",
+          "source.kotlin"
+        ]
       }
     ],
     "mcpServerDefinitionProviders": [
@@ -75,27 +78,38 @@
         {
           "id": "springUltimate.endpoints",
           "name": "Spring Endpoints",
-          "contextualTitle": "Endpoints"
+          "contextualTitle": "Endpoints",
+          "icon": "media/gutter-endpoint.svg"
         },
         {
           "id": "springUltimate.actuator",
           "name": "Live Actuator",
-          "contextualTitle": "Actuator"
+          "contextualTitle": "Actuator",
+          "icon": "media/tab-visualizer.svg"
         },
         {
           "id": "springUltimate.services",
           "name": "Services & Docker",
-          "contextualTitle": "Services"
+          "contextualTitle": "Services",
+          "icon": "media/tab-logs.svg"
         },
         {
           "id": "springUltimate.beans",
           "name": "Spring Beans",
-          "contextualTitle": "Beans"
+          "contextualTitle": "Beans",
+          "icon": "media/gutter-bean.svg"
+        },
+        {
+          "id": "springUltimate.javaExplorer",
+          "name": "Java Code Inspector",
+          "contextualTitle": "Java Code",
+          "icon": "media/tab-graph.svg"
         },
         {
           "id": "springUltimate.properties",
           "name": "Spring Properties",
-          "contextualTitle": "Properties"
+          "contextualTitle": "Properties",
+          "icon": "media/gutter-property.svg"
         }
       ]
     },
@@ -104,6 +118,11 @@
         "command": "springUltimate.openWorkbench",
         "title": "Spring Ultimate: Open Unified Workbench",
         "icon": "$(layout)"
+      },
+      {
+        "command": "springUltimate.openJavaPanel",
+        "title": "Spring Ultimate: Open Expert Java Code Inspector Panel",
+        "icon": "$(symbol-class)"
       },
       {
         "command": "springUltimate.openHttpRunner",
@@ -381,6 +400,16 @@
         "icon": "$(clear-all)"
       },
       {
+        "command": "springUltimate.showLogs",
+        "title": "Spring Ultimate: Show Extension Logs",
+        "icon": "$(output)"
+      },
+      {
+        "command": "springUltimate.copyDiagnostics",
+        "title": "Spring Ultimate: Copy Extension Diagnostics",
+        "icon": "$(bug)"
+      },
+      {
         "command": "springUltimate.copyProperties",
         "title": "Spring Ultimate: Copy Shown Spring Properties",
         "icon": "$(copy)"
@@ -393,20 +422,62 @@
     ],
     "menus": {
       "commandPalette": [
-        { "command": "springUltimate.jumpToLocation", "when": "false" },
-        { "command": "springUltimate.openBeanClass", "when": "false" },
-        { "command": "springUltimate.addMissingProperty", "when": "false" },
-        { "command": "springUltimate.overrideDefaultProperty", "when": "false" },
-        { "command": "springUltimate.showBeanConsumers", "when": "false" },
-        { "command": "springUltimate.showBeanDependencies", "when": "false" },
-        { "command": "springUltimate.showPropertyUsages", "when": "false" },
-        { "command": "springUltimate.inspectActuatorJson", "when": "false" },
-        { "command": "springUltimate.openExternalUrl", "when": "false" },
-        { "command": "springUltimate.composeServiceStart", "when": "false" },
-        { "command": "springUltimate.composeServiceStop", "when": "false" },
-        { "command": "springUltimate.composeServiceLogs", "when": "false" },
-        { "command": "springUltimate.runTest", "when": "false" },
-        { "command": "springUltimate.openGraphQlRunner", "when": "false" }
+        {
+          "command": "springUltimate.jumpToLocation",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.openBeanClass",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.addMissingProperty",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.overrideDefaultProperty",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.showBeanConsumers",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.showBeanDependencies",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.showPropertyUsages",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.inspectActuatorJson",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.openExternalUrl",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.composeServiceStart",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.composeServiceStop",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.composeServiceLogs",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.runTest",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.openGraphQlRunner",
+          "when": "false"
+        }
       ],
       "editor/context": [
         {
@@ -457,6 +528,16 @@
           "command": "springUltimate.openBeanGraph",
           "when": "view == springUltimate.beans",
           "group": "navigation@3"
+        },
+        {
+          "command": "springUltimate.openJavaPanel",
+          "when": "view == springUltimate.javaExplorer",
+          "group": "navigation@1"
+        },
+        {
+          "command": "springUltimate.refreshIndex",
+          "when": "view == springUltimate.javaExplorer",
+          "group": "navigation@2"
         },
         {
           "command": "springUltimate.openConcurrencyVisualizer",
@@ -694,24 +775,14 @@
         "mac": "cmd+alt+v"
       },
       {
+        "command": "springUltimate.openJavaPanel",
+        "key": "ctrl+alt+i",
+        "mac": "cmd+alt+i"
+      },
+      {
         "command": "springUltimate.openConcurrencyVisualizer",
         "key": "ctrl+alt+t",
         "mac": "cmd+alt+t"
-      },
-      {
-        "command": "springUltimate.searchBeans",
-        "title": "Spring Ultimate: Search Spring Beans Tree",
-        "icon": "$(search)"
-      },
-      {
-        "command": "springUltimate.filterBeanMode",
-        "title": "Spring Ultimate: Filter Beans (All / User-Created / Auto-Created)",
-        "icon": "$(filter)"
-      },
-      {
-        "command": "springUltimate.clearBeanFilter",
-        "title": "Spring Ultimate: Clear Bean Tree Filter",
-        "icon": "$(clear-all)"
       },
       {
         "command": "springUltimate.searchProperties",
@@ -785,91 +856,191 @@
         },
         "springUltimate.workbenchOpenMode": {
           "type": "string",
-          "enum": ["active", "newWindow", "beside"],
+          "enum": [
+            "active",
+            "newWindow",
+            "beside"
+          ],
           "default": "active",
           "description": "Where the Spring Ultimate Workbench & Visualizer opens: 'active' (full width in active editor group, recommended for readability), 'newWindow' (dedicated floating window), or 'beside' (split side-by-side)."
         },
+        "springUltimate.index.exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/node_modules/**",
+            "**/target/**",
+            "**/build/**",
+            "**/.git/**",
+            "**/dist/**",
+            "**/out/**",
+            "**/bin/**",
+            "**/.gradle/**",
+            "**/.idea/**"
+          ],
+          "description": "Glob patterns excluded from Spring Ultimate workspace indexing."
+        },
+        "springUltimate.index.maxFiles": {
+          "type": "number",
+          "default": 5000,
+          "minimum": 100,
+          "description": "Maximum number of files indexed per file category to keep huge monorepos responsive."
+        },
+        "springUltimate.logLevel": {
+          "type": "string",
+          "enum": [
+            "debug",
+            "info",
+            "warn",
+            "error"
+          ],
+          "default": "info",
+          "description": "Verbosity level for the Spring Ultimate OutputChannel log."
+        },
+        "springUltimate.security.allowRemoteHosts": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow Actuator and HTTP Workbench requests to non-loopback remote hosts without a confirmation prompt."
+        },
         "springUltimate.features.lombok": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "description": "Lombok @RequiredArgsConstructor/@AllArgsConstructor DI wiring and @Entity + @Data diagnostics ('auto' enables only when Lombok is detected)."
         },
         "springUltimate.features.webFlux": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "description": "Spring WebFlux & reactive support (Netty EventLoop pool, reactive Request Lifecycle, blocking-call diagnostics). 'auto' activates only when WebFlux/reactive code is detected."
         },
         "springUltimate.features.webPipeline": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "description": "Servlet/WebFlux Filters, HandlerInterceptors, @RestControllerAdvice/@ExceptionHandler, Stack Detective handler matching, and WS/STOMP endpoints."
         },
         "springUltimate.features.outboundClients": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "description": "@FeignClient, @HttpExchange, RestClient/WebClient/RestTemplate, Spring Cloud Gateway routes, and Outbound Bean Graph column."
         },
         "springUltimate.features.messaging": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "description": "Kafka, RabbitMQ, SQS, JMS, Spring Cloud Stream, ApplicationEvent producer-consumer topology and listener diagnostics."
         },
         "springUltimate.features.dataAndCaching": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "description": "Multi-store Spring Data (@Entity/@Document/@RedisHash/JDBC), derived query breakdowns, Spring Cache, and deep @Transactional diagnostics."
         },
         "springUltimate.features.migrations": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "description": "Flyway (db/migration/*.sql) and Liquibase (db/changelog/*) schema migration scanning and timeline."
         },
         "springUltimate.features.batch": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "description": "Spring Batch Job/Step/Reader/Processor/Writer indexing and visual flow."
         },
         "springUltimate.features.graphql": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "description": "Spring for GraphQL resolvers, .graphqls schema scanning, N+1 diagnostics, and GraphQL runner."
         },
         "springUltimate.features.grpc": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "description": "Spring gRPC @GrpcService and .proto RPC indexing."
         },
         "springUltimate.features.springAi": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "description": "Spring AI ChatClient, @Tool, VectorStore, Advisor pipeline, and blocking-call warnings."
         },
         "springUltimate.features.testIntelligence": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "description": "Spring TestContext cache audit, @DirtiesContext/Testcontainers analysis, and Run/Debug Test CodeLens."
         },
         "springUltimate.features.modulith": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "description": "Spring Modulith @ApplicationModule discovery and cross-module internal package import diagnostics."
         },
         "springUltimate.features.extendedActuator": {
           "type": "string",
-          "enum": ["auto", "on", "off"],
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
           "default": "auto",
           "description": "Extended live Actuator endpoints (/conditions, /scheduledtasks, /caches with Evict, /flyway, /liquibase, /httpexchanges)."
         }
@@ -877,18 +1048,27 @@
     }
   },
   "scripts": {
-    "compile": "esbuild src/extension.ts --bundle --minify --outfile=dist/extension.js --external:vscode --format=cjs --platform=node && esbuild src/mcp/springMcpServer.ts --bundle --minify --outfile=dist/mcp-server.js --format=cjs --platform=node",
-    "compile:dev": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --sourcemap && esbuild src/mcp/springMcpServer.ts --bundle --outfile=dist/mcp-server.js --format=cjs --platform=node --sourcemap",
-    "watch": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --sourcemap --watch",
-    "typecheck": "tsc --noEmit",
+    "compile": "node scripts/build.mjs",
+    "compile:dev": "node scripts/build.mjs --dev",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "lint": "eslint src test",
+    "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\"",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "package": "npm run typecheck && npm run compile && npx @vscode/vsce package --no-dependencies --allow-missing-repository"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.85.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
-    "typescript": "^5.7.0"
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.7.0",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "minimatch": "^11.0.8"

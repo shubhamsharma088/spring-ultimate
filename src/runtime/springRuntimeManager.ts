@@ -11,7 +11,21 @@ import {
   SpringRuntimeSignal,
   stripAnsi,
 } from '../logs/logParser';
-import { fetchActuatorSnapshot } from '../actuator/actuatorClient';
+import { ActuatorSnapshot, fetchActuatorSnapshot } from '../actuator/actuatorClient';
+import {
+  DiscoveredWorkspaceJvm,
+  discoverWorkspaceSpringJvms,
+  getWorkspaceSessionPaths,
+  isPathWithinWorkspace,
+  LocalPortOwnershipResult,
+  verifyActuatorMatchesWorkspace,
+  verifyLocalPortOwnership,
+  WorkspaceJvmIdentity,
+} from './workspaceJvmMatcher';
+import { attachJvmLogTap, detachJvmLogTap, JvmLogTapHandle } from './jvmLogTap';
+import { resolveConfiguredLogFilePathAsync } from './logDiscovery';
+import { probeReachableLoki as probeLokiTarget } from './lokiClient';
+import { logger } from '../utils/logger';
 
 export type RuntimeSourceKind =
   | 'sidebar'
@@ -190,15 +204,6 @@ function normalizeTerminalLine(raw: string): string {
   return cleaned;
 }
 
-function execFileAsync(cmd: string, args: string[], timeoutMs = 3500): Promise<string> {
-  return new Promise((resolve, reject) => {
-    cp.execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) reject(new Error(stderr?.trim() || err.message));
-      else resolve(stdout);
-    });
-  });
-}
-
 export class SpringRuntimeSessionManager implements vscode.Disposable {
   private readonly _onDidIngestLogs = new vscode.EventEmitter<LogChunkEvent>();
   public readonly onDidIngestLogs = this._onDidIngestLogs.event;
@@ -247,9 +252,14 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
   private activePollTimer: NodeJS.Timeout | undefined;
   private activeFileWatcher: fs.FSWatcher | undefined;
   private activeFilePollTimer: NodeJS.Timeout | undefined;
+  private activeLogTap: JvmLogTapHandle | undefined;
   private tailedFileOffset = 0;
   private lastActuatorLen = 0;
   private lastLokiNs = 0;
+  private sessionLogPath: string | undefined;
+  private sessionMetaPath: string | undefined;
+  private sessionLogBytes = 0;
+  private sessionWriteQueue: Promise<void> = Promise.resolve();
 
   // Managed sidebar terminals & deduplication
   private readonly managedTerminals = new Map<vscode.Terminal, ManagedTerminalMeta>();
@@ -259,6 +269,7 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
 
   constructor(private readonly index: SpringIndex) {
     this.parser = new SpringLogStreamParser(this.detectAppPrefixes());
+    this.initSessionMirrorPaths();
 
     this.disposables.push(
       index.onDidChange(() => {
@@ -269,6 +280,97 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
 
     this.registerTerminalShellListeners();
     this.registerDebugAdapterTracker();
+  }
+
+  private initSessionMirrorPaths(): void {
+    const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (!wsRoot) return;
+    const paths = getWorkspaceSessionPaths(wsRoot);
+    this.sessionLogPath = paths.logFile;
+    this.sessionMetaPath = paths.metaFile;
+  }
+
+  public getWorkspaceIdentity(): WorkspaceJvmIdentity {
+    const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+    const activeMod = this.index.getActiveModuleDir();
+    const roots = activeMod ? [activeMod, ...workspaceRoots.filter((r) => r !== activeMod)] : workspaceRoots;
+    const apps = this.index.getSpringBootApps();
+    const appNames = new Set<string>();
+    const propName = this.index.resolveProperty('spring.application.name');
+    if (propName) appNames.add(propName);
+    const appPackages = new Set<string>();
+    for (const b of this.index.getBeans()) {
+      if (b.packageName) {
+        const parts = b.packageName.split('.');
+        appPackages.add(parts.slice(0, Math.min(3, parts.length)).join('.'));
+      }
+    }
+    return {
+      workspaceRoots: roots,
+      appFqns: apps.map((a) => a.fqn).filter(Boolean),
+      appClassNames: apps.map((a) => a.className).filter(Boolean),
+      appNames: [...appNames],
+      appPackages: [...appPackages],
+    };
+  }
+
+  /**
+   * Verifies that the configured localhost URL (HTTP or Actuator) actually belongs to THIS window's workspace
+   * and not an unrelated Spring Boot app started in another window or external directory.
+   */
+  public async verifyTargetBelongsToWorkspace(
+    url: string,
+    actuatorSnap?: {
+      online: boolean;
+      env?: { propertySources?: Array<{ name: string; properties?: Record<string, unknown> }> };
+      beans?: Array<{ name: string; type: string }>;
+    }
+  ): Promise<{ ok: boolean; portCheck: LocalPortOwnershipResult; reason?: string }> {
+    const identity = this.getWorkspaceIdentity();
+    const portCheck = await verifyLocalPortOwnership(url, identity, this.getPreferredPid());
+    if (!portCheck.ownedByWorkspace) {
+      return { ok: false, portCheck, reason: portCheck.reason };
+    }
+    if (actuatorSnap?.online) {
+      const actCheck = verifyActuatorMatchesWorkspace(actuatorSnap, identity);
+      if (!actCheck.matches) {
+        return { ok: false, portCheck, reason: actCheck.reason };
+      }
+    }
+    return { ok: true, portCheck };
+  }
+
+  private isExecutionInThisWorkspace(cwdUri: vscode.Uri | undefined): boolean {
+    if (!cwdUri?.fsPath) return true; // Unknown cwd -> verify via output banner signal
+    const roots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+    if (roots.length === 0) return true;
+    return isPathWithinWorkspace(cwdUri.fsPath, roots);
+  }
+
+  private doesSignalBelongToWorkspace(sig: SpringRuntimeSignal): boolean {
+    const identity = this.getWorkspaceIdentity();
+    if (identity.workspaceRoots.length === 0) return true;
+    if (sig.workingDir && !isPathWithinWorkspace(sig.workingDir, identity.workspaceRoots)) {
+      if (!sig.classPathDir || !isPathWithinWorkspace(sig.classPathDir, identity.workspaceRoots)) {
+        return false;
+      }
+    }
+    if (sig.classPathDir && !sig.workingDir && !isPathWithinWorkspace(sig.classPathDir, identity.workspaceRoots)) {
+      return false;
+    }
+    if (
+      sig.appClass &&
+      identity.appClassNames.length > 0 &&
+      !sig.workingDir &&
+      !sig.classPathDir
+    ) {
+      const simple = sig.appClass.split('.').pop() || sig.appClass;
+      const matchesApp =
+        identity.appFqns.includes(sig.appClass) ||
+        identity.appClassNames.includes(simple);
+      if (!matchesApp) return false;
+    }
+    return true;
   }
 
   // ==================== PUBLIC GETTERS ====================
@@ -404,6 +506,11 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
 
     if (!this.isAutoAttachEnabled()) return;
 
+    // Enforce window/workspace isolation: ignore commands started in a directory outside this window's workspace
+    if (!this.isExecutionInThisWorkspace(event.execution.cwd)) {
+      return;
+    }
+
     const cmd = event.execution.commandLine?.value?.trim() ?? '';
     if (this.isLikelySpringCommand(cmd)) {
       this.trackedExecutions.add(event.execution);
@@ -501,6 +608,10 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
 
           const sig = detectSpringRuntimeSignal(line);
           if (sig?.isSpringSignature) {
+            // Verify this Spring Boot app belongs to THIS window's workspace before auto-attaching
+            if (!this.doesSignalBelongToWorkspace(sig)) {
+              return;
+            }
             // Promote! Attach seamlessly with all lines from the beginning
             this.stopNonTerminalResources();
             this.activeTerminal = terminal;
@@ -626,24 +737,27 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     }
 
     // Fallback when shell integration is disabled or unavailable in this IDE/shell
-    if (process.platform !== 'win32') {
-      const tmpLog = path.join(os.tmpdir(), `spring-ultimate-run-${process.pid}-${Date.now()}.log`);
-      try {
-        fs.writeFileSync(tmpLog, '', 'utf8');
-        meta.tmpLogFile = tmpLog;
-        this.tempLogFiles.add(tmpLog);
+    const tmpLog = path.join(os.tmpdir(), `spring-ultimate-run-${process.pid}-${Date.now()}.log`);
+    try {
+      fs.writeFileSync(tmpLog, '', 'utf8');
+      meta.tmpLogFile = tmpLog;
+      this.tempLogFiles.add(tmpLog);
+      if (process.platform !== 'win32') {
         const escapedLog = tmpLog.replace(/"/g, '\\"');
         term.sendText(`(${opts.cmd}) 2>&1 | tee "${escapedLog}"`, true);
-        this.startFileTailing(tmpLog, {
-          source: 'sidebar',
-          sourceLabel: `Sidebar: ${opts.appLabel} (${opts.profile})`,
-          terminal: term,
-          status: 'starting',
-        });
-        return term;
-      } catch {
-        // Fall through to plain sendText
+      } else {
+        const escapedLog = tmpLog.replace(/'/g, "''");
+        term.sendText(`& { ${opts.cmd} } 2>&1 | Tee-Object -FilePath '${escapedLog}'`, true);
       }
+      this.startFileTailing(tmpLog, {
+        source: 'sidebar',
+        sourceLabel: `Sidebar: ${opts.appLabel} (${opts.profile})`,
+        terminal: term,
+        status: 'starting',
+      });
+      return term;
+    } catch {
+      // Fall through to plain sendText
     }
 
     term.sendText(opts.cmd, true);
@@ -770,6 +884,17 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
             nameLower.includes('spring') ||
             nameLower.includes('application');
           if (!isJvm) return undefined;
+
+          // Enforce workspace isolation: ignore debug sessions belonging to a folder outside this window
+          const wsRoots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+          const dbgFolder = debugSession.workspaceFolder?.uri.fsPath;
+          const dbgCwd = typeof (debugSession.configuration as Record<string, unknown>)?.cwd === 'string'
+            ? String((debugSession.configuration as Record<string, unknown>).cwd)
+            : undefined;
+          if (wsRoots.length > 0) {
+            if (dbgFolder && !isPathWithinWorkspace(dbgFolder, wsRoots)) return undefined;
+            if (dbgCwd && !isPathWithinWorkspace(dbgCwd, wsRoots)) return undefined;
+          }
 
           // If the Java debugger runs inside VS Code's integratedTerminal, shell integration handles stdout
           const consoleMode = String((debugSession.configuration as Record<string, unknown>)?.console ?? '');
@@ -1060,37 +1185,46 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     });
 
     let partial = '';
-    const readDelta = () => {
-      if (this.activeStreamToken !== token) return;
+    let reading = false;
+    const readDelta = async () => {
+      if (this.activeStreamToken !== token || reading) return;
+      reading = true;
       try {
-        const stat = fs.statSync(filePath);
+        const stat = await fs.promises.stat(filePath);
         if (stat.size < this.tailedFileOffset) this.tailedFileOffset = 0;
         if (stat.size > this.tailedFileOffset) {
-          const fd = fs.openSync(filePath, 'r');
           const len = stat.size - this.tailedFileOffset;
-          const buf = Buffer.alloc(len);
-          fs.readSync(fd, buf, 0, len, this.tailedFileOffset);
-          fs.closeSync(fd);
-          this.tailedFileOffset = stat.size;
+          const handle = await fs.promises.open(filePath, 'r');
+          try {
+            const buf = Buffer.alloc(len);
+            await handle.read(buf, 0, len, this.tailedFileOffset);
+            this.tailedFileOffset = stat.size;
 
-          partial += buf.toString('utf8');
-          const lines = partial.split('\n');
-          partial = lines.pop() ?? '';
-          const cleaned = lines.map(normalizeTerminalLine).filter((l) => l.trim().length > 0);
-          if (cleaned.length > 0) this.ingestRawLines(cleaned);
+            partial += buf.toString('utf8');
+            const lines = partial.split('\n');
+            partial = lines.pop() ?? '';
+            const cleaned = lines.map(normalizeTerminalLine).filter((l) => l.trim().length > 0);
+            if (cleaned.length > 0 && this.activeStreamToken === token) {
+              this.ingestRawLines(cleaned);
+            }
+          } finally {
+            await handle.close();
+          }
         }
       } catch {
         // Ignore transient rotation / creation race
+      } finally {
+        reading = false;
       }
     };
 
-    readDelta();
+    void readDelta();
     try {
-      this.activeFileWatcher = fs.watch(filePath, () => readDelta());
+      this.activeFileWatcher = fs.watch(filePath, () => void readDelta());
     } catch {
       // Poll fallback handles files that don't exist yet or don't emit fs.watch reliably
     }
-    this.activeFilePollTimer = setInterval(readDelta, 500);
+    this.activeFilePollTimer = setInterval(() => void readDelta(), 500);
   }
 
   public async pickAndTailLogFile(): Promise<void> {
@@ -1136,18 +1270,18 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
   }
 
   /**
-   * Smart Start-or-Attach check: verifies whether the Spring Boot app is already
-   * running (either already attached, reachable over HTTP/Actuator, or present as a
-   * matching local Spring JVM via jcmd). If running, attaches to the best live log &
-   * telemetry source and returns { attached: true }; otherwise returns { attached: false }
-   * so the caller can start the application.
+   * Smart Start-or-Attach check: verifies whether THIS workspace's Spring Boot app is already
+   * running (either already attached in this window, or verified to belong to this workspace).
+   * Never attaches to unrelated Spring Boot apps started in other windows or directories!
+   * When attaching without Loki or logging.file.name, automatically enables the Live JVM Log Tap.
    */
   public async detectAndAttachIfRunning(): Promise<{
     attached: boolean;
     alreadyAttached?: boolean;
+    foreignAppWarning?: string;
     session: RuntimeSessionInfo;
   }> {
-    // 1. Already attached to a live terminal, sidebar, or debug session
+    // 1. Already attached to a live terminal, sidebar, or debug session in this window
     if (
       this.session.attached &&
       this.isRunningOrStarting() &&
@@ -1159,21 +1293,56 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
       return { attached: true, alreadyAttached: true, session: this.getSession() };
     }
 
-    // 2. Actively probe whether the app is actually UP right now (Actuator, HTTP port, local JVM)
+    // 2. Actively probe ONLY workspace-verified JVMs and verify localhost port ownership before touching Actuator/HTTP
+    const baseUrl = this.index.getBaseUrl();
     const actuatorUrl = this.index.getActuatorBaseUrl();
     const auth = this.index.getActuatorAuthHeader();
-    const [snap, httpUp, jvms] = await Promise.all([
-      fetchActuatorSnapshot(actuatorUrl, auth),
-      this.isBaseUrlListening(),
+
+    const [jvms, basePortCheck, actuatorPortCheck] = await Promise.all([
       this.discoverLocalSpringJvms(),
+      this.verifyTargetBelongsToWorkspace(baseUrl),
+      actuatorUrl !== baseUrl
+        ? this.verifyTargetBelongsToWorkspace(actuatorUrl)
+        : Promise.resolve(undefined),
     ]);
 
-    const appIsUp = snap.online || httpUp || jvms.length > 0;
-    if (!appIsUp) {
-      return { attached: false, session: this.getSession() };
+    const effectiveActuatorPortOk = actuatorPortCheck ? actuatorPortCheck.ok : basePortCheck.ok;
+
+    const offlineSnap = (fetchedAt = ''): ActuatorSnapshot => ({
+      online: false,
+      baseUrl: actuatorUrl,
+      fetchedAt,
+      availableEndpoints: [],
+    });
+
+    // Only probe Actuator / HTTP if the port is NOT owned by a foreign app outside this window!
+    const [rawSnap, rawHttpUp] = await Promise.all([
+      effectiveActuatorPortOk ? fetchActuatorSnapshot(actuatorUrl, auth) : Promise.resolve(offlineSnap()),
+      basePortCheck.ok ? this.isBaseUrlListening() : Promise.resolve(false),
+    ]);
+
+    // Secondary check: verify Actuator /env & /beans match THIS workspace
+    let snap: ActuatorSnapshot = rawSnap;
+    let foreignWarning: string | undefined;
+    if (!basePortCheck.ok) {
+      foreignWarning = basePortCheck.reason;
+    } else if (actuatorPortCheck && !actuatorPortCheck.ok) {
+      foreignWarning = actuatorPortCheck.reason;
+    } else if (rawSnap.online) {
+      const actCheck = await this.verifyTargetBelongsToWorkspace(actuatorUrl, rawSnap);
+      if (!actCheck.ok) {
+        snap = offlineSnap(rawSnap.fetchedAt);
+        foreignWarning = actCheck.reason;
+      }
     }
 
-    // If we were already attached to a live external/actuator/loki/file stream and app is still up, keep it
+    const httpUp = rawHttpUp && !foreignWarning;
+    const appIsUp = snap.online || httpUp || jvms.length > 0;
+    if (!appIsUp) {
+      return { attached: false, foreignAppWarning: foreignWarning, session: this.getSession() };
+    }
+
+    // If we were already attached to a live workspace stream and app is still up, keep it
     if (this.session.attached && this.isRunningOrStarting()) {
       this._onDidAppBecomeReady.fire(this.getSession());
       return { attached: true, alreadyAttached: true, session: this.getSession() };
@@ -1186,13 +1355,49 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     }
 
     const matchedJvm = jvms[0];
-    const detectedPid = matchedJvm ? Number(matchedJvm.pid) : undefined;
+    const detectedPid = matchedJvm
+      ? Number(matchedJvm.pid)
+      : basePortCheck.portCheck.listeningPid
+        ? Number(basePortCheck.portCheck.listeningPid)
+        : undefined;
 
-    // 3. Pick best live log + telemetry attachment for the already-running app
+    await this.attachBestLogSourceForWorkspaceApp({
+      snap,
+      matchedJvm,
+      detectedPid,
+      actuatorUrl,
+      baseUrl,
+    });
+    return { attached: true, session: this.getSession() };
+  }
+
+  /**
+   * Attaches to the best available Loki-free log stream for a verified workspace Spring Boot app:
+   * 1. Actuator /logfile (if exposed)
+   * 2. Process open log file / redirected stdout (lsof / VM.system_properties)
+   * 3. Workspace configured log file (logging.file.name, logback*.xml, log4j2*.xml, logs/*.log)
+   * 4. Live JVM Log Tap (dynamic Logback/Log4j2/stdout tap via JDK Attach API — zero Loki, zero restart!)
+   * 5. Actuator /httpexchanges (if available)
+   * 6. Optional Loki (ONLY if explicitly configured in this workspace with a non-wildcard app name)
+   * 7. Telemetry-only fallback (with one-click Live Log Tap / Restart in Attached Terminal)
+   */
+  private async attachBestLogSourceForWorkspaceApp(opts: {
+    snap: {
+      online: boolean;
+      availableEndpoints: string[];
+      env?: { activeProfiles?: string[]; propertySources?: Array<{ name: string; properties?: Record<string, unknown> }> };
+    };
+    matchedJvm?: DiscoveredWorkspaceJvm;
+    detectedPid?: number;
+    actuatorUrl: string;
+    baseUrl: string;
+  }): Promise<void> {
+    const { snap, matchedJvm, detectedPid, actuatorUrl, baseUrl } = opts;
+
     if (snap.online && snap.availableEndpoints.includes('logfile')) {
       this.startActuatorLogfilePolling(detectedPid);
       this._onDidAppBecomeReady.fire(this.getSession());
-      return { attached: true, session: this.getSession() };
+      return;
     }
 
     if (matchedJvm?.logFile) {
@@ -1202,10 +1407,10 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
         pid: detectedPid,
       });
       this._onDidAppBecomeReady.fire(this.getSession());
-      return { attached: true, session: this.getSession() };
+      return;
     }
 
-    const diskLogFile = this.resolveConfiguredLogFilePath(snap.env);
+    const diskLogFile = await this.resolveConfiguredLogFilePath(snap.env);
     if (diskLogFile) {
       this.startFileTailing(diskLogFile, {
         source: 'file',
@@ -1213,36 +1418,47 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
         pid: detectedPid,
       });
       this._onDidAppBecomeReady.fire(this.getSession());
-      return { attached: true, session: this.getSession() };
+      return;
+    }
+
+    // Live JVM Log Tap: streams logs directly from the attached JVM without Loki or logging.file.name!
+    const tapPid = matchedJvm?.pid || (detectedPid ? String(detectedPid) : undefined);
+    if (tapPid) {
+      const tapped = await this.startLiveJvmLogTap(tapPid, matchedJvm?.cmd);
+      if (tapped) {
+        this._onDidAppBecomeReady.fire(this.getSession());
+        return;
+      }
+    }
+
+    if (snap.online && snap.availableEndpoints.includes('httpexchanges')) {
+      this.startActuatorHttpExchangesPolling(detectedPid, matchedJvm?.cmd);
+      this._onDidAppBecomeReady.fire(this.getSession());
+      return;
     }
 
     const loki = await this.probeReachableLoki();
     if (loki) {
       this.startLokiPolling(loki.base, loki.query, detectedPid);
       this._onDidAppBecomeReady.fire(this.getSession());
-      return { attached: true, session: this.getSession() };
-    }
-
-    if (snap.online && snap.availableEndpoints.includes('httpexchanges')) {
-      this.startActuatorHttpExchangesPolling(detectedPid, matchedJvm?.cmd);
-      this._onDidAppBecomeReady.fire(this.getSession());
-      return { attached: true, session: this.getSession() };
+      return;
     }
 
     if (matchedJvm) {
       this.attachExternalTelemetryOnly(matchedJvm.pid, matchedJvm.cmd, snap.online);
-      return { attached: true, session: this.getSession() };
+      return;
     }
 
-    // App responded on HTTP / Actuator even without jcmd or logfile
-    const portMatch = this.index.getBaseUrl().match(/:(\d+)(?:\/|$)/);
+    // App responded on HTTP / Actuator even without local PID
+    const portMatch = baseUrl.match(/:(\d+)(?:\/|$)/);
     this.startNewSession({
       source: 'external',
-      sourceLabel: `Running App (${this.index.getBaseUrl()})`,
+      sourceLabel: `Running App (${baseUrl})`,
       detail: snap.online
-        ? `Attached to running app (${actuatorUrl}) • Telemetry live, but external terminal stdout is OS-isolated — restart in attached terminal or set logging.file.name to stream logs.`
-        : `Attached to running app (${this.index.getBaseUrl()}) • HTTP reachable (external terminal stdout is OS-isolated).`,
+        ? `Attached to workspace app (${actuatorUrl}) • Telemetry live. Start in an attached terminal or expose /actuator/logfile for full stdout.`
+        : `Attached to workspace app (${baseUrl}) • HTTP reachable.`,
       status: 'running',
+      pid: detectedPid,
       canStopProcess: false,
       canDetach: true,
       telemetryOnly: true,
@@ -1252,7 +1468,50 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
       this.emitSessionChange();
     }
     this._onDidAppBecomeReady.fire(this.getSession());
-    return { attached: true, session: this.getSession() };
+  }
+
+  /**
+   * Dynamically attaches the Loki-free JVM Log Tap agent to a verified workspace PID
+   * and tails its live output stream into Log Explorer + workspace session log file.
+   */
+  public async startLiveJvmLogTap(pid: string, cmd?: string): Promise<boolean> {
+    const res = await attachJvmLogTap(pid);
+    if (!res.ok) {
+      return false;
+    }
+    const handle = res.handle;
+    this.startFileTailing(handle.logFile, {
+      source: 'external',
+      sourceLabel: `Attached PID ${pid} (${handle.mode} live tap)`,
+      status: 'running',
+      pid: Number(pid),
+    });
+    // Track handle AFTER startFileTailing (which calls stopNonTerminalResources)
+    this.activeLogTap = handle;
+    if (cmd) {
+      this.session.appClass = cmd.split(/\s+/)[0]?.split('.').pop();
+    }
+    this.session.detail = `Attached to workspace PID ${pid} via live ${handle.mode} log tap (no Loki required) — streaming new log events in real time`;
+    this.emitSessionChange();
+    return true;
+  }
+
+  public async enableLiveLogTapForCurrentSession(): Promise<{ ok: boolean; error?: string }> {
+    const pid = this.session.pid ? String(this.session.pid) : (await this.discoverLocalSpringJvms())[0]?.pid;
+    if (!pid) {
+      return {
+        ok: false,
+        error: 'No running Spring Boot JVM found for this workspace window.',
+      };
+    }
+    const ok = await this.startLiveJvmLogTap(pid, this.session.appClass);
+    if (!ok) {
+      return {
+        ok: false,
+        error: `Could not attach live log tap to PID ${pid}. Ensure JDK (javac/java/jar) is on PATH and dynamic agent loading is permitted.`,
+      };
+    }
+    return { ok: true };
   }
 
   public async tryAutoAttachExternal(): Promise<boolean> {
@@ -1260,99 +1519,23 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
       return true;
     }
 
-    // 1. Check if Actuator is online
-    const actuatorUrl = this.index.getActuatorBaseUrl();
-    const auth = this.index.getActuatorAuthHeader();
-    const snap = await fetchActuatorSnapshot(actuatorUrl, auth);
-
-    if (snap.online) {
-      // Sync live profile from /actuator/env if available
-      const envProfile = snap.env?.activeProfiles?.[0];
-      if (envProfile && envProfile !== this.index.getActiveProfile()) {
-        this.index.setActiveProfile(envProfile);
-      }
-
-      // 1a. Best option: /actuator/logfile is exposed
-      if (snap.availableEndpoints.includes('logfile')) {
-        this.startActuatorLogfilePolling();
-        return true;
-      }
-
-      // 1b. Check if logging.file.name or logging.file.path exists on disk (Actuator env, config, logback, or logs/)
-      const diskLogFile = this.resolveConfiguredLogFilePath(snap.env);
-      if (diskLogFile) {
-        this.startFileTailing(diskLogFile, {
-          source: 'file',
-          sourceLabel: `Log file: ${path.basename(diskLogFile)}`,
-        });
-        return true;
-      }
-
-      // 1c. Check if Loki is configured & reachable
-      const loki = await this.probeReachableLoki();
-      if (loki) {
-        this.startLokiPolling(loki.base, loki.query);
-        return true;
-      }
-
-      // 1d. Check local Spring JVM via jcmd -l (+ open log files / redirected stdout via lsof)
-      const jvms = await this.discoverLocalSpringJvms();
-      if (jvms.length > 0) {
-        const chosen = jvms[0];
-        if (chosen.logFile) {
-          this.startFileTailing(chosen.logFile, {
-            source: 'external',
-            sourceLabel: `PID ${chosen.pid} (${path.basename(chosen.logFile)})`,
-            pid: Number(chosen.pid),
-          });
-          return true;
-        }
-        if (snap.availableEndpoints.includes('httpexchanges')) {
-          this.startActuatorHttpExchangesPolling(Number(chosen.pid), chosen.cmd);
-          return true;
-        }
-        this.attachExternalTelemetryOnly(chosen.pid, chosen.cmd, true);
-        return true;
-      }
-
-      if (snap.availableEndpoints.includes('httpexchanges')) {
-        this.startActuatorHttpExchangesPolling();
-        return true;
-      }
-
-      // Actuator is up even without a log file/Loki
-      this.startNewSession({
-        source: 'external',
-        sourceLabel: `External App (${this.index.getBaseUrl()})`,
-        detail: `Connected to Actuator (${actuatorUrl}) • External terminal stdout is OS-isolated — restart in attached terminal or configure logging.file.name.`,
-        status: 'running',
-        canStopProcess: false,
-        canDetach: true,
-        telemetryOnly: true,
-      });
-      this._onDidAppBecomeReady.fire(this.getSession());
+    // Strict window isolation: ONLY auto-attach if a running app is verified to belong to THIS workspace!
+    const result = await this.detectAndAttachIfRunning();
+    if (result.attached) {
       return true;
     }
 
-    // 2. Even if Actuator is offline/not exposed, check local JVM open log files & configured log file on disk
-    const jvms = await this.discoverLocalSpringJvms();
-    if (jvms.length > 0 && jvms[0].logFile) {
-      this.startFileTailing(jvms[0].logFile, {
-        source: 'external',
-        sourceLabel: `PID ${jvms[0].pid} (${path.basename(jvms[0].logFile)})`,
-        pid: Number(jvms[0].pid),
-      });
-      return true;
+    if (result.foreignAppWarning) {
+      this.updateDetail(
+        `Idle • ${result.foreignAppWarning} (this window is isolated to its own workspace)`
+      );
+      return false;
     }
 
-    const diskLogFile = this.resolveConfiguredLogFilePath();
+    // If no app is running right now, check if there is a recent log file inside THIS workspace to view
+    const diskLogFile = await this.resolveConfiguredLogFilePath();
     if (diskLogFile) {
       this.startFileTailing(diskLogFile);
-      return true;
-    }
-
-    if (jvms.length > 0) {
-      this.attachExternalTelemetryOnly(jvms[0].pid, jvms[0].cmd, false);
       return true;
     }
 
@@ -1367,92 +1550,86 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
       action: () => Promise<void> | void;
     }> = [];
 
-    // 1. Discover local Spring JVMs + Actuator + Loki + log files in parallel
-    const [jvms, snap, loki] = await Promise.all([
+    const actuatorUrl = this.index.getActuatorBaseUrl();
+    const baseUrl = this.index.getBaseUrl();
+
+    // 1. Discover ONLY THIS workspace's Spring JVMs + verify Actuator ownership + Loki in parallel
+    const [jvms, portCheck, loki] = await Promise.all([
       this.discoverLocalSpringJvms(),
-      fetchActuatorSnapshot(this.index.getActuatorBaseUrl(), this.index.getActuatorAuthHeader()),
+      this.verifyTargetBelongsToWorkspace(actuatorUrl),
       this.probeReachableLoki(),
     ]);
+
+    let snap = portCheck.ok
+      ? await fetchActuatorSnapshot(actuatorUrl, this.index.getActuatorAuthHeader())
+      : { online: false, baseUrl: actuatorUrl, fetchedAt: '', availableEndpoints: [] as string[], env: undefined };
+
+    if (snap.online) {
+      const actCheck = await this.verifyTargetBelongsToWorkspace(actuatorUrl, snap);
+      if (!actCheck.ok) {
+        snap = { online: false, baseUrl: actuatorUrl, fetchedAt: snap.fetchedAt, availableEndpoints: [], env: undefined };
+      }
+    }
 
     // Actuator /logfile
     if (snap.online && snap.availableEndpoints.includes('logfile')) {
       picks.push({
         label: '$(radio-tower) Actuator /logfile (Live)',
-        description: `${this.index.getActuatorBaseUrl()}/logfile`,
-        detail: 'Stream live logs directly from the running Spring Boot Actuator endpoint',
+        description: `${actuatorUrl}/logfile`,
+        detail: 'Stream live logs directly from this workspace app Actuator endpoint (no Loki needed)',
         action: () => this.startActuatorLogfilePolling(),
       });
     }
 
-    const diskLogFile = this.resolveConfiguredLogFilePath(snap.env);
+    const diskLogFile = await this.resolveConfiguredLogFilePath(snap.env);
 
-    // Local Spring JVMs discovered via jcmd -l (automatically chains into best available log stream!)
+    // Local Spring JVMs strictly verified to belong to THIS window's workspace
     for (const jvm of jvms) {
       const hasActuatorLog = snap.online && snap.availableEndpoints.includes('logfile');
-      const hasHttpEx = snap.online && snap.availableEndpoints.includes('httpexchanges');
       const streamHint = jvm.logFile
         ? `Tailing ${path.basename(jvm.logFile)}`
         : hasActuatorLog
           ? 'Streaming via Actuator /logfile'
           : diskLogFile
             ? `Tailing ${path.basename(diskLogFile)}`
-            : loki
-              ? 'Streaming via Loki'
-              : hasHttpEx
-                ? 'Streaming Actuator /httpexchanges'
-                : 'Telemetry / jcmd (stdout requires attached terminal or logging.file.name)';
+            : 'Live JVM Log Tap (Logback/Log4j2/stdout — no Loki required)';
       picks.push({
-        label: `$(vm-running) Attach Local JVM — PID ${jvm.pid}`,
+        label: `$(vm-running) Attach Workspace JVM — PID ${jvm.pid}`,
         description: streamHint,
-        detail: jvm.cmd || `PID ${jvm.pid}`,
-        action: () => {
-          const pidNum = Number(jvm.pid);
-          if (jvm.logFile) {
-            this.startFileTailing(jvm.logFile, {
-              source: 'external',
-              sourceLabel: `PID ${jvm.pid} (${path.basename(jvm.logFile)})`,
-              pid: pidNum,
-            });
-          } else if (hasActuatorLog) {
-            this.startActuatorLogfilePolling(pidNum);
-          } else if (diskLogFile) {
-            this.startFileTailing(diskLogFile, {
-              source: 'file',
-              sourceLabel: `PID ${jvm.pid} (${path.basename(diskLogFile)})`,
-              pid: pidNum,
-            });
-          } else if (loki) {
-            this.startLokiPolling(loki.base, loki.query, pidNum);
-          } else if (hasHttpEx) {
-            this.startActuatorHttpExchangesPolling(pidNum, jvm.cmd);
-          } else {
-            this.attachExternalTelemetryOnly(jvm.pid, jvm.cmd, snap.online);
-          }
+        detail: `${jvm.cmd || `PID ${jvm.pid}`} • matched via ${jvm.matchReason}`,
+        action: async () => {
+          await this.attachBestLogSourceForWorkspaceApp({
+            snap,
+            matchedJvm: jvm,
+            detectedPid: Number(jvm.pid),
+            actuatorUrl,
+            baseUrl,
+          });
         },
       });
     }
 
-    // Configured logging.file.name on disk
+    // Configured logging.file.name on disk (within this workspace)
     if (diskLogFile) {
       picks.push({
-        label: `$(file-text) Tail Configured Log File (${path.basename(diskLogFile)})`,
+        label: `$(file-text) Tail Workspace Log File (${path.basename(diskLogFile)})`,
         description: diskLogFile,
-        detail: 'Resolved from logging.file.name / logging.file.path or workspace logs',
+        detail: 'Resolved from logging.file.name / logging.file.path / logback / workspace logs',
         action: () => this.startFileTailing(diskLogFile),
       });
     }
 
-    // Loki if reachable
+    // Loki ONLY if configured & reachable for this workspace app
     if (loki) {
       picks.push({
-        label: '$(output) Attach Loki Live Stream',
+        label: '$(output) Attach Loki Live Stream (Optional)',
         description: loki.base,
         detail: `Query: ${loki.query}`,
         action: () => this.startLokiPolling(loki.base, loki.query),
       });
     }
 
-    // Docker Compose services
+    // Docker Compose services defined in THIS workspace
     for (const cf of this.index.getComposeFiles()) {
       for (const svc of cf.services) {
         picks.push({
@@ -1470,11 +1647,11 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
       action: () => this.pickAndTailLogFile(),
     });
 
-    // Launch via Sidebar if no terminal is running
+    // Launch via Sidebar
     picks.push({
       label: '$(play) Start Spring Boot in Integrated Terminal (Auto-Attached)',
       description: `Profile: ${this.index.getActiveProfile()}`,
-      detail: 'Starts app in a VS Code terminal and streams all stdout/stderr + Actuator automatically',
+      detail: 'Starts this workspace app in a VS Code terminal and streams all stdout/stderr automatically',
       action: async () => {
         await vscode.commands.executeCommand('springUltimate.runSpringApp');
       },
@@ -1482,7 +1659,9 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
 
     const chosen = await vscode.window.showQuickPick(picks, {
       placeHolder:
-        'Attach Spring Ultimate to a running app or log source (integrated terminals auto-attach automatically)',
+        jvms.length > 0
+          ? 'Attach to this window’s running Spring Boot app or log source (scoped to this workspace)'
+          : 'No running Spring Boot JVM detected for this workspace — pick a log source or start the app',
     });
     if (chosen) {
       await chosen.action();
@@ -1493,10 +1672,10 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     this.stopAllStreams();
     this.startNewSession({
       source: 'external',
-      sourceLabel: `External JVM (PID ${pid})`,
+      sourceLabel: `Workspace JVM (PID ${pid})`,
       detail: actuatorOnline
-        ? `Attached to PID ${pid} (Actuator + jcmd active). External terminal stdout isn't readable by OS — restart in attached terminal or set logging.file.name for logs.`
-        : `Attached to PID ${pid} (jcmd active). External terminal stdout isn't readable by OS — restart in attached terminal or set logging.file.name for logs.`,
+        ? `Attached to workspace PID ${pid} (Actuator + jcmd active). Click "Enable Live Log Tap" or restart in attached terminal to stream logs.`
+        : `Attached to workspace PID ${pid} (jcmd active). Click "Enable Live Log Tap" or restart in attached terminal to stream logs.`,
       status: 'running',
       pid: Number(pid),
       appClass: cmd.split(/\s+/)[0]?.split('.').pop(),
@@ -1537,208 +1716,35 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
 
   private async probeActuatorForFallback(): Promise<void> {
     if (this.session.status === 'running' || this.session.status === 'stopped') return;
-    const snap = await fetchActuatorSnapshot(
-      this.index.getActuatorBaseUrl(),
-      this.index.getActuatorAuthHeader()
-    );
+    const actuatorUrl = this.index.getActuatorBaseUrl();
+    const check = await this.verifyTargetBelongsToWorkspace(actuatorUrl);
+    if (!check.ok) return;
+    const snap = await fetchActuatorSnapshot(actuatorUrl, this.index.getActuatorAuthHeader());
     if (snap.online) {
+      const actCheck = await this.verifyTargetBelongsToWorkspace(actuatorUrl, snap);
+      if (!actCheck.ok) return;
       this.session.status = 'running';
       this.emitSessionChange();
       this._onDidAppBecomeReady.fire(this.getSession());
     }
   }
 
-  private resolveConfiguredLogFilePath(actuatorEnv?: {
+  private async resolveConfiguredLogFilePath(actuatorEnv?: {
     propertySources?: Array<{ name: string; properties?: Record<string, unknown> }>;
-  }): string | undefined {
-    const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    const fromActuator = (key: string): string | undefined => {
-      for (const ps of actuatorEnv?.propertySources ?? []) {
-        const rawVal = ps.properties?.[key];
-        if (typeof rawVal === 'string' && rawVal.trim()) return rawVal.trim();
-        if (rawVal && typeof rawVal === 'object' && 'value' in rawVal) {
-          const v = (rawVal as { value?: unknown }).value;
-          if (typeof v === 'string' && v.trim()) return v.trim();
-        }
-      }
-      return undefined;
-    };
-
-    const fileName =
-      fromActuator('logging.file.name') ||
-      fromActuator('LOGGING_FILE_NAME') ||
-      this.index.resolveProperty('logging.file.name');
-    if (fileName) {
-      const candidate = path.isAbsolute(fileName) ? fileName : wsRoot ? path.join(wsRoot, fileName) : fileName;
-      if (fs.existsSync(candidate)) return candidate;
-    }
-
-    const filePath =
-      fromActuator('logging.file.path') ||
-      fromActuator('LOGGING_FILE_PATH') ||
-      this.index.resolveProperty('logging.file.path');
-    if (filePath) {
-      const dir = path.isAbsolute(filePath) ? filePath : wsRoot ? path.join(wsRoot, filePath) : filePath;
-      const springLog = path.join(dir, 'spring.log');
-      if (fs.existsSync(springLog)) return springLog;
-    }
-
-    if (!wsRoot) return undefined;
-
-    // Check logback-spring.xml / logback.xml <file>...</file>
-    for (const rel of ['src/main/resources/logback-spring.xml', 'src/main/resources/logback.xml']) {
-      const xmlPath = path.join(wsRoot, rel);
-      if (!fs.existsSync(xmlPath)) continue;
-      try {
-        const xml = fs.readFileSync(xmlPath, 'utf8');
-        const m = xml.match(/<file>\s*([^<${}\s]+)\s*<\/file>/i);
-        if (m) {
-          const candidate = path.isAbsolute(m[1]) ? m[1] : path.join(wsRoot, m[1]);
-          if (fs.existsSync(candidate)) return candidate;
-        }
-      } catch {
-        // ignore read error
-      }
-    }
-
-    // Check recent log file in common workspace log directories (modified in last 12h)
-    const now = Date.now();
-    const candidateDirs = [path.join(wsRoot, 'logs'), path.join(wsRoot, 'log'), wsRoot];
-    let newest: { file: string; mtime: number } | undefined;
-    for (const dir of candidateDirs) {
-      if (!fs.existsSync(dir)) continue;
-      try {
-        for (const entry of fs.readdirSync(dir)) {
-          if (!/\.(?:log|out)$/i.test(entry)) continue;
-          const full = path.join(dir, entry);
-          const stat = fs.statSync(full);
-          if (!stat.isFile() || now - stat.mtimeMs > 12 * 60 * 60 * 1000) continue;
-          if (!newest || stat.mtimeMs > newest.mtime) newest = { file: full, mtime: stat.mtimeMs };
-        }
-      } catch {
-        // ignore
-      }
-    }
-    return newest?.file;
+  }): Promise<string | undefined> {
+    return resolveConfiguredLogFilePathAsync({
+      workspaceRoot: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
+      resolveProperty: (k) => this.index.resolveProperty(k),
+      actuatorEnv,
+    });
   }
 
   private async probeReachableLoki(): Promise<{ base: string; query: string } | undefined> {
-    const lokiProp = this.index.getLeafProperties().find((p) => /loki.*url/i.test(p.key));
-    const lokiCompose = this.index
-      .getComposeFiles()
-      .flatMap((cf) => cf.services)
-      .find((s) => /loki/i.test(s.name) || /loki/i.test(s.image ?? ''));
-    const lokiRaw =
-      (lokiProp ? this.index.resolveProperty(lokiProp.key) : undefined) ||
-      (lokiCompose ? `http://localhost:${lokiCompose.hostPorts[0] || 3100}` : '');
-    if (!lokiRaw) return undefined;
-
-    const base = lokiRaw.replace(/\/loki\/api\/v1\/push.*$/, '').replace(/\/+$/, '');
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 1200);
-      const res = await fetch(`${base}/ready`, { signal: ctrl.signal });
-      clearTimeout(t);
-      if (!res.ok) return undefined;
-      const appName = this.index.resolveProperty('spring.application.name') || '';
-      const query = appName ? `{app="${appName}"}` : '{app=~".+"}';
-      return { base, query };
-    } catch {
-      return undefined;
-    }
+    return probeLokiTarget(this.index);
   }
 
-  private async discoverLocalSpringJvms(): Promise<Array<{ pid: string; cmd: string; logFile?: string }>> {
-    let listOut = '';
-    try {
-      listOut = await execFileAsync('jcmd', ['-l'], 2500);
-    } catch {
-      return [];
-    }
-
-    const hints = [
-      this.index.resolveProperty('spring.application.name') || '',
-      ...this.index.getSpringBootApps().map((a) => a.className),
-    ]
-      .map((h) => h.toLowerCase())
-      .filter(Boolean);
-
-    const candidates = listOut
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .map((l) => {
-        const sp = l.indexOf(' ');
-        const pid = sp > 0 ? l.slice(0, sp) : l;
-        const cmd = sp > 0 ? l.slice(sp + 1).trim() : '';
-        const lc = cmd.toLowerCase();
-        let score = 0;
-        for (const h of hints) if (lc.includes(h)) score += 10;
-        if (lc.includes('application')) score += 4;
-        if (lc.includes('spring')) score += 3;
-        if (
-          lc.includes('plexus') ||
-          lc.includes('gradle') ||
-          lc.includes('language-server') ||
-          lc.includes('jdt.ls') ||
-          lc.includes('equinox')
-        ) {
-          score -= 10;
-        }
-        return { pid, cmd, score };
-      })
-      .filter((p) => /^\d+$/.test(p.pid) && !p.cmd.includes('jdk.jcmd') && !p.cmd.includes('JCmd') && p.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 5);
-
-    const results: Array<{ pid: string; cmd: string; logFile?: string }> = [];
-    for (const c of candidates) {
-      let logFile: string | undefined;
-      if (process.platform !== 'win32') {
-        try {
-          const lsofOut = await execFileAsync('lsof', ['-F', 'ftna', '-p', c.pid], 1800);
-          let curFd = '';
-          let curType = '';
-          let curAccess = '';
-          let fallbackLog: string | undefined;
-          for (const line of lsofOut.split(/\r?\n/)) {
-            if (!line) continue;
-            const tag = line[0];
-            const val = line.slice(1).trim();
-            if (tag === 'f') {
-              curFd = val;
-              curType = '';
-              curAccess = '';
-            } else if (tag === 't') {
-              curType = val;
-            } else if (tag === 'a') {
-              curAccess = val;
-            } else if (tag === 'n') {
-              if (curType !== 'REG' || val.startsWith('/dev/') || !fs.existsSync(val)) continue;
-              // 1. Redirected stdout/stderr (fd 1 or 2) is the exact live log stream!
-              if (curFd === '1' || curFd === '2') {
-                logFile = val;
-                break;
-              }
-              // 2. Open writable .log/.out file (skip hs_err / gc logs if possible)
-              const writable = curAccess === 'w' || curAccess === 'u';
-              if (writable && /\.(?:log|out)$/i.test(val) && !/hs_err|replay_pid/i.test(val)) {
-                if (!/gc\.log/i.test(val)) {
-                  logFile = val;
-                  break;
-                }
-                fallbackLog = fallbackLog ?? val;
-              }
-            }
-          }
-          if (!logFile && fallbackLog) logFile = fallbackLog;
-        } catch {
-          // lsof unavailable or permission denied
-        }
-      }
-      results.push({ pid: c.pid, cmd: c.cmd, logFile });
-    }
-    return results;
+  private async discoverLocalSpringJvms(): Promise<DiscoveredWorkspaceJvm[]> {
+    return discoverWorkspaceSpringJvms(this.getWorkspaceIdentity(), this.getPreferredPid());
   }
 
   // ==================== STREAM LIFECYCLE & SIGNAL PROCESSING ====================
@@ -1782,6 +1788,11 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
       clearInterval(this.activeFilePollTimer);
       this.activeFilePollTimer = undefined;
     }
+    if (this.activeLogTap) {
+      const handle = this.activeLogTap;
+      this.activeLogTap = undefined;
+      void detachJvmLogTap(handle);
+    }
   }
 
   private stopAllStreams(): void {
@@ -1791,10 +1802,64 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     this.stopNonTerminalResources();
   }
 
+  private enqueueSessionWrite(task: () => Promise<void>): void {
+    this.sessionWriteQueue = this.sessionWriteQueue
+      .then(task)
+      .catch((err) => {
+        logger.debug('runtimeManager', 'Session mirror write failed', err);
+      });
+  }
+
   private resetLogsInternal(): void {
     this.logEntries = [];
     this.parser = new SpringLogStreamParser(this.detectAppPrefixes());
+    this.sessionLogBytes = 0;
+    const logPath = this.sessionLogPath;
+    if (logPath) {
+      this.enqueueSessionWrite(async () => {
+        await fs.promises.mkdir(path.dirname(logPath), { recursive: true });
+        await fs.promises.writeFile(logPath, '', 'utf8');
+      });
+    }
     this._onDidResetLogs.fire();
+  }
+
+  private mirrorLinesToWorkspaceSessionFile(lines: string[]): void {
+    const logPath = this.sessionLogPath;
+    if (!logPath || lines.length === 0) return;
+    const payload = lines.join('\n') + '\n';
+    const bytes = Buffer.byteLength(payload, 'utf8');
+    // Rotate/truncate at 8 MB so session mirror stays bounded
+    const shouldTruncate = this.sessionLogBytes + bytes > 8 * 1024 * 1024;
+    this.sessionLogBytes = shouldTruncate ? bytes : this.sessionLogBytes + bytes;
+    this.enqueueSessionWrite(async () => {
+      await fs.promises.mkdir(path.dirname(logPath), { recursive: true });
+      if (shouldTruncate) {
+        await fs.promises.writeFile(logPath, payload, 'utf8');
+      } else {
+        await fs.promises.appendFile(logPath, payload, 'utf8');
+      }
+    });
+  }
+
+  private writeWorkspaceSessionMeta(): void {
+    const metaPath = this.sessionMetaPath;
+    if (!metaPath) return;
+    const snapshot = JSON.stringify({
+      updatedAt: Date.now(),
+      source: this.session.source,
+      sourceLabel: this.session.sourceLabel,
+      status: this.session.status,
+      pid: this.session.pid,
+      port: this.session.port,
+      appClass: this.session.appClass,
+      logFile: this.sessionLogPath,
+      logCount: this.session.logCount,
+    });
+    this.enqueueSessionWrite(async () => {
+      await fs.promises.mkdir(path.dirname(metaPath), { recursive: true });
+      await fs.promises.writeFile(metaPath, snapshot, 'utf8');
+    });
   }
 
   private startNewSession(partial: {
@@ -1853,22 +1918,47 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
   }
 
   private ingestRawLines(rawLines: string[]): void {
-    if (rawLines.length === 0) return;
+    const filteredLines = rawLines.filter((l) => !l.startsWith('# SPRING_ULTIMATE_TAP_MODE='));
+    if (filteredLines.length === 0) return;
 
     // 1. Inspect lines for Spring Boot lifecycle signals (PID, port, profile, started, failed, shutdown)
     let sessionDirty = false;
     let becameReady = false;
-    for (const raw of rawLines) {
+    for (const raw of filteredLines) {
       const sig = detectSpringRuntimeSignal(raw);
       if (sig) {
+        // If a terminal command ended up starting a Spring Boot app from a DIFFERENT workspace, immediately detach!
+        if (
+          this.session.source === 'terminal' &&
+          (sig.workingDir || sig.classPathDir) &&
+          !this.doesSignalBelongToWorkspace(sig)
+        ) {
+          this.stopAllStreams();
+          this.resetLogsInternal();
+          this.session = {
+            ...this.session,
+            attached: false,
+            source: 'idle',
+            sourceLabel: 'Idle',
+            status: 'idle',
+            canStopProcess: false,
+            canDetach: false,
+            detail: `Ignored Spring Boot app started outside this window (${sig.workingDir || sig.classPathDir}).`,
+          };
+          this.emitSessionChange();
+          return;
+        }
         const res = this.applyRuntimeSignal(sig);
         if (res.changed) sessionDirty = true;
         if (res.becameReady) becameReady = true;
       }
     }
 
+    // Mirror raw lines into the workspace-scoped live session file so MCP & extension always have Loki-free logs
+    this.mirrorLinesToWorkspaceSessionFile(filteredLines);
+
     // 2. Parse into structured log entries & append to ring buffer
-    const { added, updatedLast } = this.parser.parseLines(rawLines);
+    const { added, updatedLast } = this.parser.parseLines(filteredLines);
     if (added.length > 0) {
       for (const e of added) {
         if (e.level === 'ERROR') this.session.errorCount++;
@@ -1975,6 +2065,7 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
   }
 
   private emitSessionChange(): void {
+    this.writeWorkspaceSessionMeta();
     this._onDidSessionChange.fire(this.getSession());
   }
 

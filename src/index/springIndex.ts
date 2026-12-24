@@ -1,6 +1,18 @@
 import * as vscode from 'vscode';
-import * as fs from 'fs';
 import * as path from 'path';
+import { logger } from '../utils/logger';
+import {
+  buildExcludeGlob,
+  buildIgnoreSegments,
+  DEFAULT_INDEX_EXCLUDES,
+  DEFAULT_MAX_INDEX_FILES,
+  hashContent,
+  IndexTimings,
+  normalizeExcludePatterns,
+  processInChunks,
+  shouldIgnorePath,
+} from './fileScanner';
+import { buildBeanDependencyGraph } from './graphBuilder';
 import {
   parsePropertiesConfig,
   parseYamlConfig,
@@ -102,11 +114,16 @@ import { normalizeServerRoute, parseUiFlows, UiApiCall } from './uiFlowParser';
 import { ParsedBuildFile, parseGradleBuild, parseMavenPom } from './dependencyParser';
 import { JAVA_SPRING_LIB_CATALOG, matchCatalogForDependency } from './javaLibCatalog';
 import { enrichBeansWithMetaAndInherited, readSourceContentsForUris } from './metaAnnotationResolver';
-
-const EXCLUDE_GLOB = '{**/node_modules/**,**/target/**,**/build/**,**/.git/**,**/dist/**,**/spring-ultimate-ext/**}';
+import {
+  analyzeJavaFileDeep,
+  buildJavaWorkspaceCodeModel,
+  JavaFileDeepFacts,
+  JavaWorkspaceCodeModel,
+} from './javaCodeAnalyzer';
 
 export class SpringIndex implements vscode.Disposable {
   private readonly javaFiles = new Map<string, ParsedJavaFile>();
+  private readonly javaDeepFiles = new Map<string, JavaFileDeepFacts>();
   private readonly configFiles = new Map<
     string,
     { properties: SpringPropertyDef[]; placeholders: PropertyPlaceholderRef[] }
@@ -118,6 +135,13 @@ export class SpringIndex implements vscode.Disposable {
   private readonly migrationFiles = new Map<string, SchemaMigrationDef[]>();
   private readonly graphqlSchemaFiles = new Map<string, GraphQlSchemaTypeDef[]>();
   private readonly protoFiles = new Map<string, GrpcRpcDef[]>();
+  private readonly fileHashes = new Map<string, string>();
+  private excludePatterns: string[] = [...DEFAULT_INDEX_EXCLUDES];
+  private excludeGlob: string = buildExcludeGlob(DEFAULT_INDEX_EXCLUDES);
+  private ignoreSegments: string[] = buildIgnoreSegments(DEFAULT_INDEX_EXCLUDES);
+  private maxFilesPerCategory: number = DEFAULT_MAX_INDEX_FILES;
+  private lastTimings: IndexTimings | undefined;
+  private uiScanGeneration = 0;
 
   private readonly _onDidChange = new vscode.EventEmitter<void>();
   public readonly onDidChange = this._onDidChange.event;
@@ -166,6 +190,7 @@ export class SpringIndex implements vscode.Disposable {
   private cachedSpringAi: ReturnType<SpringIndex['computeSpringAiModel']> | undefined;
   private cachedTestAudit: TestContextAudit | undefined;
   private cachedModulith: ReturnType<SpringIndex['computeModulithAudit']> | undefined;
+  private cachedJavaCodeModel: JavaWorkspaceCodeModel | undefined;
   private cachedFeatureStatus:
     | Array<{
         key: SpringFeatureKey;
@@ -200,6 +225,7 @@ export class SpringIndex implements vscode.Disposable {
     this.cachedSpringAi = undefined;
     this.cachedTestAudit = undefined;
     this.cachedModulith = undefined;
+    this.cachedJavaCodeModel = undefined;
     this.cachedFeatureStatus = undefined;
   }
 
@@ -314,108 +340,99 @@ export class SpringIndex implements vscode.Disposable {
   }
 
   constructor() {
+    this.reloadIndexSettings();
     this.setupWatchers();
   }
 
+  public getLastIndexTimings(): IndexTimings | undefined {
+    return this.lastTimings ? { ...this.lastTimings } : undefined;
+  }
+
+  private reloadIndexSettings(): void {
+    const cfg = vscode.workspace.getConfiguration('springUltimate');
+    const configuredExcludes = cfg.get<string[]>('index.exclude', DEFAULT_INDEX_EXCLUDES);
+    this.excludePatterns = normalizeExcludePatterns(configuredExcludes);
+    this.excludeGlob = buildExcludeGlob(this.excludePatterns);
+    this.ignoreSegments = buildIgnoreSegments(this.excludePatterns);
+    const maxFiles = cfg.get<number>('index.maxFiles', DEFAULT_MAX_INDEX_FILES);
+    this.maxFilesPerCategory = Number.isFinite(maxFiles) && maxFiles >= 100 ? Math.floor(maxFiles) : DEFAULT_MAX_INDEX_FILES;
+  }
+
   private setupWatchers(): void {
-    const javaWatcher = vscode.workspace.createFileSystemWatcher('**/*.{java,kt}');
-    const cfgWatcher = vscode.workspace.createFileSystemWatcher('**/*.{yml,yaml,properties}');
-    const metaWatcher = vscode.workspace.createFileSystemWatcher('**/META-INF/*spring-configuration-metadata.json');
-    const buildWatcher = vscode.workspace.createFileSystemWatcher('**/{pom.xml,build.gradle,build.gradle.kts}');
-    const schemaWatcher = vscode.workspace.createFileSystemWatcher('**/*.{sql,graphqls,proto}');
+    // Single unified workspace watcher routed by extension/filename (avoids 5 separate OS watchers)
+    const watcher = vscode.workspace.createFileSystemWatcher('**/*');
 
-    const handleJavaChange = (uri: vscode.Uri) => {
+    const handleCreateOrChange = (uri: vscode.Uri) => {
       if (this.shouldIgnore(uri)) return;
-      void this.indexJavaUri(uri).then(() => this.emitDebounced());
-    };
-    const handleJavaDelete = (uri: vscode.Uri) => {
-      if (this.javaFiles.delete(uri.toString())) {
-        this.invalidateCache();
-        this.emitDebounced();
-      }
-    };
-
-    const handleCfgChange = (uri: vscode.Uri) => {
-      if (this.shouldIgnore(uri)) return;
-      if (this.isSpringConfigFile(uri)) {
-        void this.indexConfigUri(uri).then(() => this.emitDebounced());
+      const lower = uri.fsPath.toLowerCase();
+      if (lower.endsWith('.java') || lower.endsWith('.kt')) {
+        void this.indexJavaUri(uri).then((changed) => {
+          if (changed) this.emitDebounced();
+        });
+      } else if (this.isSpringConfigFile(uri)) {
+        void this.indexConfigUri(uri).then((changed) => {
+          if (changed) {
+            this.checkEndpointConfigChanged();
+            this.emitDebounced();
+          }
+        });
       } else if (this.isComposeFile(uri)) {
-        void this.indexComposeUri(uri).then(() => this.emitDebounced());
+        void this.indexComposeUri(uri).then((changed) => {
+          if (changed) this.emitDebounced();
+        });
+      } else if (
+        lower.endsWith('spring-configuration-metadata.json') &&
+        lower.replace(/\\/g, '/').includes('/meta-inf/')
+      ) {
+        void this.indexMetadataUri(uri).then((changed) => {
+          if (changed) this.emitDebounced();
+        });
+      } else if (/(?:^|[/\\])(?:pom\.xml|build\.gradle(?:\.kts)?)$/.test(lower)) {
+        void this.indexBuildUri(uri).then(() => this.emitDebounced());
+      } else if (lower.endsWith('.graphqls') && shouldRunParser(this.featureFlags, 'graphql')) {
+        void this.indexGraphQlSchemaUri(uri).then((changed) => {
+          if (changed) this.emitDebounced();
+        });
+      } else if (lower.endsWith('.proto') && shouldRunParser(this.featureFlags, 'grpc')) {
+        void this.indexProtoUri(uri).then((changed) => {
+          if (changed) this.emitDebounced();
+        });
+      } else if (this.isMigrationFile(uri) && shouldRunParser(this.featureFlags, 'migrations')) {
+        void this.indexMigrationUri(uri).then((changed) => {
+          if (changed) this.emitDebounced();
+        });
+      } else if (/\.(?:html|jsx?|tsx?|vue|svelte)$/.test(lower)) {
+        void this.indexUiUri(uri).then((changed) => {
+          if (changed) this.emitDebounced();
+        });
       }
     };
-    const handleCfgDelete = (uri: vscode.Uri) => {
-      const deleted = this.configFiles.delete(uri.toString()) || this.composeFiles.delete(uri.toString());
+
+    const handleDelete = (uri: vscode.Uri) => {
+      const k = uri.toString();
+      this.fileHashes.delete(k);
+      const deleted =
+        this.javaFiles.delete(k) ||
+        this.javaDeepFiles.delete(k) ||
+        this.configFiles.delete(k) ||
+        this.composeFiles.delete(k) ||
+        this.metadataFiles.delete(k) ||
+        this.buildFiles.delete(k) ||
+        this.migrationFiles.delete(k) ||
+        this.graphqlSchemaFiles.delete(k) ||
+        this.protoFiles.delete(k) ||
+        this.uiFiles.delete(k);
       if (deleted) {
         this.invalidateCache();
         this.emitDebounced();
       }
     };
 
-    const handleMetaChange = (uri: vscode.Uri) => {
-      if (this.shouldIgnore(uri)) return;
-      void this.indexMetadataUri(uri).then(() => this.emitDebounced());
-    };
-    const handleMetaDelete = (uri: vscode.Uri) => {
-      if (this.metadataFiles.delete(uri.toString())) {
-        this.invalidateCache();
-        this.emitDebounced();
-      }
-    };
-
-    const handleBuildChange = (uri: vscode.Uri) => {
-      if (this.shouldIgnore(uri)) return;
-      void this.indexBuildUri(uri).then(() => this.emitDebounced());
-    };
-    const handleBuildDelete = (uri: vscode.Uri) => {
-      if (this.buildFiles.delete(uri.toString())) {
-        this.invalidateCache();
-        this.emitDebounced();
-      }
-    };
-
-    const handleSchemaChange = (uri: vscode.Uri) => {
-      if (this.shouldIgnore(uri)) return;
-      if (uri.fsPath.endsWith('.graphqls') && shouldRunParser(this.featureFlags, 'graphql')) {
-        void this.indexGraphQlSchemaUri(uri).then(() => this.emitDebounced());
-      } else if (uri.fsPath.endsWith('.proto') && shouldRunParser(this.featureFlags, 'grpc')) {
-        void this.indexProtoUri(uri).then(() => this.emitDebounced());
-      } else if (this.isMigrationFile(uri) && shouldRunParser(this.featureFlags, 'migrations')) {
-        void this.indexMigrationUri(uri).then(() => this.emitDebounced());
-      }
-    };
-    const handleSchemaDelete = (uri: vscode.Uri) => {
-      const k = uri.toString();
-      const del =
-        this.migrationFiles.delete(k) ||
-        this.graphqlSchemaFiles.delete(k) ||
-        this.protoFiles.delete(k);
-      if (del) {
-        this.invalidateCache();
-        this.emitDebounced();
-      }
-    };
-
     this.disposables.push(
-      javaWatcher,
-      cfgWatcher,
-      metaWatcher,
-      buildWatcher,
-      schemaWatcher,
-      javaWatcher.onDidCreate(handleJavaChange),
-      javaWatcher.onDidChange(handleJavaChange),
-      javaWatcher.onDidDelete(handleJavaDelete),
-      cfgWatcher.onDidCreate(handleCfgChange),
-      cfgWatcher.onDidChange(handleCfgChange),
-      cfgWatcher.onDidDelete(handleCfgDelete),
-      metaWatcher.onDidCreate(handleMetaChange),
-      metaWatcher.onDidChange(handleMetaChange),
-      metaWatcher.onDidDelete(handleMetaDelete),
-      buildWatcher.onDidCreate(handleBuildChange),
-      buildWatcher.onDidChange(handleBuildChange),
-      buildWatcher.onDidDelete(handleBuildDelete),
-      schemaWatcher.onDidCreate(handleSchemaChange),
-      schemaWatcher.onDidChange(handleSchemaChange),
-      schemaWatcher.onDidDelete(handleSchemaDelete),
+      watcher,
+      watcher.onDidCreate(handleCreateOrChange),
+      watcher.onDidChange(handleCreateOrChange),
+      watcher.onDidDelete(handleDelete),
       vscode.workspace.onDidChangeTextDocument((e) => {
         if (this.shouldIgnore(e.document.uri)) return;
         const doc = e.document;
@@ -434,12 +451,19 @@ export class SpringIndex implements vscode.Disposable {
           setTimeout(() => {
             this.docEditTimers.delete(key);
             const text = doc.getText();
+            const digest = hashContent(text);
+            if (this.fileHashes.get(key) === digest) return;
+            this.fileHashes.set(key, digest);
+
             if (isJava || isKotlin) {
               const parsed = isKotlin
                 ? parseKotlinFile(doc.uri, text, this.featureFlags)
                 : parseJavaFile(doc.uri, text, this.featureFlags);
               this.enrichModuleMetadata(parsed);
               this.javaFiles.set(key, parsed);
+              if (isJava) {
+                this.javaDeepFiles.set(key, analyzeJavaFileDeep(doc.uri, text));
+              }
               this.invalidateCache();
               this.emitDebounced();
             } else if (isCfg) {
@@ -456,7 +480,13 @@ export class SpringIndex implements vscode.Disposable {
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('springUltimate.features')) {
           this.reloadFeatureFlags();
-          void this.rebuild();
+          void this.rebuild({ force: true });
+        } else if (
+          e.affectsConfiguration('springUltimate.index.exclude') ||
+          e.affectsConfiguration('springUltimate.index.maxFiles')
+        ) {
+          this.reloadIndexSettings();
+          void this.rebuild({ force: true });
         }
       })
     );
@@ -480,15 +510,7 @@ export class SpringIndex implements vscode.Disposable {
   }
 
   private shouldIgnore(uri: vscode.Uri): boolean {
-    const p = uri.fsPath;
-    return (
-      p.includes('/node_modules/') ||
-      p.includes('/target/') ||
-      p.includes('/build/') ||
-      p.includes('/.git/') ||
-      p.includes('/dist/') ||
-      p.includes('/spring-ultimate-ext/')
-    );
+    return shouldIgnorePath(uri.fsPath, this.ignoreSegments);
   }
 
   public isSpringConfigFile(uri: vscode.Uri): boolean {
@@ -509,67 +531,219 @@ export class SpringIndex implements vscode.Disposable {
     );
   }
 
-  public async rebuild(): Promise<void> {
+  private pruneMissingKeys<V>(map: Map<string, V>, activeKeys: Set<string>): void {
+    for (const k of map.keys()) {
+      if (!activeKeys.has(k)) {
+        map.delete(k);
+        this.fileHashes.delete(k);
+      }
+    }
+  }
+
+  public async rebuild(opts?: { force?: boolean }): Promise<void> {
+    const force = Boolean(opts?.force);
+    const t0 = Date.now();
     this.featureFlags = readFeatureFlagsFromVscode();
-    this.javaFiles.clear();
-    this.configFiles.clear();
-    this.metadataFiles.clear();
-    this.composeFiles.clear();
-    this.uiFiles.clear();
-    this.buildFiles.clear();
-    this.migrationFiles.clear();
-    this.graphqlSchemaFiles.clear();
-    this.protoFiles.clear();
+    this.reloadIndexSettings();
+
+    if (force) {
+      this.javaFiles.clear();
+      this.javaDeepFiles.clear();
+      this.configFiles.clear();
+      this.metadataFiles.clear();
+      this.composeFiles.clear();
+      this.uiFiles.clear();
+      this.buildFiles.clear();
+      this.migrationFiles.clear();
+      this.graphqlSchemaFiles.clear();
+      this.protoFiles.clear();
+      this.fileHashes.clear();
+      this.invalidateCache();
+    }
+
+    const excl = this.excludeGlob;
+    const maxFiles = this.maxFilesPerCategory;
+    let filesIndexed = 0;
+    let filesSkippedUnchanged = 0;
+    let cancelled = false;
+    let buildFilesMs = 0;
+    let discoverMs = 0;
+    let coreParseMs = 0;
+
+    await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Window,
+        title: 'Spring Ultimate: Indexing workspace',
+        cancellable: true,
+      },
+      async (progress, token) => {
+        // 1. Index build files first so module dirs and optional file globs can be gated
+        const tBuild = Date.now();
+        const buildUris = await vscode.workspace.findFiles(
+          '**/{pom.xml,build.gradle,build.gradle.kts}',
+          excl,
+          maxFiles,
+          token
+        );
+        if (token.isCancellationRequested) {
+          cancelled = true;
+          return;
+        }
+        this.pruneMissingKeys(this.buildFiles, new Set(buildUris.map((u) => u.toString())));
+        await processInChunks(buildUris, 20, (u) => this.indexBuildUri(u), token);
+        buildFilesMs = Date.now() - tBuild;
+
+        // 2. Discover core Spring files (UI files are deferred to a background pass)
+        const tDisc = Date.now();
+        const emptyUris = Promise.resolve<vscode.Uri[]>([]);
+        const scanMigrations = shouldRunParser(this.featureFlags, 'migrations');
+        const scanGraphQl = shouldRunParser(this.featureFlags, 'graphql');
+        const scanGrpc = shouldRunParser(this.featureFlags, 'grpc');
+
+        const [
+          javaUris,
+          ymlUris,
+          propUris,
+          metaUris,
+          composeUris,
+          flywayUris,
+          liquibaseUris,
+          graphqlUris,
+          protoUris,
+        ] = await Promise.all([
+          vscode.workspace.findFiles('**/*.{java,kt}', excl, maxFiles, token),
+          vscode.workspace.findFiles('**/{application,bootstrap}*.{yml,yaml}', excl, maxFiles, token),
+          vscode.workspace.findFiles('**/{application,bootstrap}*.properties', excl, maxFiles, token),
+          vscode.workspace.findFiles('**/META-INF/*spring-configuration-metadata.json', excl, maxFiles, token),
+          vscode.workspace.findFiles('**/{docker-compose,compose}*.{yml,yaml}', excl, maxFiles, token),
+          scanMigrations ? vscode.workspace.findFiles('**/db/migration/*.sql', excl, maxFiles, token) : emptyUris,
+          scanMigrations
+            ? vscode.workspace.findFiles('**/db/changelog/**/*.{xml,yml,yaml,sql}', excl, maxFiles, token)
+            : emptyUris,
+          scanGraphQl ? vscode.workspace.findFiles('**/*.graphqls', excl, maxFiles, token) : emptyUris,
+          scanGrpc ? vscode.workspace.findFiles('**/*.proto', excl, maxFiles, token) : emptyUris,
+        ]);
+        discoverMs = Date.now() - tDisc;
+
+        if (token.isCancellationRequested) {
+          cancelled = true;
+          return;
+        }
+
+        // Prune removed files when doing incremental rebuilds
+        const javaKeySet = new Set(javaUris.map((u) => u.toString()));
+        this.pruneMissingKeys(this.javaFiles, javaKeySet);
+        this.pruneMissingKeys(this.javaDeepFiles, javaKeySet);
+        this.pruneMissingKeys(
+          this.configFiles,
+          new Set([...ymlUris, ...propUris].map((u) => u.toString()))
+        );
+        this.pruneMissingKeys(this.metadataFiles, new Set(metaUris.map((u) => u.toString())));
+        this.pruneMissingKeys(this.composeFiles, new Set(composeUris.map((u) => u.toString())));
+        this.pruneMissingKeys(
+          this.migrationFiles,
+          new Set([...flywayUris, ...liquibaseUris].map((u) => u.toString()))
+        );
+        this.pruneMissingKeys(this.graphqlSchemaFiles, new Set(graphqlUris.map((u) => u.toString())));
+        this.pruneMissingKeys(this.protoFiles, new Set(protoUris.map((u) => u.toString())));
+
+        // 3. Parse in chunks yielding to the event loop with progress reporting
+        const tParse = Date.now();
+        type IndexTask = () => Promise<boolean>;
+        const tasks: IndexTask[] = [
+          ...javaUris.map((u) => () => this.indexJavaUri(u, force)),
+          ...ymlUris.map((u) => () => this.indexConfigUri(u, force)),
+          ...propUris.map((u) => () => this.indexConfigUri(u, force)),
+          ...metaUris.map((u) => () => this.indexMetadataUri(u, force)),
+          ...composeUris.map((u) => () => this.indexComposeUri(u, force)),
+          ...flywayUris.map((u) => () => this.indexMigrationUri(u, force)),
+          ...liquibaseUris.map((u) => () => this.indexMigrationUri(u, force)),
+          ...graphqlUris.map((u) => () => this.indexGraphQlSchemaUri(u, force)),
+          ...protoUris.map((u) => () => this.indexProtoUri(u, force)),
+        ];
+
+        const ok = await processInChunks(
+          tasks,
+          40,
+          async (fn) => {
+            const changed = await fn();
+            if (changed) filesIndexed++;
+            else filesSkippedUnchanged++;
+          },
+          token,
+          (done, total) => {
+            progress.report({ message: `${done}/${total} files` });
+          }
+        );
+        if (!ok) cancelled = true;
+        coreParseMs = Date.now() - tParse;
+      }
+    );
+
     this.invalidateCache();
-
-    // Index build files first so we can gate optional file globs when disabled
-    const buildUris = await vscode.workspace.findFiles('**/{pom.xml,build.gradle,build.gradle.kts}', EXCLUDE_GLOB);
-    await Promise.all(buildUris.map((u) => this.indexBuildUri(u)));
-
-    const emptyUris = Promise.resolve<vscode.Uri[]>([]);
-    const scanMigrations = shouldRunParser(this.featureFlags, 'migrations');
-    const scanGraphQl = shouldRunParser(this.featureFlags, 'graphql');
-    const scanGrpc = shouldRunParser(this.featureFlags, 'grpc');
-
-    const [
-      javaUris,
-      ymlUris,
-      propUris,
-      metaUris,
-      composeUris,
-      uiUris,
-      flywayUris,
-      liquibaseUris,
-      graphqlUris,
-      protoUris,
-    ] = await Promise.all([
-      vscode.workspace.findFiles('**/*.{java,kt}', EXCLUDE_GLOB),
-      vscode.workspace.findFiles('**/{application,bootstrap}*.{yml,yaml}', EXCLUDE_GLOB),
-      vscode.workspace.findFiles('**/{application,bootstrap}*.properties', EXCLUDE_GLOB),
-      vscode.workspace.findFiles('**/META-INF/*spring-configuration-metadata.json', EXCLUDE_GLOB),
-      vscode.workspace.findFiles('**/{docker-compose,compose}*.{yml,yaml}', EXCLUDE_GLOB),
-      vscode.workspace.findFiles('**/*.{html,js,jsx,ts,tsx,vue,svelte}', EXCLUDE_GLOB),
-      scanMigrations ? vscode.workspace.findFiles('**/db/migration/*.sql', EXCLUDE_GLOB) : emptyUris,
-      scanMigrations ? vscode.workspace.findFiles('**/db/changelog/**/*.{xml,yml,yaml,sql}', EXCLUDE_GLOB) : emptyUris,
-      scanGraphQl ? vscode.workspace.findFiles('**/*.graphqls', EXCLUDE_GLOB) : emptyUris,
-      scanGrpc ? vscode.workspace.findFiles('**/*.proto', EXCLUDE_GLOB) : emptyUris,
-    ]);
-
-    await Promise.all([
-      ...javaUris.map((u) => this.indexJavaUri(u)),
-      ...ymlUris.map((u) => this.indexConfigUri(u)),
-      ...propUris.map((u) => this.indexConfigUri(u)),
-      ...metaUris.map((u) => this.indexMetadataUri(u)),
-      ...composeUris.map((u) => this.indexComposeUri(u)),
-      ...uiUris.map((u) => this.indexUiUri(u)),
-      ...flywayUris.map((u) => this.indexMigrationUri(u)),
-      ...liquibaseUris.map((u) => this.indexMigrationUri(u)),
-      ...graphqlUris.map((u) => this.indexGraphQlSchemaUri(u)),
-      ...protoUris.map((u) => this.indexProtoUri(u)),
-    ]);
-
     this.checkEndpointConfigChanged();
     this._onDidChange.fire();
+
+    // 4. Defer frontend UI flow scanning into a non-blocking background pass
+    const gen = ++this.uiScanGeneration;
+    const tUi = Date.now();
+    const uiTimingsBase: IndexTimings = {
+      startedAt: t0,
+      buildFilesMs,
+      discoverMs,
+      coreParseMs,
+      uiScanMs: 0,
+      totalMs: Date.now() - t0,
+      filesIndexed,
+      filesSkippedUnchanged,
+      cancelled,
+    };
+    this.lastTimings = uiTimingsBase;
+    logger.info(
+      'springIndex',
+      `Core index ${cancelled ? 'cancelled' : 'completed'} in ${uiTimingsBase.totalMs}ms (build=${buildFilesMs}ms, discover=${discoverMs}ms, parse=${coreParseMs}ms, parsed=${filesIndexed}, cached=${filesSkippedUnchanged})`
+    );
+
+    if (!cancelled) {
+      void this.scanUiFilesBackground(gen, excl, Math.min(maxFiles, 1500), force, tUi);
+    }
+  }
+
+  private async scanUiFilesBackground(
+    generation: number,
+    excl: string,
+    maxUiFiles: number,
+    force: boolean,
+    startedAt: number
+  ): Promise<void> {
+    try {
+      const uiUris = await vscode.workspace.findFiles(
+        '**/*.{html,js,jsx,ts,tsx,vue,svelte}',
+        excl,
+        maxUiFiles
+      );
+      if (generation !== this.uiScanGeneration) return;
+      this.pruneMissingKeys(this.uiFiles, new Set(uiUris.map((u) => u.toString())));
+      let anyChanged = false;
+      await processInChunks(uiUris, 50, async (u) => {
+        if (generation !== this.uiScanGeneration) return;
+        const changed = await this.indexUiUri(u, force);
+        if (changed) anyChanged = true;
+      });
+      if (generation !== this.uiScanGeneration) return;
+      const uiScanMs = Date.now() - startedAt;
+      if (this.lastTimings) {
+        this.lastTimings.uiScanMs = uiScanMs;
+        this.lastTimings.totalMs = Date.now() - this.lastTimings.startedAt;
+      }
+      logger.debug('springIndex', `Background UI scan finished in ${uiScanMs}ms (${uiUris.length} files)`);
+      if (anyChanged) {
+        this.invalidateCache();
+        this._onDidChange.fire();
+      }
+    } catch (err) {
+      logger.debug('springIndex', 'Background UI scan failed', err);
+    }
   }
 
   private async readUriText(uri: vscode.Uri): Promise<string> {
@@ -579,14 +753,14 @@ export class SpringIndex implements vscode.Disposable {
 
   private enrichModuleMetadata(parsed: ParsedJavaFile): void {
     const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const buildDirs = new Set<string>();
+    for (const b of this.buildFiles.values()) {
+      buildDirs.add(path.dirname(b.uri.fsPath));
+    }
     for (const app of parsed.springBootApps) {
       let dir = path.dirname(app.uri.fsPath);
       while (dir && (!wsRoot || dir.startsWith(wsRoot))) {
-        if (
-          fs.existsSync(path.join(dir, 'pom.xml')) ||
-          fs.existsSync(path.join(dir, 'build.gradle')) ||
-          fs.existsSync(path.join(dir, 'build.gradle.kts'))
-        ) {
+        if (buildDirs.has(dir)) {
           app.moduleDir = dir;
           app.moduleName = wsRoot && dir !== wsRoot ? path.relative(wsRoot, dir) : path.basename(dir);
           break;
@@ -598,103 +772,176 @@ export class SpringIndex implements vscode.Disposable {
     }
   }
 
-  private async indexJavaUri(uri: vscode.Uri): Promise<void> {
+  private async indexJavaUri(uri: vscode.Uri, force = false): Promise<boolean> {
     try {
+      const key = uri.toString();
       const content = await this.readUriText(uri);
-      const parsed = uri.fsPath.endsWith('.kt')
+      const digest = hashContent(content);
+      if (!force && this.fileHashes.get(key) === digest && this.javaFiles.has(key)) {
+        return false;
+      }
+      this.fileHashes.set(key, digest);
+      const isKt = uri.fsPath.endsWith('.kt');
+      const parsed = isKt
         ? parseKotlinFile(uri, content, this.featureFlags)
         : parseJavaFile(uri, content, this.featureFlags);
       this.enrichModuleMetadata(parsed);
-      this.javaFiles.set(uri.toString(), parsed);
+      this.javaFiles.set(key, parsed);
+      if (!isKt) {
+        this.javaDeepFiles.set(key, analyzeJavaFileDeep(uri, content));
+      }
       this.invalidateCache();
-    } catch {
-      // ignore transient delete
+      return true;
+    } catch (err) {
+      logger.debug('springIndex', `Skipped Java/Kotlin file ${uri.fsPath}`, err);
+      return false;
     }
   }
 
-  private async indexConfigUri(uri: vscode.Uri): Promise<void> {
+  public getJavaCodeModel(): JavaWorkspaceCodeModel {
+    if (this.cachedJavaCodeModel) return this.cachedJavaCodeModel;
+    const modDir = this.activeModuleDir;
+    const allFacts = [...this.javaDeepFiles.values()];
+    const scopedFacts = modDir
+      ? allFacts.filter((f) => {
+          const fsPath = vscode.Uri.parse(f.uri).fsPath;
+          return fsPath.startsWith(modDir + path.sep) || fsPath === modDir;
+        })
+      : allFacts;
+    const facts = scopedFacts.length > 0 ? scopedFacts : allFacts;
+    const javaVersion =
+      this.getBuildFiles()
+        .map((b) => b.javaVersion)
+        .find((v): v is string => Boolean(v)) || '';
+    this.cachedJavaCodeModel = buildJavaWorkspaceCodeModel(facts, javaVersion);
+    return this.cachedJavaCodeModel;
+  }
+
+  private async indexConfigUri(uri: vscode.Uri, force = false): Promise<boolean> {
     try {
+      const key = uri.toString();
       const content = await this.readUriText(uri);
+      const digest = hashContent(content);
+      if (!force && this.fileHashes.get(key) === digest && this.configFiles.has(key)) return false;
+      this.fileHashes.set(key, digest);
       this.indexConfigContent(uri, content);
-    } catch {
-      // ignore
+      return true;
+    } catch (err) {
+      logger.debug('springIndex', `Skipped config file ${uri.fsPath}`, err);
+      return false;
     }
   }
 
-  private async indexMetadataUri(uri: vscode.Uri): Promise<void> {
+  private async indexMetadataUri(uri: vscode.Uri, force = false): Promise<boolean> {
     try {
+      const key = uri.toString();
       const content = await this.readUriText(uri);
-      this.metadataFiles.set(uri.toString(), parseConfigurationMetadataJson(content));
+      const digest = hashContent(content);
+      if (!force && this.fileHashes.get(key) === digest && this.metadataFiles.has(key)) return false;
+      this.fileHashes.set(key, digest);
+      this.metadataFiles.set(key, parseConfigurationMetadataJson(content));
       this.invalidateCache();
-    } catch {
-      // ignore
+      return true;
+    } catch (err) {
+      logger.debug('springIndex', `Skipped metadata file ${uri.fsPath}`, err);
+      return false;
     }
   }
 
-  private async indexComposeUri(uri: vscode.Uri): Promise<void> {
+  private async indexComposeUri(uri: vscode.Uri, force = false): Promise<boolean> {
     try {
+      const key = uri.toString();
       const content = await this.readUriText(uri);
-      this.composeFiles.set(uri.toString(), parseDockerCompose(uri, content));
-    } catch {
-      // ignore
+      const digest = hashContent(content);
+      if (!force && this.fileHashes.get(key) === digest && this.composeFiles.has(key)) return false;
+      this.fileHashes.set(key, digest);
+      this.composeFiles.set(key, parseDockerCompose(uri, content));
+      return true;
+    } catch (err) {
+      logger.debug('springIndex', `Skipped compose file ${uri.fsPath}`, err);
+      return false;
     }
   }
 
-  private async indexMigrationUri(uri: vscode.Uri): Promise<void> {
+  private async indexMigrationUri(uri: vscode.Uri, force = false): Promise<boolean> {
     try {
+      const key = uri.toString();
       const content = await this.readUriText(uri);
+      const digest = hashContent(content);
+      if (!force && this.fileHashes.get(key) === digest && this.migrationFiles.has(key)) return false;
+      this.fileHashes.set(key, digest);
       const norm = uri.fsPath.replace(/\\/g, '/').toLowerCase();
       if (norm.includes('/db/migration/')) {
         const fw = parseFlywayMigration(uri, content);
-        if (fw) this.migrationFiles.set(uri.toString(), [fw]);
-        else this.migrationFiles.delete(uri.toString());
+        if (fw) this.migrationFiles.set(key, [fw]);
+        else this.migrationFiles.delete(key);
       } else {
         const lb = parseLiquibaseChangelog(uri, content);
-        if (lb.length > 0) this.migrationFiles.set(uri.toString(), lb);
-        else this.migrationFiles.delete(uri.toString());
+        if (lb.length > 0) this.migrationFiles.set(key, lb);
+        else this.migrationFiles.delete(key);
       }
       this.invalidateCache();
-    } catch {
-      // ignore
+      return true;
+    } catch (err) {
+      logger.debug('springIndex', `Skipped migration file ${uri.fsPath}`, err);
+      return false;
     }
   }
 
-  private async indexGraphQlSchemaUri(uri: vscode.Uri): Promise<void> {
+  private async indexGraphQlSchemaUri(uri: vscode.Uri, force = false): Promise<boolean> {
     try {
+      const key = uri.toString();
       const content = await this.readUriText(uri);
+      const digest = hashContent(content);
+      if (!force && this.fileHashes.get(key) === digest && this.graphqlSchemaFiles.has(key)) return false;
+      this.fileHashes.set(key, digest);
       const parsed = parseGraphQlSchemaFile(uri, content);
-      if (parsed.length > 0) this.graphqlSchemaFiles.set(uri.toString(), parsed);
-      else this.graphqlSchemaFiles.delete(uri.toString());
+      if (parsed.length > 0) this.graphqlSchemaFiles.set(key, parsed);
+      else this.graphqlSchemaFiles.delete(key);
       this.invalidateCache();
-    } catch {
-      // ignore
+      return true;
+    } catch (err) {
+      logger.debug('springIndex', `Skipped GraphQL schema ${uri.fsPath}`, err);
+      return false;
     }
   }
 
-  private async indexProtoUri(uri: vscode.Uri): Promise<void> {
+  private async indexProtoUri(uri: vscode.Uri, force = false): Promise<boolean> {
     try {
+      const key = uri.toString();
       const content = await this.readUriText(uri);
+      const digest = hashContent(content);
+      if (!force && this.fileHashes.get(key) === digest && this.protoFiles.has(key)) return false;
+      this.fileHashes.set(key, digest);
       const parsed = parseProtoFile(uri, content);
-      if (parsed.length > 0) this.protoFiles.set(uri.toString(), parsed);
-      else this.protoFiles.delete(uri.toString());
+      if (parsed.length > 0) this.protoFiles.set(key, parsed);
+      else this.protoFiles.delete(key);
       this.invalidateCache();
-    } catch {
-      // ignore
+      return true;
+    } catch (err) {
+      logger.debug('springIndex', `Skipped proto file ${uri.fsPath}`, err);
+      return false;
     }
   }
 
-  private async indexUiUri(uri: vscode.Uri): Promise<void> {
+  private async indexUiUri(uri: vscode.Uri, force = false): Promise<boolean> {
     try {
+      const key = uri.toString();
       const content = await this.readUriText(uri);
+      const digest = hashContent(content);
+      if (!force && this.fileHashes.get(key) === digest) return false;
+      this.fileHashes.set(key, digest);
       const calls = parseUiFlows(uri, content);
       if (calls.length > 0) {
-        this.uiFiles.set(uri.toString(), calls);
+        this.uiFiles.set(key, calls);
       } else {
-        this.uiFiles.delete(uri.toString());
+        this.uiFiles.delete(key);
       }
       this.invalidateCache();
-    } catch {
-      // ignore
+      return true;
+    } catch (err) {
+      logger.debug('springIndex', `Skipped UI file ${uri.fsPath}`, err);
+      return false;
     }
   }
 
@@ -1988,58 +2235,11 @@ export class SpringIndex implements vscode.Disposable {
     cycles: string[][];
   } {
     if (this.cachedGraph) return this.cachedGraph;
-    const nodes = this.getBeans();
-    const nodeNames = new Set(nodes.map((n) => n.typeName));
-    const adj = new Map<string, Set<string>>();
-    const edges: Array<{ from: string; to: string; field: string }> = [];
-    const edgeDedup = new Set<string>();
-
-    for (const inj of this.getAllInjections()) {
-      if (!nodeNames.has(inj.enclosingClass)) continue;
-      const targets = this.getBeanByTypeOrName(inj.targetType, inj.qualifier);
-      for (const target of targets) {
-        if (target.typeName === inj.enclosingClass) continue;
-        const edgeKey = `${inj.enclosingClass}->${target.typeName}`;
-        if (edgeDedup.has(edgeKey)) continue;
-        edgeDedup.add(edgeKey);
-        edges.push({ from: inj.enclosingClass, to: target.typeName, field: inj.fieldOrParamName });
-        const set = adj.get(inj.enclosingClass) ?? new Set<string>();
-        set.add(target.typeName);
-        adj.set(inj.enclosingClass, set);
-      }
-    }
-
-    // Detect cycles via DFS
-    const cycles: string[][] = [];
-    const visited = new Set<string>();
-    const onStack = new Set<string>();
-    const stack: string[] = [];
-
-    const dfs = (u: string) => {
-      visited.add(u);
-      onStack.add(u);
-      stack.push(u);
-      for (const v of adj.get(u) ?? []) {
-        if (!visited.has(v)) {
-          dfs(v);
-        } else if (onStack.has(v)) {
-          const idx = stack.indexOf(v);
-          if (idx >= 0) {
-            cycles.push([...stack.slice(idx), v]);
-          }
-        }
-      }
-      stack.pop();
-      onStack.delete(u);
-    };
-
-    for (const n of nodes) {
-      if (!visited.has(n.typeName)) {
-        dfs(n.typeName);
-      }
-    }
-
-    this.cachedGraph = { nodes, edges, cycles };
+    this.cachedGraph = buildBeanDependencyGraph(
+      this.getBeans(),
+      this.getAllInjections(),
+      (targetType, qualifier) => this.getBeanByTypeOrName(targetType, qualifier)
+    );
     return this.cachedGraph;
   }
 

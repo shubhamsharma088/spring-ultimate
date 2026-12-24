@@ -2,6 +2,27 @@
 
 All notable changes to **Spring Ultimate** are documented in this file.
 
+## [Unreleased]
+
+### Testing, Tooling & CI
+- Added **Vitest** unit test suite (`test/`) covering Java/Kotlin/YAML/ecosystem parsers, log & stack trace analysis, TextMate grammar rules, incremental indexing & graph building, URL/path security, webview protocol validation, and MCP server tools.
+- Added **ESLint** (`typescript-eslint` with `no-floating-promises` and `no-empty`), **Prettier**, `.editorconfig`, `.vscode/launch.json`, and `.vscode/tasks.json`.
+- Updated CI (`.github/workflows/ci.yml`) to run typecheck, lint, tests, `npm audit`, and single-pass VSIX packaging; added `.github/workflows/release.yml` and `.github/dependabot.yml`.
+- Enabled stricter `tsconfig.json` checks (`noImplicitReturns`, `noFallthroughCasesInSwitch`, `noUnusedLocals`) and fixed duplicate manifest command definitions in `package.json`.
+
+### Performance & Architecture
+- Upgraded `SpringIndex` with **incremental SHA-1 content-hash caching**, chunked event-loop yielding, `withProgress` + `CancellationToken`, configurable `springUltimate.index.exclude` and `springUltimate.index.maxFiles`, a single unified `FileSystemWatcher`, deferred background UI flow scanning, and phase timing logs.
+- Converted blocking synchronous `fs.*Sync` calls in runtime log tailing, log discovery, session file mirroring, and test runner detection to non-blocking `fs.promises`.
+- Extracted shared `src/utils/exec.ts` and structured `OutputChannel` logger (`src/utils/logger.ts`) with `Spring Ultimate: Show Extension Logs` and `Spring Ultimate: Copy Extension Diagnostics` commands.
+- Split oversized modules into `src/commands/*`, `src/index/fileScanner.ts`, `src/index/graphBuilder.ts`, `src/index/javaTokenizer.ts`, `src/runtime/logDiscovery.ts`, `src/runtime/lokiClient.ts`, `src/mcp/mcpToolDefinitions.ts`, and `src/mcp/mcpWorkspaceScanner.ts`; moved static catalogs to `src/index/data/*.json`.
+
+### Webview Modernization & Security
+- Extracted ~7.8k lines of template-string client JS and CSS into real `src/webview/workbenchClient.ts` and `src/webview/workbench.css`, bundled via `scripts/build.mjs` into `dist/webview.js` and `dist/webview.css` and loaded with strict CSP (`asWebviewUri` + nonce + JSON bootstrap).
+- Added typed `postMessage` allowlist validation (`src/workbench/workbenchProtocol.ts`).
+- Added loopback-by-default URL validation (`springUltimate.security.allowRemoteHosts`), confirmation prompts for mutating Actuator actions (such as cache eviction), and strict workspace path containment for MCP `spring_query_logs`.
+- Improved `syntaxes/spring-embedded.tmLanguage.json` with balanced-parenthesis matching for `@Query` annotations (handling `COUNT(...)`, `IN (...)`, text blocks, and `nativeQuery = true`).
+- Added `SECURITY.md` and `CONTRIBUTING.md`.
+
 ## [1.0.0] — Initial Release
 
 ### Core & Ecosystem Parity

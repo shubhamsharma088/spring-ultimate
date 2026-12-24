@@ -1,15 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as readline from 'readline';
-import type * as vscode from 'vscode';
-import { parseJavaFile, ParsedJavaFile } from '../index/javaParser';
-import { parseKotlinFile } from '../index/kotlinParser';
-import {
-  parsePropertiesConfig,
-  parseYamlConfig,
-  resolvePlaceholders,
-  SpringPropertyDef,
-} from '../index/yamlParser';
 import {
   fetchActuatorSnapshot,
   fetchResilienceBrief,
@@ -37,6 +28,24 @@ import { parseGraphQlSchemaFile } from '../index/graphqlParser';
 import { parseProtoFile } from '../index/grpcParser';
 import { computeTestContextAudit } from '../index/testParser';
 import { inferAutoCreatedBeans } from '../index/autoBeansCatalog';
+import { analyzeJavaFileDeep, buildJavaWorkspaceCodeModel, JavaFileDeepFacts } from '../index/javaCodeAnalyzer';
+import {
+  getWorkspaceSessionPaths,
+  verifyActuatorMatchesWorkspace,
+  verifyLocalPortOwnership,
+} from '../runtime/workspaceJvmMatcher';
+import { resolvePathWithinWorkspace, validateHttpUrl } from '../utils/urlSecurity';
+import { MCP_TOOLS as TOOLS } from './mcpToolDefinitions';
+import {
+  buildMcpWorkspaceIdentity as buildIdentityForRoot,
+  fakeUri,
+  findWorkspaceLogFile as findLogFileForRoot,
+  percentile,
+  scanWorkspace,
+  walkFiles,
+} from './mcpWorkspaceScanner';
+
+export { TOOLS };
 
 interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -44,298 +53,6 @@ interface JsonRpcRequest {
   method: string;
   params?: Record<string, unknown>;
 }
-
-const IGNORE_DIRS = new Set(['node_modules', 'target', 'build', '.git', 'dist', 'spring-ultimate-ext']);
-
-function fakeUri(filePath: string): vscode.Uri {
-  return { fsPath: filePath, path: filePath, toString: () => `file://${filePath}` } as unknown as vscode.Uri;
-}
-
-function walkFiles(dir: string, predicate: (filePath: string) => boolean, out: string[] = []): string[] {
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const e of entries) {
-    if (e.isDirectory()) {
-      if (!IGNORE_DIRS.has(e.name)) {
-        walkFiles(path.join(dir, e.name), predicate, out);
-      }
-    } else {
-      const full = path.join(dir, e.name);
-      if (predicate(full)) {
-        out.push(full);
-      }
-    }
-  }
-  return out;
-}
-
-function scanWorkspace(workspaceRoot: string) {
-  const sourcePaths = walkFiles(workspaceRoot, (p) => p.endsWith('.java') || p.endsWith('.kt'));
-  const cfgPaths = walkFiles(workspaceRoot, (p) =>
-    /(?:^|[/\\])(?:application|bootstrap)(?:-[^/\\]+)?\.(?:ya?ml|properties)$/i.test(p)
-  );
-
-  const javaFiles: ParsedJavaFile[] = [];
-  for (const p of sourcePaths) {
-    try {
-      const content = fs.readFileSync(p, 'utf8');
-      javaFiles.push(p.endsWith('.kt') ? parseKotlinFile(fakeUri(p), content) : parseJavaFile(fakeUri(p), content));
-    } catch {
-      // ignore unreadable file
-    }
-  }
-
-  const properties: SpringPropertyDef[] = [];
-  for (const p of cfgPaths) {
-    try {
-      const content = fs.readFileSync(p, 'utf8');
-      const parsed = p.toLowerCase().endsWith('.properties')
-        ? parsePropertiesConfig(fakeUri(p), content)
-        : parseYamlConfig(fakeUri(p), content);
-      properties.push(...parsed.properties);
-    } catch {
-      // ignore unreadable file
-    }
-  }
-
-  const resolveProp = (key: string, profile = 'default'): string | undefined => {
-    const pick = (k: string): string | undefined => {
-      const defs = properties.filter((x) => x.key === k && x.rawValue !== '');
-      if (defs.length === 0) return undefined;
-      return (defs.find((x) => x.profile === profile) ?? defs.find((x) => x.profile === 'default') ?? defs[0]).rawValue;
-    };
-    const raw = pick(key);
-    return raw !== undefined ? resolvePlaceholders(raw, pick) : undefined;
-  };
-
-  const port = resolveProp('server.port') || '8080';
-  const ctx = (resolveProp('server.servlet.context-path') || '').replace(/\/+$/, '');
-  const baseUrl = `http://localhost:${port}${ctx && !ctx.startsWith('/') ? '/' + ctx : ctx}`;
-  const rawActPath = resolveProp('management.endpoints.web.base-path') || '/actuator';
-  const actPath = rawActPath.startsWith('/') ? rawActPath.replace(/\/+$/, '') : '/' + rawActPath.replace(/\/+$/, '');
-  const mgmtPort = resolveProp('management.server.port');
-  const actuatorUrl = mgmtPort ? `http://localhost:${mgmtPort}${actPath}` : `${baseUrl}${actPath}`;
-
-  return { javaFiles, properties, resolveProp, baseUrl, actuatorUrl };
-}
-
-function percentile(sorted: number[], p: number): number {
-  if (sorted.length === 0) return 0;
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
-  return sorted[idx];
-}
-
-const TOOLS = [
-  {
-    name: 'spring_list_endpoints',
-    description: 'List all Spring MVC REST endpoints discovered in the workspace with HTTP method, full path, parameters, @RequestBody types, and file locations.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        filter: { type: 'string', description: 'Optional case-insensitive substring filter on path, method, or controller name.' },
-      },
-    },
-  },
-  {
-    name: 'spring_list_beans',
-    description: 'List Spring beans — user-created (@RestController, @Service, @Repository, @Component, @Configuration, @Bean) and/or Spring Boot auto-created beans — with injection dependencies.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        origin: { type: 'string', description: 'Optional origin filter: "all" (default), "user" (user-created only), or "auto" (auto-created Spring Boot beans only).' },
-        stereotype: { type: 'string', description: 'Optional stereotype filter for user beans (e.g. Service, RestController, Bean).' },
-      },
-    },
-  },
-  {
-    name: 'spring_resolve_property',
-    description: 'Resolve a Spring property key or prefix across application*.yml / .properties files with placeholder expansion, active profile override, and Java usage locations.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        key: { type: 'string', description: 'Exact property key or prefix (e.g. server.port, spring.datasource.url, management.endpoints).' },
-        profile: { type: 'string', description: 'Optional Spring profile name (defaults to default).' },
-      },
-      required: ['key'],
-    },
-  },
-  {
-    name: 'spring_actuator_snapshot',
-    description: 'Fetch live Spring Boot Actuator state: Health, Resilience4j (circuitbreakers, retries, ratelimiters, bulkheads), Metrics list, active profiles, and configured Loggers.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        actuatorBaseUrl: { type: 'string', description: 'Optional override for Actuator base URL (auto-detected from application.yml by default).' },
-      },
-    },
-  },
-  {
-    name: 'spring_set_log_level',
-    description: 'Dynamically update a Spring Boot logger level at runtime via Actuator POST /actuator/loggers/{logger} without restarting the app.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        logger: { type: 'string', description: 'Logger name (e.g. ROOT, com.example.service).' },
-        level: { type: 'string', description: 'Log level: TRACE, DEBUG, INFO, WARN, ERROR, OFF, or RESET.' },
-        actuatorBaseUrl: { type: 'string', description: 'Optional override for Actuator base URL.' },
-      },
-      required: ['logger', 'level'],
-    },
-  },
-  {
-    name: 'spring_run_burst_test',
-    description: 'Execute a concurrent HTTP burst/load test against a Spring Boot endpoint and return throughput, latency percentiles (p50/p95/p99), status breakdown, and before/after Resilience4j state.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        method: { type: 'string', description: 'HTTP method (GET, POST, PUT, DELETE, PATCH).' },
-        url: { type: 'string', description: 'Full URL or path (relative paths automatically prepend detected base URL).' },
-        totalRequests: { type: 'number', description: 'Total number of requests (1-300, default 20).' },
-        concurrency: { type: 'number', description: 'Concurrent workers (1-40, default 5).' },
-        body: { type: 'string', description: 'Optional JSON request body.' },
-        headers: { type: 'object', description: 'Optional key-value HTTP headers.' },
-        captureThreads: { type: 'boolean', description: 'If true, also captures before/after live thread states, pool metrics, and lock contention via Actuator.' },
-      },
-      required: ['url'],
-    },
-  },
-  {
-    name: 'spring_query_logs',
-    description: 'Parse and filter structured Spring Boot logs from a log file, Actuator /logfile, or Grafana Loki with automatic stack trace folding, root-cause extraction, and level/search filters.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        source: { type: 'string', description: 'Source: "actuator", "file", or "loki" (default "actuator").' },
-        filePath: { type: 'string', description: 'Relative or absolute log file path when source="file".' },
-        level: { type: 'string', description: 'Optional level filter: ERROR, WARN, INFO, DEBUG.' },
-        search: { type: 'string', description: 'Optional case-insensitive substring filter.' },
-        limit: { type: 'number', description: 'Max entries to return (default 50).' },
-      },
-    },
-  },
-  {
-    name: 'spring_ui_flows',
-    description: 'Return a compact, token-efficient UI -> API -> Controller -> Service flow map linking frontend HTML/JS/TS/React/Vue triggers to Spring Boot endpoints and beans.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        filter: { type: 'string', description: 'Optional substring filter by controller, path, or UI file name.' },
-      },
-    },
-  },
-  {
-    name: 'spring_concurrency_map',
-    description: 'Return a token-efficient map of Spring concurrency: virtual thread mode, YAML & code thread pools, @Async/CompletableFuture/Executor thread hops, singleton synchronized locks (flagging blocking-nearby), @Transactional -> async crossings, ThreadLocal/ScopedValue usage, and bottleneck funnels.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        filter: { type: 'string', description: 'Optional case-insensitive filter by class, pool, or lock name.' },
-      },
-    },
-  },
-  {
-    name: 'spring_thread_radar',
-    description: 'Inspect live JVM threads, virtual threads, lock contention, deadlocks, and optional JFR virtual-thread pinning trace from the running Spring Boot app.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        actuatorBaseUrl: { type: 'string', description: 'Optional override for Actuator base URL.' },
-        includeVirtualThreads: { type: 'boolean', description: 'If true, runs JDK 21+ jcmd Thread.dump_to_file to include live virtual threads & StructuredTaskScope containers.' },
-        captureJfrSeconds: { type: 'number', description: 'Optional (2-15): runs JDK Flight Recorder to capture real jdk.VirtualThreadPinned and jdk.JavaMonitorEnter events.' },
-      },
-    },
-  },
-  {
-    name: 'spring_magic_report',
-    description: 'Inspect hidden Spring Boot mechanics: @Profile/@ConditionalOnProperty ACTIVE vs SKIPPED matrix, Spring Security FilterChain & @PreAuthorize access rules, and JPA @Entity EAGER/LAZY & N+1 sightlines.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        profile: { type: 'string', description: 'Optional active Spring profile to evaluate @Profile/@ConditionalOnProperty against (defaults to default).' },
-      },
-    },
-  },
-  {
-    name: 'spring_memory_pulse',
-    description: 'Fetch live JVM Heap, Metaspace, GC pause stats, and CPU from Actuator, plus optional jcmd GC.class_histogram top memory allocators.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        actuatorBaseUrl: { type: 'string', description: 'Optional override for Actuator base URL.' },
-        includeClassHistogram: { type: 'boolean', description: 'If true, runs jcmd GC.class_histogram to capture top heap-allocating classes.' },
-      },
-    },
-  },
-  {
-    name: 'spring_dependencies_map',
-    description: 'Inspect Maven/Gradle dependencies mapped to the Java & Spring connector catalog with matched config keys, gotchas, and protocol metadata.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        filter: { type: 'string', description: 'Optional case-insensitive filter on artifactId, groupId, or category.' },
-      },
-    },
-  },
-  {
-    name: 'spring_analyze_stacktrace',
-    description: 'Run Stack Trace Detective on any Java/Spring stack trace to uncover the root cause, blame frame, Spring AOP proxies, involved connectors, and matching workspace @ExceptionHandler.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        stackTrace: { type: 'string', description: 'Raw Java/Spring stack trace text (including Caused by: chains).' },
-      },
-      required: ['stackTrace'],
-    },
-  },
-  {
-    name: 'spring_outbound_and_messaging',
-    description: 'Return outbound HTTP clients (@FeignClient, @HttpExchange, RestClient, WebClient, RestTemplate), Spring Cloud Gateway routes, @RefreshScope beans, and Kafka/RabbitMQ/Event/SQS/JMS/Stream producer-consumer topology.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        filter: { type: 'string', description: 'Optional substring filter by service, topic, queue, or class.' },
-      },
-    },
-  },
-  {
-    name: 'spring_data_caches_migrations',
-    description: 'Return multi-store Spring Data entities (JPA/Mongo/Redis/JDBC/R2DBC), derived repository query breakdowns, Spring Cache operations/risks, deep @Transactional warnings, and Flyway/Liquibase migrations.',
-    inputSchema: {
-      type: 'object',
-      properties: {},
-    },
-  },
-  {
-    name: 'spring_web_pipeline',
-    description: 'Return WebFlux reactive status, ordered Servlet/WebFlux Filters & HandlerInterceptors, global @RestControllerAdvice/@ExceptionHandler mappings, WebSocket/STOMP endpoints, GraphQL operations, gRPC services/RPCs, and reactive blocking-call warnings.',
-    inputSchema: {
-      type: 'object',
-      properties: {},
-    },
-  },
-  {
-    name: 'spring_test_context_audit',
-    description: 'Audit src/test Spring test suites (@SpringBootTest, @WebMvcTest, @DataJpaTest, Testcontainers), compute TestContext cache groupings, and flag @DirtiesContext / @MockitoBean cache thrashing.',
-    inputSchema: {
-      type: 'object',
-      properties: {},
-    },
-  },
-  {
-    name: 'spring_modulith_map',
-    description: 'Return Spring Modulith architectural metadata for the workspace: detected application modules (explicit @ApplicationModule and implicit top-level packages), allowedDependencies, exposed vs internal types, inter-module dependencies, event listeners, and boundary violations.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        module: { type: 'string', description: 'Optional case-insensitive filter on module name or base package.' },
-      },
-    },
-  },
-];
 
 function getWorkspaceArg(): string {
   const idx = process.argv.indexOf('--workspace');
@@ -347,9 +64,114 @@ function getWorkspaceArg(): string {
     : process.cwd();
 }
 
-const WORKSPACE = getWorkspaceArg();
+const DEFAULT_WORKSPACE = getWorkspaceArg();
 
-async function handleToolCall(name: string, args: Record<string, unknown>): Promise<unknown> {
+async function readActuatorLogLines(
+  actuatorUrl: string,
+  identity: ReturnType<typeof buildIdentityForRoot>
+): Promise<{ ok: boolean; lines?: string[]; error?: string }> {
+  const portCheck = await verifyLocalPortOwnership(actuatorUrl, identity);
+  if (!portCheck.ownedByWorkspace) {
+    return { ok: false, error: portCheck.reason };
+  }
+  try {
+    const res = await fetch(`${actuatorUrl}/logfile`);
+    if (!res.ok) return { ok: false, error: `Actuator /logfile returned HTTP ${res.status}` };
+    return { ok: true, lines: (await res.text()).split(/\r?\n/) };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function readLokiLogLines(
+  properties: ReturnType<typeof scanWorkspace>['properties'],
+  resolveProp: (key: string, profile?: string) => string | undefined,
+  requestedSource: string
+): Promise<{ ok: boolean; lines?: string[]; error?: string }> {
+  const lokiProp = properties.find((p) => p.rawValue !== '' && /loki.*url/i.test(p.key));
+  const appName = resolveProp('spring.application.name');
+  if (!lokiProp && requestedSource === 'auto') {
+    return { ok: false, error: 'Loki is not configured in this workspace' };
+  }
+  if (!appName) {
+    return {
+      ok: false,
+      error: 'spring.application.name is not set (refusing wildcard Loki query across other apps)',
+    };
+  }
+  const lokiPush =
+    (lokiProp ? resolveProp(lokiProp.key) : undefined) || 'http://localhost:3100/loki/api/v1/push';
+  const lokiBase = lokiPush.replace(/\/loki\/api\/v1\/push.*$/, '');
+  const query = `{app="${appName}"}`;
+  const endNs = Date.now() * 1_000_000;
+  const startNs = (Date.now() - 30 * 60 * 1000) * 1_000_000;
+  try {
+    const res = await fetch(
+      `${lokiBase}/loki/api/v1/query_range?query=${encodeURIComponent(query)}&start=${startNs}&end=${endNs}&limit=300&direction=forward`
+    );
+    if (!res.ok) return { ok: false, error: `Loki returned HTTP ${res.status}` };
+    const json = (await res.json()) as {
+      data?: { result?: Array<{ stream?: Record<string, string>; values?: Array<[string, string]> }> };
+    };
+    const out: string[] = [];
+    for (const s of json.data?.result ?? []) {
+      const lvl = (s.stream?.level || 'INFO').toUpperCase();
+      for (const [tsStr, line] of s.values ?? []) {
+        const t = new Date(Math.floor(Number(tsStr) / 1_000_000)).toLocaleTimeString('en-GB', {
+          hour12: false,
+        });
+        out.push(
+          line.trimStart().startsWith('{') || /^\d{2}:\d{2}:\d{2}/.test(line)
+            ? line
+            : `${t}.000 ${lvl} ${line}`
+        );
+      }
+    }
+    return { ok: true, lines: out };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function runSingleBurstRequest(
+  url: string,
+  method: string,
+  headers: Record<string, string>,
+  body: string
+): Promise<{ durationMs: number; statusKey: string; ok: boolean }> {
+  const t0 = performance.now();
+  try {
+    const init: RequestInit = { method, headers };
+    if (body && !['GET', 'HEAD'].includes(method)) init.body = body;
+    const res = await fetch(url, init);
+    await res.text();
+    return {
+      durationMs: Math.round(performance.now() - t0),
+      statusKey: String(res.status),
+      ok: res.ok,
+    };
+  } catch {
+    return {
+      durationMs: Math.round(performance.now() - t0),
+      statusKey: 'ERR',
+      ok: false,
+    };
+  }
+}
+
+export async function handleToolCall(
+  name: string,
+  args: Record<string, unknown>,
+  workspaceOverride?: string
+): Promise<unknown> {
+  const WORKSPACE = workspaceOverride ? path.resolve(workspaceOverride) : DEFAULT_WORKSPACE;
+  const buildMcpWorkspaceIdentity = (
+    javaFiles: ReturnType<typeof scanWorkspace>['javaFiles'],
+    resolveProp: (key: string, profile?: string) => string | undefined
+  ) => buildIdentityForRoot(WORKSPACE, javaFiles, resolveProp);
+  const findWorkspaceLogFile = (
+    resolveProp: (key: string, profile?: string) => string | undefined
+  ) => findLogFileForRoot(WORKSPACE, resolveProp);
   if (name === 'spring_list_endpoints') {
     const { javaFiles, baseUrl } = scanWorkspace(WORKSPACE);
     const filter = typeof args.filter === 'string' ? args.filter.toLowerCase() : '';
@@ -482,11 +304,22 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
   }
 
   if (name === 'spring_actuator_snapshot') {
-    const { actuatorUrl } = scanWorkspace(WORKSPACE);
+    const { javaFiles, actuatorUrl, resolveProp } = scanWorkspace(WORKSPACE);
     const target = typeof args.actuatorBaseUrl === 'string' && args.actuatorBaseUrl.trim()
       ? args.actuatorBaseUrl.trim()
       : actuatorUrl;
+    const identity = buildMcpWorkspaceIdentity(javaFiles, resolveProp);
+    const portCheck = await verifyLocalPortOwnership(target, identity);
+    if (!portCheck.ownedByWorkspace) {
+      return { online: false, actuatorUrl: target, error: portCheck.reason };
+    }
     const snap = await fetchActuatorSnapshot(target);
+    if (snap.online) {
+      const actCheck = verifyActuatorMatchesWorkspace(snap, identity);
+      if (!actCheck.matches) {
+        return { online: false, actuatorUrl: target, error: actCheck.reason };
+      }
+    }
     return {
       online: snap.online,
       actuatorUrl: snap.baseUrl,
@@ -517,12 +350,22 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
   }
 
   if (name === 'spring_run_burst_test') {
-    const { baseUrl, actuatorUrl } = scanWorkspace(WORKSPACE);
+    const { javaFiles, baseUrl, actuatorUrl } = scanWorkspace(WORKSPACE);
     const method = String(args.method ?? 'GET').toUpperCase();
     const rawUrl = String(args.url ?? '/actuator/health');
     const url = /^https?:\/\//i.test(rawUrl)
       ? rawUrl
       : `${baseUrl}${rawUrl.startsWith('/') ? rawUrl : '/' + rawUrl}`;
+    const urlCheck = validateHttpUrl(url);
+    if (!urlCheck.valid) {
+      return { ok: false, error: urlCheck.error };
+    }
+    if (!urlCheck.isLoopback && process.env.SPRING_ULTIMATE_ALLOW_REMOTE_HOSTS !== '1') {
+      return {
+        ok: false,
+        error: `Refused burst test against non-loopback host "${urlCheck.host}". Set SPRING_ULTIMATE_ALLOW_REMOTE_HOSTS=1 to allow remote burst targets.`,
+      };
+    }
     const total = Math.max(1, Math.min(300, Math.floor(Number(args.totalRequests) || 20)));
     const concurrency = Math.max(1, Math.min(40, Math.floor(Number(args.concurrency) || 5)));
     const body = typeof args.body === 'string' ? args.body : '';
@@ -537,10 +380,13 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
     }
 
     const captureThreads = Boolean(args.captureThreads);
-    const { javaFiles } = scanWorkspace(WORKSPACE);
-    const appPkgs = [...new Set(javaFiles.map((f) => f.packageName.split('.').slice(0, 2).join('.')).filter(Boolean))];
-    const beforeResilience = await fetchResilienceBrief(actuatorUrl);
-    const beforeThreads = captureThreads ? await fetchLiveThreadRadar(actuatorUrl, undefined, appPkgs) : undefined;
+    const appPkgs = [
+      ...new Set(javaFiles.map((f) => f.packageName.split('.').slice(0, 2).join('.')).filter(Boolean)),
+    ];
+    const [beforeResilience, beforeThreads] = await Promise.all([
+      fetchResilienceBrief(actuatorUrl),
+      captureThreads ? fetchLiveThreadRadar(actuatorUrl, undefined, appPkgs) : Promise.resolve(undefined),
+    ]);
     const wallStart = performance.now();
     const durations: number[] = [];
     const statusCounts: Record<string, number> = {};
@@ -551,27 +397,19 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       while (true) {
         const idx = nextIdx++;
         if (idx >= total) break;
-        const t0 = performance.now();
-        try {
-          const init: RequestInit = { method, headers };
-          if (body && !['GET', 'HEAD'].includes(method)) init.body = body;
-          const res = await fetch(url, init);
-          await res.text();
-          durations.push(Math.round(performance.now() - t0));
-          if (res.ok) okCount++;
-          const key = String(res.status);
-          statusCounts[key] = (statusCounts[key] ?? 0) + 1;
-        } catch {
-          durations.push(Math.round(performance.now() - t0));
-          statusCounts['ERR'] = (statusCounts['ERR'] ?? 0) + 1;
-        }
+        const result = await runSingleBurstRequest(url, method, headers, body);
+        durations.push(result.durationMs);
+        if (result.ok) okCount++;
+        statusCounts[result.statusKey] = (statusCounts[result.statusKey] ?? 0) + 1;
       }
     };
 
     await Promise.all(Array.from({ length: Math.min(concurrency, total) }, () => worker()));
     const wallMs = Math.max(1, Math.round(performance.now() - wallStart));
-    const afterResilience = await fetchResilienceBrief(actuatorUrl);
-    const afterThreads = captureThreads ? await fetchLiveThreadRadar(actuatorUrl, undefined, appPkgs) : undefined;
+    const [afterResilience, afterThreads] = await Promise.all([
+      fetchResilienceBrief(actuatorUrl),
+      captureThreads ? fetchLiveThreadRadar(actuatorUrl, undefined, appPkgs) : Promise.resolve(undefined),
+    ]);
 
     durations.sort((a, b) => a - b);
     const sum = durations.reduce((a, b) => a + b, 0);
@@ -620,40 +458,80 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
   }
 
   if (name === 'spring_query_logs') {
-    const { actuatorUrl, properties, resolveProp } = scanWorkspace(WORKSPACE);
-    const source = String(args.source ?? 'actuator').toLowerCase();
+    const { javaFiles, actuatorUrl, properties, resolveProp } = scanWorkspace(WORKSPACE);
+    const identity = buildMcpWorkspaceIdentity(javaFiles, resolveProp);
+    const requestedSource = String(args.source ?? 'auto').toLowerCase();
     const levelFilter = typeof args.level === 'string' ? args.level.toUpperCase() : '';
     const searchFilter = typeof args.search === 'string' ? args.search.toLowerCase() : '';
     const limit = Math.max(1, Math.min(200, Math.floor(Number(args.limit) || 50)));
 
-    let rawLines: string[] = [];
-    if (source === 'file' && typeof args.filePath === 'string') {
-      const target = path.isAbsolute(args.filePath) ? args.filePath : path.join(WORKSPACE, args.filePath);
-      rawLines = fs.readFileSync(target, 'utf8').split(/\r?\n/);
-    } else if (source === 'actuator') {
-      const res = await fetch(`${actuatorUrl}/logfile`);
-      if (!res.ok) return { ok: false, error: `Actuator /logfile returned HTTP ${res.status}` };
-      rawLines = (await res.text()).split(/\r?\n/);
+    let resolvedSource = requestedSource;
+    let rawLines: string[];
+
+    const readSessionLog = (): string[] | undefined => {
+      const sess = getWorkspaceSessionPaths(WORKSPACE);
+      if (!fs.existsSync(sess.logFile)) return undefined;
+      try {
+        const text = fs.readFileSync(sess.logFile, 'utf8');
+        if (text.trim().length === 0) return undefined;
+        return text.split(/\r?\n/);
+      } catch {
+        return undefined;
+      }
+    };
+
+    const readActuatorLog = () => readActuatorLogLines(actuatorUrl, identity);
+    const readLokiLog = () => readLokiLogLines(properties, resolveProp, requestedSource);
+
+    if (requestedSource === 'file' && typeof args.filePath === 'string') {
+      const checked = resolvePathWithinWorkspace(WORKSPACE, args.filePath);
+      if (!checked.ok) {
+        return { ok: false, error: checked.error };
+      }
+      if (!fs.existsSync(checked.resolvedPath)) {
+        return { ok: false, error: `Log file not found: ${args.filePath}` };
+      }
+      rawLines = fs.readFileSync(checked.resolvedPath, 'utf8').split(/\r?\n/);
+    } else if (requestedSource === 'session') {
+      const sLines = readSessionLog();
+      if (!sLines) return { ok: false, error: 'No captured logs in active workspace session yet.' };
+      rawLines = sLines;
+    } else if (requestedSource === 'actuator') {
+      const aRes = await readActuatorLog();
+      if (!aRes.ok || !aRes.lines) return { ok: false, error: aRes.error };
+      rawLines = aRes.lines;
+    } else if (requestedSource === 'loki') {
+      const lRes = await readLokiLog();
+      if (!lRes.ok || !lRes.lines) return { ok: false, error: lRes.error };
+      rawLines = lRes.lines;
     } else {
-      const lokiProp = properties.find((p) => p.rawValue !== '' && /loki.*url/i.test(p.key));
-      const lokiPush = (lokiProp ? resolveProp(lokiProp.key) : undefined) || 'http://localhost:3100/loki/api/v1/push';
-      const lokiBase = lokiPush.replace(/\/loki\/api\/v1\/push.*$/, '');
-      const appName = resolveProp('spring.application.name');
-      const query = appName ? `{app="${appName}"}` : '{app=~".+"}';
-      const endNs = Date.now() * 1_000_000;
-      const startNs = (Date.now() - 30 * 60 * 1000) * 1_000_000;
-      const res = await fetch(
-        `${lokiBase}/loki/api/v1/query_range?query=${encodeURIComponent(query)}&start=${startNs}&end=${endNs}&limit=300&direction=forward`
-      );
-      if (!res.ok) return { ok: false, error: `Loki returned HTTP ${res.status}` };
-      const json = (await res.json()) as {
-        data?: { result?: Array<{ stream?: Record<string, string>; values?: Array<[string, string]> }> };
-      };
-      for (const s of json.data?.result ?? []) {
-        const lvl = (s.stream?.level || 'INFO').toUpperCase();
-        for (const [tsStr, line] of s.values ?? []) {
-          const t = new Date(Math.floor(Number(tsStr) / 1_000_000)).toLocaleTimeString('en-GB', { hour12: false });
-          rawLines.push(line.trimStart().startsWith('{') || /^\d{2}:\d{2}:\d{2}/.test(line) ? line : `${t}.000 ${lvl} ${line}`);
+      // Auto mode (Loki-free!): 1) Active workspace session -> 2) Actuator /logfile -> 3) Workspace log file -> 4) Optional Loki
+      const sLines = readSessionLog();
+      if (sLines && sLines.length > 0) {
+        resolvedSource = 'session';
+        rawLines = sLines;
+      } else {
+        const aRes = await readActuatorLog();
+        if (aRes.ok && aRes.lines && aRes.lines.length > 0) {
+          resolvedSource = 'actuator';
+          rawLines = aRes.lines;
+        } else {
+          const diskFile = findWorkspaceLogFile(resolveProp);
+          if (diskFile) {
+            resolvedSource = `file:${path.basename(diskFile)}`;
+            rawLines = fs.readFileSync(diskFile, 'utf8').split(/\r?\n/);
+          } else {
+            const lRes = await readLokiLog();
+            if (lRes.ok && lRes.lines && lRes.lines.length > 0) {
+              resolvedSource = 'loki';
+              rawLines = lRes.lines;
+            } else {
+              return {
+                ok: false,
+                error: 'No workspace logs found yet (checked active VS Code session, Actuator /logfile, and workspace log files). Start or attach your Spring Boot app in this window first.',
+              };
+            }
+          }
         }
       }
     }
@@ -666,7 +544,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       return true;
     });
     return {
-      source,
+      source: resolvedSource,
       totalParsed: added.length,
       matchedCount: filtered.length,
       entries: filtered.slice(-limit).map((e) => ({
@@ -689,7 +567,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
 
     const flows: string[] = [];
     for (const p of uiPaths) {
-      let content = '';
+      let content: string;
       try {
         content = fs.readFileSync(p, 'utf8');
       } catch {
@@ -808,6 +686,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
 
   if (name === 'spring_thread_radar') {
     const { javaFiles, actuatorUrl, resolveProp } = scanWorkspace(WORKSPACE);
+    const identity = buildMcpWorkspaceIdentity(javaFiles, resolveProp);
     const target =
       typeof args.actuatorBaseUrl === 'string' && args.actuatorBaseUrl.trim()
         ? args.actuatorBaseUrl.trim()
@@ -820,14 +699,27 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
       ...javaFiles.flatMap((f) => f.springBootApps.map((a) => a.className)),
     ].filter(Boolean);
 
-    const radar = await fetchLiveThreadRadar(target, undefined, appPackages);
+    const portCheck = await verifyLocalPortOwnership(target, identity);
+    const radar = portCheck.ownedByWorkspace
+      ? await fetchLiveThreadRadar(target, undefined, appPackages)
+      : {
+          online: false,
+          fetchedAt: new Date().toLocaleTimeString(),
+          error: portCheck.reason,
+          totalThreads: 0,
+          stateTotals: {},
+          pools: [],
+          contention: [],
+          deadlocks: [],
+          metrics: {},
+        };
     const jcmd = args.includeVirtualThreads
-      ? await captureJcmdVirtualThreadDump(appHints, appPackages)
+      ? await captureJcmdVirtualThreadDump(appHints, appPackages, undefined, identity)
       : undefined;
     const jfrSec = typeof args.captureJfrSeconds === 'number' && args.captureJfrSeconds > 0
       ? Math.max(2, Math.min(15, Math.round(args.captureJfrSeconds)))
       : 0;
-    const jfr = jfrSec > 0 ? await captureJfrPinningTrace(appHints, jfrSec, appPackages) : undefined;
+    const jfr = jfrSec > 0 ? await captureJfrPinningTrace(appHints, jfrSec, appPackages, undefined, identity) : undefined;
 
     return {
       aiSummary: formatLiveThreadAiContext(radar, jcmd, jfr),
@@ -903,16 +795,31 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
 
   if (name === 'spring_memory_pulse') {
     const { javaFiles, actuatorUrl, resolveProp } = scanWorkspace(WORKSPACE);
+    const identity = buildMcpWorkspaceIdentity(javaFiles, resolveProp);
     const target =
       typeof args.actuatorBaseUrl === 'string' && args.actuatorBaseUrl.trim()
         ? args.actuatorBaseUrl.trim()
         : actuatorUrl;
-    const pulse = await fetchLiveMemoryPulse(target);
+    const portCheck = await verifyLocalPortOwnership(target, identity);
+    const pulse = portCheck.ownedByWorkspace
+      ? await fetchLiveMemoryPulse(target)
+      : {
+          online: false,
+          fetchedAt: new Date().toLocaleTimeString(),
+          heapUsedMb: 0,
+          heapMaxMb: 0,
+          heapCommittedMb: 0,
+          heapPct: 0,
+          nonHeapUsedMb: 0,
+          error: portCheck.reason,
+        };
     const appHints = [
       resolveProp('spring.application.name') || '',
       ...javaFiles.flatMap((f) => f.springBootApps.map((a) => a.className)),
     ].filter(Boolean);
-    const histogram = args.includeClassHistogram ? await captureClassHistogram(appHints) : undefined;
+    const histogram = args.includeClassHistogram
+      ? await captureClassHistogram(appHints, undefined, identity)
+      : undefined;
     return {
       aiSummary: formatMemoryAiContext(pulse, histogram),
       pulse,
@@ -1438,6 +1345,77 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
     };
   }
 
+  if (name === 'spring_java_code_insights') {
+    const focus = typeof args.focus === 'string' ? args.focus.toLowerCase() : 'overview';
+    const filter = typeof args.filter === 'string' ? args.filter.toLowerCase() : '';
+    const javaPaths = walkFiles(WORKSPACE, (p) => p.endsWith('.java'));
+    const facts: JavaFileDeepFacts[] = [];
+    for (const p of javaPaths) {
+      try {
+        facts.push(analyzeJavaFileDeep(fakeUri(p), fs.readFileSync(p, 'utf8')));
+      } catch {
+        // ignore unreadable file
+      }
+    }
+    const buildPaths = walkFiles(WORKSPACE, (p) => /(?:^|[/\\])(?:pom\.xml|build\.gradle(?:\.kts)?)$/.test(p));
+    let javaVersion = '';
+    for (const bp of buildPaths) {
+      try {
+        const parsed = bp.endsWith('pom.xml')
+          ? parseMavenPom(fakeUri(bp), fs.readFileSync(bp, 'utf8'))
+          : parseGradleBuild(fakeUri(bp), fs.readFileSync(bp, 'utf8'));
+        if (parsed.javaVersion) {
+          javaVersion = parsed.javaVersion;
+          break;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    const model = buildJavaWorkspaceCodeModel(facts, javaVersion);
+    const matches = (s: string) => !filter || s.toLowerCase().includes(filter);
+    const filteredTypes = model.types.filter((t) => matches(`${t.name} ${t.fqn} ${t.packageName} ${t.kind}`));
+    const filteredHot = model.hotMethods.filter((m) => matches(`${m.className}.${m.methodName}`));
+    const filteredSmells = model.smells.filter((s) => matches(`${s.title} ${s.category} ${s.className} ${s.rule}`));
+    const filteredPkgs = model.packages.filter((p) => matches(p.packageName));
+
+    const aiSummary = [
+      `Java ${model.javaVersion || '?'} | Health=${model.summary.healthScore}/100 | Files=${model.summary.mainFileCount} main/${model.summary.testFileCount} test | Types=${model.summary.typeCount} | Methods=${model.summary.methodCount} | AvgCC=${model.summary.avgComplexity} | PkgCycles=${model.summary.packageCycleCount}`,
+      `Smells: errors=${model.summary.errorSmells}, warnings=${model.summary.warnSmells}, info=${model.summary.infoSmells}`,
+      ...(model.packageCycles.length > 0 ? model.packageCycles.slice(0, 5).map((c) => `CYCLE: ${c.packages.join(' -> ')}`) : []),
+      ...filteredHot.slice(0, 5).map((m) => `HOT: ${m.className}.${m.methodName}() CC=${m.cyclomaticComplexity} depth=${m.maxNestingDepth} LOC=${m.loc}`),
+    ].join('\n');
+
+    if (focus === 'types') {
+      return { aiSummary, summary: model.summary, types: filteredTypes.slice(0, 60) };
+    }
+    if (focus === 'hotspots') {
+      return { aiSummary, summary: model.summary, hotMethods: filteredHot.slice(0, 50) };
+    }
+    if (focus === 'smells') {
+      return { aiSummary, summary: model.summary, smells: filteredSmells.slice(0, 60) };
+    }
+    if (focus === 'packages') {
+      return {
+        aiSummary,
+        summary: model.summary,
+        packageCycles: model.packageCycles,
+        packages: filteredPkgs,
+        externalImports: model.externalImports,
+      };
+    }
+    return {
+      aiSummary,
+      javaVersion: model.javaVersion,
+      summary: model.summary,
+      modernJava: model.modernJava,
+      packageCycles: model.packageCycles,
+      topHotMethods: filteredHot.slice(0, 15),
+      topSmells: filteredSmells.slice(0, 20),
+      packages: filteredPkgs.slice(0, 25),
+    };
+  }
+
   throw new Error(`Unknown tool: ${name}`);
 }
 
@@ -1451,42 +1429,48 @@ function sendError(id: string | number | null | undefined, code: number, message
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }) + '\n');
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on('line', async (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-  let req: JsonRpcRequest;
-  try {
-    req = JSON.parse(trimmed) as JsonRpcRequest;
-  } catch {
-    return;
-  }
-
-  try {
-    if (req.method === 'initialize') {
-      sendResponse(req.id, {
-        protocolVersion: '2024-11-05',
-        capabilities: { tools: {} },
-        serverInfo: { name: 'spring-ultimate-mcp', version: '1.0.0' },
-      });
-    } else if (req.method === 'notifications/initialized' || req.method === 'notifications/cancelled') {
-      // No response required for notifications
-    } else if (req.method === 'ping') {
-      sendResponse(req.id, {});
-    } else if (req.method === 'tools/list') {
-      sendResponse(req.id, { tools: TOOLS });
-    } else if (req.method === 'tools/call') {
-      const toolName = String(req.params?.name ?? '');
-      const toolArgs = (req.params?.arguments as Record<string, unknown> | undefined) ?? {};
-      const output = await handleToolCall(toolName, toolArgs);
-      sendResponse(req.id, {
-        content: [{ type: 'text', text: JSON.stringify(output, null, 2) }],
-      });
-    } else {
-      sendError(req.id, -32601, `Method not found: ${req.method}`);
+export function startStdioMcpServer(): void {
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', async (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let req: JsonRpcRequest;
+    try {
+      req = JSON.parse(trimmed) as JsonRpcRequest;
+    } catch {
+      return;
     }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    sendError(req.id, -32603, message);
-  }
-});
+
+    try {
+      if (req.method === 'initialize') {
+        sendResponse(req.id, {
+          protocolVersion: '2024-11-05',
+          capabilities: { tools: {} },
+          serverInfo: { name: 'spring-ultimate-mcp', version: '1.0.0' },
+        });
+      } else if (req.method === 'notifications/initialized' || req.method === 'notifications/cancelled') {
+        // No response required for notifications
+      } else if (req.method === 'ping') {
+        sendResponse(req.id, {});
+      } else if (req.method === 'tools/list') {
+        sendResponse(req.id, { tools: TOOLS });
+      } else if (req.method === 'tools/call') {
+        const toolName = String(req.params?.name ?? '');
+        const toolArgs = (req.params?.arguments as Record<string, unknown> | undefined) ?? {};
+        const output = await handleToolCall(toolName, toolArgs);
+        sendResponse(req.id, {
+          content: [{ type: 'text', text: JSON.stringify(output, null, 2) }],
+        });
+      } else {
+        sendError(req.id, -32601, `Method not found: ${req.method}`);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      sendError(req.id, -32603, message);
+    }
+  });
+}
+
+if (!process.env.VITEST && require.main === module) {
+  startStdioMcpServer();
+}

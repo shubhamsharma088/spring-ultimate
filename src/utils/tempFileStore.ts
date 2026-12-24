@@ -1,16 +1,19 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { logger } from './logger';
 
 export const TEMP_ARTIFACTS_DIR = path.join(os.tmpdir(), 'spring-ultimate-tmp');
 const MAX_TEMP_ARTIFACTS = 24;
 
 export function sanitizeTempSegment(raw: string): string {
-  return raw
-    .replace(/\.[^.]+$/, '')
-    .replace(/[^a-zA-Z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48) || 'artifact';
+  return (
+    raw
+      .replace(/\.[^.]+$/, '')
+      .replace(/[^a-zA-Z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'artifact'
+  );
 }
 
 function formatStamp(d = new Date()): string {
@@ -18,26 +21,29 @@ function formatStamp(d = new Date()): string {
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
-function pruneTempArtifacts(): void {
+async function pruneTempArtifactsAsync(): Promise<void> {
   try {
-    if (!fs.existsSync(TEMP_ARTIFACTS_DIR)) return;
-    const entries = fs
-      .readdirSync(TEMP_ARTIFACTS_DIR)
-      .map((name) => {
+    const names = await fs.promises.readdir(TEMP_ARTIFACTS_DIR);
+    if (names.length <= MAX_TEMP_ARTIFACTS) return;
+    const entries = await Promise.all(
+      names.map(async (name) => {
         const full = path.join(TEMP_ARTIFACTS_DIR, name);
-        const stat = fs.statSync(full);
-        return { full, mtimeMs: stat.mtimeMs };
+        try {
+          const stat = await fs.promises.stat(full);
+          return { full, mtimeMs: stat.mtimeMs };
+        } catch {
+          return undefined;
+        }
       })
+    );
+    const sorted = entries
+      .filter((e): e is { full: string; mtimeMs: number } => Boolean(e))
       .sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (const stale of entries.slice(MAX_TEMP_ARTIFACTS)) {
-      try {
-        fs.unlinkSync(stale.full);
-      } catch {
-        // ignore cleanup failure
-      }
+    for (const stale of sorted.slice(MAX_TEMP_ARTIFACTS)) {
+      await fs.promises.unlink(stale.full).catch(() => undefined);
     }
-  } catch {
-    // ignore cleanup failure
+  } catch (err) {
+    logger.debug('tempFileStore', 'Temp artifact prune failed', err);
   }
 }
 
@@ -47,6 +53,6 @@ export function writeTempArtifact(prefix: string, ext: string, content: string):
   const fileName = `${sanitizeTempSegment(prefix)}-${formatStamp()}.${cleanExt}`;
   const fullPath = path.join(TEMP_ARTIFACTS_DIR, fileName);
   fs.writeFileSync(fullPath, content, 'utf8');
-  pruneTempArtifacts();
+  void pruneTempArtifactsAsync();
   return fullPath;
 }

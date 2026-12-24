@@ -40,6 +40,9 @@ import {
   WorkbenchSection,
 } from './workbenchTypes';
 import { buildWorkbenchHtml } from './workbenchHtml';
+import { parseWebviewMessage } from './workbenchProtocol';
+import { logger } from '../utils/logger';
+import { confirmMutatingAction, confirmTargetUrlIfRemote } from '../utils/vscodeSecurity';
 
 export class SpringWorkbenchPanel {
   private static currentPanel: SpringWorkbenchPanel | undefined;
@@ -127,6 +130,17 @@ export class SpringWorkbenchPanel {
       section: 'arch',
       sub: 'graph',
       focusBean,
+    });
+  }
+
+  public static openJavaPanel(
+    context: vscode.ExtensionContext,
+    index: SpringIndex,
+    sub: 'overview' | 'types' | 'hotspots' | 'smells' | 'packages' = 'overview'
+  ): void {
+    SpringWorkbenchPanel.open(context, index, {
+      section: 'java',
+      sub,
     });
   }
 
@@ -250,6 +264,7 @@ export class SpringWorkbenchPanel {
   }
 
   private static mapVisualizerTab(tab: VisualizerTab): WorkbenchRoute {
+    if (tab === 'java') return { section: 'java', sub: 'overview' };
     if (tab === 'request') return { section: 'arch', sub: 'request' };
     if (tab === 'ioc') return { section: 'magic', sub: 'ioc' };
     if (tab === 'magic') return { section: 'magic', sub: 'conditions' };
@@ -279,10 +294,24 @@ export class SpringWorkbenchPanel {
       initialRoute.httpMode ?? 'single',
       initialRoute.graphqlQuery
     );
-    this.panel.webview.html = buildWorkbenchHtml(initialHttp, {
-      section: initialRoute.section,
-      sub: initialRoute.sub,
-    });
+    const styleUri = this.panel.webview
+      .asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'dist', 'webview.css'))
+      .toString();
+    const scriptUri = this.panel.webview
+      .asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'dist', 'webview.js'))
+      .toString();
+    this.panel.webview.html = buildWorkbenchHtml(
+      initialHttp,
+      {
+        section: initialRoute.section,
+        sub: initialRoute.sub,
+      },
+      {
+        cspSource: this.panel.webview.cspSource,
+        styleUri,
+        scriptUri,
+      }
+    );
 
     const rt = SpringWorkbenchPanel.runtimeManager;
     this.disposables.push(
@@ -300,8 +329,13 @@ export class SpringWorkbenchPanel {
         }
       }),
       this.panel.onDidDispose(() => this.dispose()),
-      this.panel.webview.onDidReceiveMessage((msg: Record<string, unknown>) => {
-        void this.handleMessage(msg);
+      this.panel.webview.onDidReceiveMessage((raw: unknown) => {
+        const validated = parseWebviewMessage(raw);
+        if (!validated) {
+          logger.warn('workbenchPanel', 'Rejected malformed or unknown webview message', raw);
+          return;
+        }
+        void this.handleMessage(validated);
       })
     );
 
@@ -571,8 +605,17 @@ export class SpringWorkbenchPanel {
 
     if (type === 'evictCache') {
       const cacheName = typeof msg.cacheName === 'string' && msg.cacheName ? msg.cacheName : undefined;
+      const actuatorUrl = this.index.getActuatorBaseUrl();
+      const hostCheck = await confirmTargetUrlIfRemote(actuatorUrl, 'evict Actuator cache');
+      if (!hostCheck.allowed) return;
+      const confirmed = await confirmMutatingAction(
+        cacheName
+          ? `Evict Spring cache '${cacheName}' on ${actuatorUrl}?`
+          : `Evict ALL Spring caches on ${actuatorUrl}?`
+      );
+      if (!confirmed) return;
       const res = await evictActuatorCache(
-        this.index.getActuatorBaseUrl(),
+        actuatorUrl,
         cacheName,
         this.index.getActuatorAuthHeader()
       );
@@ -800,6 +843,13 @@ export class SpringWorkbenchPanel {
       const rawHeaders = (msg.headers as RequestHeader[]) || [];
       const rawBody = String(msg.body || '');
       const r = this.resolveInputs(rawUrl, rawHeaders, rawBody);
+      const hostCheck = await confirmTargetUrlIfRemote(r.url, `send ${method} request`);
+      if (!hostCheck.allowed) {
+        if (hostCheck.error) {
+          void vscode.window.showWarningMessage(`Blocked HTTP request: ${hostCheck.error}`);
+        }
+        return;
+      }
       const result = await this.executeHttp(method, r.url, r.headers, r.body);
       const history = await this.recordHistory({
         id: crypto.randomUUID(),
@@ -828,6 +878,8 @@ export class SpringWorkbenchPanel {
     if (type === 'startSse') {
       this.stopSseStream();
       const r = this.resolveInputs(String(msg.url || ''), (msg.headers as RequestHeader[]) || [], '');
+      const hostCheck = await confirmTargetUrlIfRemote(r.url, 'open SSE stream');
+      if (!hostCheck.allowed) return;
       void this.runSseStream(r.url, r.headers);
       return;
     }
@@ -872,6 +924,17 @@ export class SpringWorkbenchPanel {
       await vscode.commands.executeCommand('springUltimate.restartInAttachedTerminal');
       return;
     }
+    if (type === 'enableLiveLogTap') {
+      if (rt) {
+        const res = await rt.enableLiveLogTapForCurrentSession();
+        if (!res.ok) {
+          vscode.window.showWarningMessage(res.error || 'Could not enable live log tap.');
+        } else {
+          vscode.window.showInformationMessage('Attached live JVM log tap (streaming without Loki).');
+        }
+      }
+      return;
+    }
     if (type === 'startLoki') {
       const lokiBase = String(msg.lokiBase || 'http://localhost:3100').replace(/\/+$/, '');
       const query = String(msg.query || '{app=~".+"}');
@@ -904,8 +967,11 @@ export class SpringWorkbenchPanel {
       return;
     }
     if (type === 'setLoggerLevel' && typeof msg.logger === 'string' && typeof msg.level === 'string') {
+      const actuatorUrl = this.index.getActuatorBaseUrl();
+      const hostCheck = await confirmTargetUrlIfRemote(actuatorUrl, `set log level for ${msg.logger}`);
+      if (!hostCheck.allowed) return;
       const res = await setLiveLogLevel(
-        this.index.getActuatorBaseUrl(),
+        actuatorUrl,
         msg.logger,
         msg.level,
         this.index.getActuatorAuthHeader()
@@ -942,11 +1008,47 @@ export class SpringWorkbenchPanel {
 
   // ==================== RUNTIME / ACTUATOR HELPERS ====================
   private async pushLiveSnapshot(): Promise<void> {
+    const rt = SpringWorkbenchPanel.runtimeManager;
+    const actuatorUrl = this.index.getActuatorBaseUrl();
+    if (rt) {
+      const portCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl);
+      if (!portCheck.ok) {
+        this.index.setLiveRuntimeBeans(undefined);
+        void this.panel.webview.postMessage({
+          type: 'liveSnapshot',
+          snap: {
+            online: false,
+            baseUrl: actuatorUrl,
+            fetchedAt: new Date().toLocaleTimeString(),
+            error: portCheck.reason,
+            availableEndpoints: [],
+          },
+        });
+        return;
+      }
+    }
     const snap = await fetchActuatorSnapshot(
-      this.index.getActuatorBaseUrl(),
+      actuatorUrl,
       this.index.getActuatorAuthHeader(),
       { includeExtended: this.index.getFeatureFlags().extendedActuator !== 'off' }
     );
+    if (snap.online && rt) {
+      const actCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl, snap);
+      if (!actCheck.ok) {
+        this.index.setLiveRuntimeBeans(undefined);
+        void this.panel.webview.postMessage({
+          type: 'liveSnapshot',
+          snap: {
+            online: false,
+            baseUrl: actuatorUrl,
+            fetchedAt: snap.fetchedAt,
+            error: actCheck.reason,
+            availableEndpoints: [],
+          },
+        });
+        return;
+      }
+    }
     if (snap.online && snap.beans) {
       this.index.setLiveRuntimeBeans(snap.beans);
     }
@@ -954,24 +1056,68 @@ export class SpringWorkbenchPanel {
   }
 
   private async pushMemoryPulse(): Promise<void> {
+    const rt = SpringWorkbenchPanel.runtimeManager;
+    const actuatorUrl = this.index.getActuatorBaseUrl();
+    if (rt) {
+      const portCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl);
+      if (!portCheck.ok) {
+        void this.panel.webview.postMessage({
+          type: 'memoryPulse',
+          pulse: {
+            online: false,
+            fetchedAt: new Date().toLocaleTimeString(),
+            heapUsedMb: 0,
+            heapMaxMb: 0,
+            heapCommittedMb: 0,
+            heapPct: 0,
+            nonHeapUsedMb: 0,
+            error: portCheck.reason,
+          },
+        });
+        return;
+      }
+    }
     const pulse = await fetchLiveMemoryPulse(
-      this.index.getActuatorBaseUrl(),
+      actuatorUrl,
       this.index.getActuatorAuthHeader()
     );
     void this.panel.webview.postMessage({ type: 'memoryPulse', pulse });
   }
 
   private async pushClassHistogram(): Promise<void> {
+    const rt = SpringWorkbenchPanel.runtimeManager;
     const report = await captureClassHistogram(
       this.getAppHints(),
-      SpringWorkbenchPanel.runtimeManager?.getPreferredPid()
+      rt?.getPreferredPid(),
+      rt?.getWorkspaceIdentity()
     );
     void this.panel.webview.postMessage({ type: 'classHistogram', report });
   }
 
   private async pushThreadRadar(): Promise<void> {
+    const rt = SpringWorkbenchPanel.runtimeManager;
+    const actuatorUrl = this.index.getActuatorBaseUrl();
+    if (rt) {
+      const portCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl);
+      if (!portCheck.ok) {
+        const offlineRadar: LiveThreadRadar = {
+          online: false,
+          fetchedAt: new Date().toLocaleTimeString(),
+          error: portCheck.reason,
+          totalThreads: 0,
+          stateTotals: {},
+          pools: [],
+          contention: [],
+          deadlocks: [],
+          metrics: {},
+        };
+        if (this.webviewReady) void this.panel.webview.postMessage({ type: 'threadRadar', radar: offlineRadar });
+        else this.pendingThreadRadar = offlineRadar;
+        return;
+      }
+    }
     const radar = await fetchLiveThreadRadar(
-      this.index.getActuatorBaseUrl(),
+      actuatorUrl,
       this.index.getActuatorAuthHeader(),
       this.getAppPackagePrefixes()
     );
@@ -983,13 +1129,17 @@ export class SpringWorkbenchPanel {
   }
 
   public async captureThreadDump(showToast = true): Promise<void> {
+    const rt = SpringWorkbenchPanel.runtimeManager;
+    const actuatorUrl = this.index.getActuatorBaseUrl();
+    const portCheck = rt ? await rt.verifyTargetBelongsToWorkspace(actuatorUrl) : { ok: true };
     const radar = await captureThreadDumpToTempFile({
-      actuatorBaseUrl: this.index.getActuatorBaseUrl(),
+      actuatorBaseUrl: portCheck.ok ? actuatorUrl : 'http://127.0.0.1:0/disabled-foreign-port',
       authHeader: this.index.getActuatorAuthHeader(),
       appHints: this.getAppHints(),
       appPackages: this.getAppPackagePrefixes(),
       appName: this.getAppHints()[0],
-      preferredPid: SpringWorkbenchPanel.runtimeManager?.getPreferredPid(),
+      preferredPid: rt?.getPreferredPid(),
+      workspaceIdentity: rt?.getWorkspaceIdentity(),
     });
     if (this.webviewReady) {
       void this.panel.webview.postMessage({ type: 'threadRadar', radar });
@@ -1046,20 +1196,24 @@ export class SpringWorkbenchPanel {
   }
 
   private async pushJcmdVirtualThreadDump(): Promise<void> {
+    const rt = SpringWorkbenchPanel.runtimeManager;
     const dump = await captureJcmdVirtualThreadDump(
       this.getAppHints(),
       this.getAppPackagePrefixes(),
-      SpringWorkbenchPanel.runtimeManager?.getPreferredPid()
+      rt?.getPreferredPid(),
+      rt?.getWorkspaceIdentity()
     );
     void this.panel.webview.postMessage({ type: 'jcmdVtDump', dump });
   }
 
   private async pushJfrPinningTrace(durationSec: number): Promise<void> {
+    const rt = SpringWorkbenchPanel.runtimeManager;
     const report = await captureJfrPinningTrace(
       this.getAppHints(),
       durationSec,
       this.getAppPackagePrefixes(),
-      SpringWorkbenchPanel.runtimeManager?.getPreferredPid()
+      rt?.getPreferredPid(),
+      rt?.getWorkspaceIdentity()
     );
     void this.panel.webview.postMessage({ type: 'jfrPinningReport', report });
   }
@@ -1089,6 +1243,13 @@ export class SpringWorkbenchPanel {
       (msg.headers as RequestHeader[]) || [],
       String(msg.body || '')
     );
+    const hostCheck = await confirmTargetUrlIfRemote(r.url, `run ${method} burst test`);
+    if (!hostCheck.allowed) {
+      if (hostCheck.error) {
+        void vscode.window.showWarningMessage(`Blocked burst test: ${hostCheck.error}`);
+      }
+      return;
+    }
     const total = Math.max(1, Math.min(500, Math.floor(Number(msg.totalRequests || 20))));
     const concurrency = Math.max(1, Math.min(50, Math.floor(Number(msg.concurrency || 5))));
     const delayMs = Math.max(0, Math.min(5000, Math.floor(Number(msg.delayMs || 0))));

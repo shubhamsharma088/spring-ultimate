@@ -219,13 +219,23 @@ export class ServicesTreeProvider implements vscode.TreeDataProvider<ServiceTree
       if (check.attached) {
         const msg = check.alreadyAttached
           ? `Spring Boot is already running and attached (${check.session.sourceLabel}).`
-          : `Spring Boot is already running — attached (${check.session.sourceLabel}) instead of starting a duplicate.`;
+          : `Spring Boot is already running in this workspace — attached (${check.session.sourceLabel}) instead of starting a duplicate.`;
         void vscode.window.showInformationMessage(msg, 'Open Live Logs').then((choice) => {
           if (choice === 'Open Live Logs') {
             void vscode.commands.executeCommand('springUltimate.openLogExplorer');
           }
         });
         return 'attached';
+      }
+      if (check.foreignAppWarning) {
+        const choice = await vscode.window.showWarningMessage(
+          `${check.foreignAppWarning}. This window will NOT attach to it. Start this workspace's app anyway?`,
+          'Start Anyway',
+          'Cancel'
+        );
+        if (choice !== 'Start Anyway') {
+          return 'failed';
+        }
       }
     }
 

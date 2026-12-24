@@ -194,7 +194,7 @@ function buildAnnotationGuide(index: SpringIndex): AnnotationGuideItem[] {
   const propUsages = index.getAllPropertyUsages();
 
   return ANNOTATION_EXPLANATIONS.map((item) => {
-    let count = 0;
+    let count: number;
     let uri: vscode.Uri | undefined;
     let line: number | undefined;
     if (item.name === '@SpringBootApplication') {
@@ -560,6 +560,7 @@ export function buildVisualizerState(index: SpringIndex) {
       violations: modulith.violations.map((v) => ({ ...v, uri: v.uri.toString() })),
     },
     dependencies: index.getDependenciesExplorerModel(),
+    javaCode: index.getJavaCodeModel(),
     libCategories: LIB_CATEGORY_META,
     sampleStackTraces: SAMPLE_STACK_TRACES,
     concurrency: {

@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import * as fs from 'fs';
 import * as path from 'path';
 import { SpringIndex } from './index/springIndex';
 import { SpringBeanDef, SpringEndpoint } from './index/javaParser';
@@ -10,17 +11,14 @@ import {
   pickBeanDependencies,
 } from './navigation/beanCodeLens';
 import { EndpointsTreeProvider, EndpointTreeItem } from './endpoints/endpointsTreeProvider';
-import { ActuatorNode, ActuatorTreeProvider } from './actuator/actuatorTreeProvider';
-import { evictActuatorCache, setLiveLogLevel } from './actuator/actuatorClient';
+import { ActuatorTreeProvider } from './actuator/actuatorTreeProvider';
 import type { GraphQlOperationDef } from './index/graphqlParser';
-import { FEATURE_CATALOG, FeatureFlagMode } from './config/featureFlags';
 import { SpringGutterDecorator } from './navigation/springGutterDecorator';
 import { SpringDefinitionProvider } from './navigation/springDefinitionProvider';
 import { SpringHoverProvider } from './navigation/springHoverProvider';
-import { BeansTreeProvider, BeanFilterMode } from './navigation/beansTreeProvider';
-import { openActualBeanClass } from './navigation/openClassNavigator';
-import type { AutoCreatedBeanDef } from './index/autoBeansCatalog';
-import { PropertiesTreeProvider, PropertyCopyFormat, PropertyFilterMode } from './navigation/propertiesTreeProvider';
+import { BeansTreeProvider } from './navigation/beansTreeProvider';
+import { JavaExplorerTreeProvider } from './navigation/javaExplorerTreeProvider';
+import { PropertiesTreeProvider } from './navigation/propertiesTreeProvider';
 import { SpringInlayHintsProvider } from './navigation/springInlayHintsProvider';
 import { SpringCompletionProvider } from './navigation/springCompletionProvider';
 import {
@@ -28,14 +26,9 @@ import {
   SpringConfigDocumentSymbolProvider,
 } from './navigation/springConfigLanguageProviders';
 import { SpringModulithDecorationProvider } from './navigation/modulithDecorationProvider';
-import {
-  AdvisableMethodDef,
-  AopAdviceDef,
-  SpringAopCodeLensProvider,
-} from './navigation/springAopNavigator';
+import { SpringAopCodeLensProvider } from './navigation/springAopNavigator';
 import { SpringQueryDocumentHighlightProvider } from './navigation/springQueryNavigator';
 import {
-  addPropertyToConfigFile,
   SpringCodeActionProvider,
   SpringDiagnosticsManager,
 } from './diagnostics/springDiagnostics';
@@ -43,8 +36,15 @@ import { SpringBootVersionChecker } from './diagnostics/springVersionChecker';
 import { ServicesTreeProvider, ServiceTreeNode } from './services/servicesTreeProvider';
 import { SpringRuntimeSessionManager, RuntimeSessionInfo } from './runtime/springRuntimeManager';
 import { SpringWorkbenchPanel } from './workbench/springWorkbenchPanel';
-import { writeTempArtifact } from './utils/tempFileStore';
+import { logger, LogSeverity } from './utils/logger';
 import { VisualizerTab } from './workbench/workbenchTypes';
+import {
+  registerMcpConfigCommands,
+  tryOfferCursorMcpAutoConfig,
+  tryRegisterNativeMcpProvider,
+} from './commands/mcpConfigCommands';
+import { registerNavigationCommands } from './commands/navigationCommands';
+import { registerActuatorAndConfigCommands } from './commands/actuatorAndConfigCommands';
 
 const JVM_LANGUAGES: vscode.DocumentSelector = [
   { language: 'java', scheme: 'file' },
@@ -72,138 +72,44 @@ function extractEndpoint(arg: unknown): SpringEndpoint | undefined {
   return undefined;
 }
 
-async function writeMergedMcpJson(
-  target: vscode.Uri,
-  rootKey: 'servers' | 'mcpServers',
-  entry: Record<string, unknown>
-): Promise<void> {
-  let existing: Record<string, unknown> = {};
-  try {
-    const raw = await vscode.workspace.fs.readFile(target);
-    const parsed = JSON.parse(Buffer.from(raw).toString('utf8')) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      existing = parsed as Record<string, unknown>;
-    }
-  } catch {
-    // File does not exist or is invalid JSON; start fresh
-  }
-  const prevBucket =
-    existing[rootKey] && typeof existing[rootKey] === 'object' && !Array.isArray(existing[rootKey])
-      ? (existing[rootKey] as Record<string, unknown>)
-      : {};
-  const merged = {
-    ...existing,
-    [rootKey]: {
-      ...prevBucket,
-      'spring-ultimate': entry,
-    },
-  };
-  await vscode.workspace.fs.writeFile(target, Buffer.from(JSON.stringify(merged, null, 2) + '\n', 'utf8'));
-}
-
-function tryRegisterNativeMcpProvider(context: vscode.ExtensionContext): void {
-  try {
-    const lmAny = (vscode as unknown as { lm?: Record<string, unknown> }).lm;
-    const McpStdioCtor = (
-      vscode as unknown as {
-        McpStdioServerDefinition?: new (
-          label: string,
-          command: string,
-          args?: string[],
-          env?: Record<string, string | number | null>,
-          version?: string
-        ) => unknown;
-      }
-    ).McpStdioServerDefinition;
-    if (lmAny && typeof lmAny.registerMcpServerDefinitionProvider === 'function' && McpStdioCtor) {
-      const mcpScript = path.join(context.extensionPath, 'dist', 'mcp-server.js');
-      const didChange = new vscode.EventEmitter<void>();
-      const disposable = (
-        lmAny.registerMcpServerDefinitionProvider as (
-          id: string,
-          provider: {
-            onDidChangeMcpServerDefinitions?: vscode.Event<void>;
-            provideMcpServerDefinitions: () => unknown[];
-          }
-        ) => vscode.Disposable
-      )('springUltimate.mcp', {
-        onDidChangeMcpServerDefinitions: didChange.event,
-        provideMcpServerDefinitions: () => {
-          const enabled = vscode.workspace
-            .getConfiguration('springUltimate')
-            .get<boolean>('autoConfigureMcp', true);
-          if (!enabled) return [];
-          const wsPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
-          return [
-            new McpStdioCtor(
-              'Spring Ultimate MCP',
-              process.execPath,
-              [mcpScript, '--workspace', wsPath],
-              { ELECTRON_RUN_AS_NODE: '1' },
-              '1.0.0'
-            ),
-          ];
-        },
-      });
-      context.subscriptions.push(
-        didChange,
-        disposable,
-        vscode.workspace.onDidChangeWorkspaceFolders(() => didChange.fire()),
-        vscode.workspace.onDidChangeConfiguration((e) => {
-          if (e.affectsConfiguration('springUltimate.autoConfigureMcp')) {
-            didChange.fire();
-          }
-        })
-      );
-    }
-  } catch {
-    // Gracefully skip on VS Code forks/versions without vscode.lm MCP registration API
-  }
-}
-
-async function tryOfferCursorMcpAutoConfig(context: vscode.ExtensionContext): Promise<void> {
-  try {
-    if (!vscode.env.appName.toLowerCase().includes('cursor')) return;
-    const enabled = vscode.workspace
-      .getConfiguration('springUltimate')
-      .get<boolean>('autoConfigureMcp', true);
-    if (!enabled) return;
-    if (context.globalState.get<boolean>('springUltimate.cursorMcpPromptDismissed', false)) return;
-    const wsFolder = vscode.workspace.workspaceFolders?.[0];
-    if (!wsFolder) return;
-
-    const cursorMcpUri = vscode.Uri.joinPath(wsFolder.uri, '.cursor', 'mcp.json');
-    try {
-      const raw = await vscode.workspace.fs.readFile(cursorMcpUri);
-      const parsed = JSON.parse(Buffer.from(raw).toString('utf8')) as {
-        mcpServers?: Record<string, unknown>;
-      };
-      if (parsed?.mcpServers?.['spring-ultimate']) return;
-    } catch {
-      // Not configured yet
-    }
-
-    const choice = await vscode.window.showInformationMessage(
-      'Spring Ultimate detected Cursor. Auto-configure the 19-tool Spring MCP server in .cursor/mcp.json?',
-      'Configure .cursor/mcp.json',
-      "Don't Ask Again"
-    );
-    if (choice === 'Configure .cursor/mcp.json') {
-      const mcpScript = path.join(context.extensionPath, 'dist', 'mcp-server.js');
-      await writeMergedMcpJson(cursorMcpUri, 'mcpServers', {
-        command: 'node',
-        args: [mcpScript, '--workspace', wsFolder.uri.fsPath],
-      });
-      vscode.window.showInformationMessage('Configured Spring Ultimate MCP server in .cursor/mcp.json.');
-    } else if (choice === "Don't Ask Again") {
-      await context.globalState.update('springUltimate.cursorMcpPromptDismissed', true);
-    }
-  } catch {
-    // Non-blocking best-effort helper
-  }
-}
-
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  const outputChannel = vscode.window.createOutputChannel('Spring Ultimate');
+  const readLogLevel = (): LogSeverity => {
+    const raw = vscode.workspace.getConfiguration('springUltimate').get<string>('logLevel', 'info');
+    return raw === 'debug' || raw === 'info' || raw === 'warn' || raw === 'error' ? raw : 'info';
+  };
+  logger.init(outputChannel, readLogLevel());
+  logger.info('extension', 'Activating Spring Ultimate');
+  context.subscriptions.push(
+    outputChannel,
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('springUltimate.logLevel')) {
+        logger.setLevel(readLogLevel());
+      }
+    }),
+    vscode.commands.registerCommand('springUltimate.showLogs', () => {
+      logger.show(false);
+    }),
+    vscode.commands.registerCommand('springUltimate.copyDiagnostics', async () => {
+      const extVersion = String((context.extension.packageJSON as { version?: string }).version ?? '1.0.0');
+      const diag = [
+        `# Spring Ultimate Diagnostics`,
+        `- Extension Version: ${extVersion}`,
+        `- VS Code Version: ${vscode.version}`,
+        `- Node/Platform: ${process.version} (${process.platform}/${process.arch})`,
+        `- Indexed Beans: ${index.getBeans().length}`,
+        `- Indexed Endpoints: ${index.getEndpoints().length}`,
+        `- Active Profile: ${index.getActiveProfile()}`,
+        `- Log Level: ${logger.getLevel()}`,
+        ``,
+        `## Recent Extension Logs`,
+        ...logger.getRecentLogs().slice(-80),
+      ].join('\n');
+      await vscode.env.clipboard.writeText(diag);
+      void vscode.window.showInformationMessage('Copied Spring Ultimate diagnostics to clipboard.');
+    })
+  );
+
   const index = new SpringIndex();
   const runtime = new SpringRuntimeSessionManager(index);
   SpringWorkbenchPanel.setRuntimeManager(runtime);
@@ -212,6 +118,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const actuatorTree = new ActuatorTreeProvider(index, runtime);
   const servicesTree = new ServicesTreeProvider(index, runtime);
   const beansTree = new BeansTreeProvider(index);
+  const javaExplorerTree = new JavaExplorerTreeProvider(index);
   const propertiesTree = new PropertiesTreeProvider(index);
   const codeLensProvider = new EndpointCodeLensProvider(index);
   const beanCodeLensProvider = new BeanCodeLensProvider(index);
@@ -294,6 +201,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.window.registerTreeDataProvider('springUltimate.actuator', actuatorTree),
     vscode.window.registerTreeDataProvider('springUltimate.services', servicesTree),
     vscode.window.registerTreeDataProvider('springUltimate.beans', beansTree),
+    vscode.window.registerTreeDataProvider('springUltimate.javaExplorer', javaExplorerTree),
     vscode.window.registerTreeDataProvider('springUltimate.properties', propertiesTree),
     vscode.window.registerFileDecorationProvider(modulithDecorationProvider),
     vscode.languages.registerCodeLensProvider(JVM_LANGUAGES, codeLensProvider),
@@ -331,6 +239,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(
     vscode.commands.registerCommand('springUltimate.openWorkbench', () => {
       SpringWorkbenchPanel.open(context, index, { section: 'arch', sub: 'graph' });
+    }),
+
+    vscode.commands.registerCommand('springUltimate.openJavaPanel', (sub?: 'overview' | 'types' | 'hotspots' | 'smells' | 'packages') => {
+      SpringWorkbenchPanel.openJavaPanel(context, index, sub ?? 'overview');
     }),
 
     vscode.commands.registerCommand('springUltimate.openHttpRunner', (arg?: unknown) => {
@@ -375,182 +287,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       );
     }),
 
-    vscode.commands.registerCommand('springUltimate.setBaseUrl', async () => {
-      const current = index.getBaseUrl();
-      const input = await vscode.window.showInputBox({
-        prompt: 'Spring Boot Base URL (leave empty to auto-detect from application.yml)',
-        value: current,
-        placeHolder: 'http://localhost:8080',
-      });
-      if (input === undefined) return;
-      index.setRuntimeBaseUrl(input);
-      await actuatorTree.refresh();
-      vscode.window.showInformationMessage(`Spring Ultimate Base URL: ${index.getBaseUrl()}`);
-    }),
-
-    vscode.commands.registerCommand('springUltimate.setActuatorAuth', async () => {
-      const input = await vscode.window.showInputBox({
-        prompt: 'Authorization header for secured Actuator endpoints (e.g. "Bearer <token>" or "Basic <base64>"). Leave empty to clear.',
-        password: true,
-        placeHolder: 'Bearer eyJhbGciOi...',
-      });
-      if (input === undefined) return;
-      const trimmed = input.trim();
-      if (trimmed) {
-        await context.secrets.store('springUltimate.actuatorAuthHeader', trimmed);
-        index.setRuntimeActuatorAuthHeader(trimmed);
-        vscode.window.showInformationMessage('Saved Actuator Authorization header securely in IDE SecretStorage.');
-      } else {
-        await context.secrets.delete('springUltimate.actuatorAuthHeader');
-        index.setRuntimeActuatorAuthHeader(undefined);
-        vscode.window.showInformationMessage('Cleared Actuator Authorization header.');
-      }
-      await actuatorTree.refresh();
-    }),
-
-    vscode.commands.registerCommand('springUltimate.switchProfile', async () => {
-      const profiles = index.getAvailableProfiles();
-      const picks = [
-        ...profiles.map((p) => ({
-          label: p,
-          description: p === index.getActiveProfile() ? '(active)' : undefined,
-        })),
-        { label: '$(add) Custom profile...', description: 'Enter a profile name manually' },
-      ];
-      const chosen = await vscode.window.showQuickPick(picks, {
-        placeHolder: 'Select active Spring profile (updates hovers, inlay hints, and Spring Boot run)',
-      });
-      if (!chosen) return;
-      let target = chosen.label;
-      if (target.startsWith('$(add)')) {
-        const custom = await vscode.window.showInputBox({
-          prompt: 'Enter Spring profile name',
-          placeHolder: 'dev, local, json, prod',
-        });
-        if (!custom) return;
-        target = custom.trim();
-      }
-      index.setActiveProfile(target);
-      diagnosticsManager.refresh();
-      vscode.window.showInformationMessage(`Spring Ultimate active profile set to '${index.getActiveProfile()}'.`);
-    }),
-
-    vscode.commands.registerCommand('springUltimate.selectModule', async () => {
-      const modules = index.getAvailableModules();
-      const current = index.getActiveModuleDir();
-      const picks = [
-        { label: '$(folder) All Modules (Workspace Default)', description: !current ? '(active)' : undefined, dir: undefined as string | undefined },
-        ...modules.map((m) => ({
-          label: `$(package) ${m.name}`,
-          description: `${m.appClass ? m.appClass + ' ' : ''}${current === m.dir ? '(active)' : ''}`.trim(),
-          dir: m.dir as string | undefined,
-        })),
-      ];
-      const chosen = await vscode.window.showQuickPick(picks, {
-        placeHolder: 'Select active Spring Maven/Gradle module (scopes port, Actuator URL, properties & Run)',
-      });
-      if (!chosen) return;
-      index.setActiveModuleDir(chosen.dir);
-      diagnosticsManager.refresh();
-      await actuatorTree.refresh();
-      vscode.window.showInformationMessage(
-        chosen.dir
-          ? `Spring Ultimate active module set to '${index.getActiveModuleLabel()}' (${index.getBaseUrl()}).`
-          : `Spring Ultimate scoped to workspace default (${index.getBaseUrl()}).`
-      );
-    }),
-
-    vscode.commands.registerCommand('springUltimate.configureFeatures', async () => {
-      const statusList = index.getFeatureStatus();
-      const picks = [
-        ...statusList.map((f) => {
-          const badge =
-            f.mode === 'off'
-              ? 'OFF (disabled)'
-              : f.mode === 'on'
-                ? 'ON (forced)'
-                : f.detected
-                  ? 'AUTO • DETECTED'
-                  : 'AUTO • IDLE';
-          return {
-            label: `${f.active ? '$(pass-filled)' : '$(circle-outline)'} ${f.label}`,
-            description: badge,
-            detail: f.description,
-            featureKey: f.key,
-            currentMode: f.mode,
-          };
-        }),
-        {
-          label: '$(settings-gear) Open All Spring Ultimate Feature Settings in UI…',
-          description: 'settings.json / VS Code Settings',
-          detail: 'Edit springUltimate.features.* directly in Settings',
-          featureKey: undefined,
-          currentMode: undefined,
-        },
-      ];
-
-      const chosen = await vscode.window.showQuickPick(picks, {
-        placeHolder: 'Spring Ultimate Feature Flags — features in AUTO mode stay idle until detected in your project',
-      });
-      if (!chosen) return;
-      if (!chosen.featureKey) {
-        await vscode.commands.executeCommand('workbench.action.openSettings', 'springUltimate.features');
-        return;
-      }
-
-      const meta = FEATURE_CATALOG.find((m) => m.key === chosen.featureKey);
-      if (!meta) return;
-
-      const modePick = await vscode.window.showQuickPick(
-        [
-          {
-            label: 'auto',
-            description: chosen.currentMode === 'auto' ? '(current) Enable only when detected in workspace' : 'Enable only when detected in workspace',
-            mode: 'auto' as FeatureFlagMode,
-          },
-          {
-            label: 'off',
-            description: chosen.currentMode === 'off' ? '(current) Completely disable parsing, diagnostics & UI' : 'Completely disable parsing, diagnostics & UI',
-            mode: 'off' as FeatureFlagMode,
-          },
-          {
-            label: 'on',
-            description: chosen.currentMode === 'on' ? '(current) Always keep enabled' : 'Always keep enabled',
-            mode: 'on' as FeatureFlagMode,
-          },
-        ],
-        { placeHolder: `Set mode for ${meta.label}` }
-      );
-      if (!modePick) return;
-
-      const cfg = vscode.workspace.getConfiguration('springUltimate');
-      await cfg.update(meta.settingKey, modePick.mode, vscode.ConfigurationTarget.Workspace);
-      vscode.window.showInformationMessage(`Spring Ultimate: '${meta.label}' set to '${modePick.mode}'.`);
-    }),
-
-    vscode.commands.registerCommand('springUltimate.evictActuatorCache', async (cacheOrNode?: string | ActuatorNode) => {
-      const cacheName =
-        typeof cacheOrNode === 'string'
-          ? cacheOrNode
-          : cacheOrNode instanceof ActuatorNode
-            ? cacheOrNode.cacheName
-            : undefined;
-      const res = await evictActuatorCache(
-        index.getActuatorBaseUrl(),
-        cacheName,
-        index.getActuatorAuthHeader()
-      );
-      if (res.ok) {
-        vscode.window.showInformationMessage(
-          cacheName ? `Evicted Spring cache '${cacheName}'.` : 'Evicted all Spring caches.'
-        );
-        await actuatorTree.refresh();
-      } else {
-        vscode.window.showErrorMessage(
-          `Failed to evict cache${cacheName ? ` '${cacheName}'` : ''}: ${res.error}. Ensure 'caches' is exposed in Actuator.`
-        );
-      }
-    }),
+    ...registerActuatorAndConfigCommands({ context, index, actuatorTree, diagnosticsManager }),
+    ...registerNavigationCommands({ index, beansTree, propertiesTree }),
+    ...registerMcpConfigCommands(context),
 
     vscode.commands.registerCommand('springUltimate.openGraphQlRunner', (op?: GraphQlOperationDef) => {
       const opType = op?.kind === 'Mutation' ? 'mutation' : 'query';
@@ -575,84 +314,31 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       });
     }),
 
-    vscode.commands.registerCommand('springUltimate.runTest', (className: string, methodName?: string, debug = false) => {
+    vscode.commands.registerCommand('springUltimate.runTest', async (className: string, methodName?: string, debug = false) => {
       const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       if (!wsRoot || !className) return;
-      const fs = require('fs') as typeof import('fs');
-      const hasMvn = fs.existsSync(path.join(wsRoot, 'pom.xml'));
+      const exists = async (p: string): Promise<boolean> => {
+        try {
+          await fs.promises.access(p);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const hasMvn = await exists(path.join(wsRoot, 'pom.xml'));
       const testArg = methodName ? `${className}#${methodName}` : className;
       let cmd: string;
       if (hasMvn) {
-        const mvnBin = fs.existsSync(path.join(wsRoot, 'mvnw')) ? './mvnw' : 'mvn';
+        const mvnBin = (await exists(path.join(wsRoot, 'mvnw'))) ? './mvnw' : 'mvn';
         cmd = `${mvnBin} test -Dtest=${testArg}${debug ? ' -Dmaven.surefire.debug' : ''}`;
       } else {
-        const gradleBin = fs.existsSync(path.join(wsRoot, 'gradlew')) ? './gradlew' : 'gradle';
+        const gradleBin = (await exists(path.join(wsRoot, 'gradlew'))) ? './gradlew' : 'gradle';
         const gTarget = methodName ? `${className}.${methodName}` : className;
         cmd = `${gradleBin} test --tests "${gTarget}"${debug ? ' --debug-jvm' : ''}`;
       }
       const term = vscode.window.createTerminal({ name: `Spring Test: ${testArg}`, cwd: wsRoot });
       term.show(true);
       term.sendText(cmd, true);
-    }),
-
-    vscode.commands.registerCommand(
-      'springUltimate.setLiveLogLevel',
-      async (loggerOrNode?: string | ActuatorNode, currentLevel?: string) => {
-        let loggerName: string | undefined;
-        if (typeof loggerOrNode === 'string') {
-          loggerName = loggerOrNode;
-        } else if (loggerOrNode instanceof ActuatorNode && loggerOrNode.loggerName) {
-          loggerName = loggerOrNode.loggerName;
-        } else {
-          loggerName = await vscode.window.showInputBox({
-            prompt: 'Logger name (e.g. ROOT or com.example.app)',
-            value: 'ROOT',
-          });
-        }
-        if (!loggerName) return;
-
-        const levels = ['TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR', 'OFF', 'RESET (inherit)'];
-        const picked = await vscode.window.showQuickPick(
-          levels.map((l) => ({
-            label: l,
-            description: l === currentLevel ? '(current)' : undefined,
-          })),
-          { placeHolder: `Set live log level for ${loggerName} (no restart needed)` }
-        );
-        if (!picked) return;
-
-        const targetLevel = picked.label.startsWith('RESET') ? null : picked.label;
-        const res = await setLiveLogLevel(
-          index.getActuatorBaseUrl(),
-          loggerName,
-          targetLevel,
-          index.getActuatorAuthHeader()
-        );
-        if (res.ok) {
-          vscode.window.showInformationMessage(
-            `Updated live logger '${loggerName}' -> ${targetLevel ?? 'INHERITED'}.`
-          );
-          await actuatorTree.refresh();
-        } else {
-          vscode.window.showErrorMessage(
-            `Failed to update logger '${loggerName}': ${res.error}. Ensure 'loggers' is exposed in management.endpoints.web.exposure.include.`
-          );
-        }
-      }
-    ),
-
-    vscode.commands.registerCommand('springUltimate.captureThreadDump', async () => {
-      await SpringWorkbenchPanel.captureAndVisualizeThreadDump(context, index);
-    }),
-
-    vscode.commands.registerCommand('springUltimate.inspectActuatorJson', (node?: ActuatorNode) => {
-      if (!node?.inspectPayload) return;
-      SpringWorkbenchPanel.inspectActuatorPayload(
-        context,
-        index,
-        node.inspectPayload.title,
-        node.inspectPayload.data
-      );
     }),
 
     vscode.commands.registerCommand('springUltimate.openBeanGraph', (focusBean?: string) => {
@@ -896,366 +582,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('springUltimate.composeServiceLogs', (node?: ServiceTreeNode) => {
       if (node?.payload?.composeFile && node.payload.composeService) {
         servicesTree.runComposeCommand(node.payload.composeFile, 'logsService', node.payload.composeService.name);
-      }
-    }),
-
-    vscode.commands.registerCommand('springUltimate.openExternalUrl', async (url?: string) => {
-      if (url) await vscode.env.openExternal(vscode.Uri.parse(url));
-    }),
-
-    vscode.commands.registerCommand('springUltimate.addMissingProperty', async (key: string, cfgUri: vscode.Uri) => {
-      await addPropertyToConfigFile(key, cfgUri);
-    }),
-
-    vscode.commands.registerCommand('springUltimate.searchBeans', async () => {
-      const input = await vscode.window.showInputBox({
-        prompt: 'Search Spring Beans Tree (name, type, stereotype, or auto-config — leave empty to clear)',
-        value: beansTree.getSearchQuery(),
-        placeHolder: 'e.g. Controller, Service, MeterRegistry, ObjectMapper, DataSource',
-      });
-      if (input === undefined) return;
-      beansTree.setSearchQuery(input);
-      await vscode.commands.executeCommand('springUltimate.beans.focus');
-    }),
-
-    vscode.commands.registerCommand('springUltimate.filterBeanMode', async () => {
-      const current = beansTree.getFilterMode();
-      const picks: Array<{ label: string; description: string; mode: BeanFilterMode }> = [
-        {
-          label: 'All (User-Created + Auto-Created)',
-          description: current === 'all' ? '(active)' : 'Show workspace beans alongside Spring Boot auto-created beans',
-          mode: 'all',
-        },
-        {
-          label: 'User-Created Only (Hide Auto-Created)',
-          description: current === 'user' ? '(active)' : 'Only beans declared in your workspace source code',
-          mode: 'user',
-        },
-        {
-          label: 'Auto-Created Only (Hide User-Created)',
-          description: current === 'auto' ? '(active)' : 'Only Spring Boot auto-configured / framework beans',
-          mode: 'auto',
-        },
-      ];
-      const chosen = await vscode.window.showQuickPick(picks, {
-        placeHolder: 'Filter Spring Beans Tree by origin...',
-      });
-      if (chosen) {
-        beansTree.setFilterMode(chosen.mode);
-      }
-    }),
-
-    vscode.commands.registerCommand('springUltimate.clearBeanFilter', () => {
-      beansTree.setSearchQuery('');
-      beansTree.setFilterMode('all');
-    }),
-
-    vscode.commands.registerCommand('springUltimate.searchProperties', async () => {
-      const input = await vscode.window.showInputBox({
-        prompt: 'Search Spring Properties Tree (key, value, description, or filename — leave empty to clear)',
-        value: propertiesTree.getSearchQuery(),
-        placeHolder: 'e.g. server.port, datasource, tomcat, threads, actuator, logging',
-      });
-      if (input === undefined) return;
-      propertiesTree.setSearchQuery(input);
-      await vscode.commands.executeCommand('springUltimate.properties.focus');
-    }),
-
-    vscode.commands.registerCommand('springUltimate.filterPropertyMode', async () => {
-      const current = propertiesTree.getFilterMode();
-      const picks: Array<{ label: string; description: string; mode: PropertyFilterMode }> = [
-        { label: 'All (Supplied + Spring Defaults)', description: current === 'all' ? '(active)' : 'Show YAML values alongside active Spring defaults', mode: 'all' },
-        { label: 'Supplied in Config Only', description: current === 'supplied' ? '(active)' : 'Only keys defined in application*.yml / .properties', mode: 'supplied' },
-        { label: 'Overridden Defaults Only', description: current === 'overridden' ? '(active)' : 'Spring Boot defaults explicitly customized in your config', mode: 'overridden' },
-        { label: 'Spring Defaults Only', description: current === 'defaults' ? '(active)' : 'Implicit Spring Boot defaults not set in your config', mode: 'defaults' },
-      ];
-      const chosen = await vscode.window.showQuickPick(picks, {
-        placeHolder: 'Filter Spring Properties Tree by source...',
-      });
-      if (chosen) {
-        propertiesTree.setFilterMode(chosen.mode);
-      }
-    }),
-
-    vscode.commands.registerCommand('springUltimate.clearPropertyFilter', () => {
-      propertiesTree.setSearchQuery('');
-      propertiesTree.setFilterMode('all');
-    }),
-
-    vscode.commands.registerCommand('springUltimate.copyProperties', async (node?: vscode.TreeItem) => {
-      const preview = propertiesTree.formatVisibleProperties('properties', node);
-      if (preview.count === 0) {
-        vscode.window.showWarningMessage('No Spring properties are currently shown in the view.');
-        return;
-      }
-
-      const picks: Array<{ label: string; description: string; format: PropertyCopyFormat }> = [
-        {
-          label: '$(file-code) YAML format',
-          description: `Nested YAML for ${preview.count} propert${preview.count === 1 ? 'y' : 'ies'} (${preview.scopeLabel})`,
-          format: 'yaml',
-        },
-        {
-          label: '$(list-flat) .properties format (key=value)',
-          description: 'Flat sorted key=value lines',
-          format: 'properties',
-        },
-        {
-          label: '$(comment-discussion) Annotated Summary (Supplied vs. Default)',
-          description: 'Includes config filename and Spring default values — ideal for AI chat / PRs',
-          format: 'context',
-        },
-      ];
-
-      const chosen = await vscode.window.showQuickPick(picks, {
-        placeHolder: `Copy ${preview.count} Spring propert${preview.count === 1 ? 'y' : 'ies'} (${preview.scopeLabel}) as...`,
-      });
-      if (!chosen) return;
-
-      const formatted = propertiesTree.formatVisibleProperties(chosen.format, node);
-      await vscode.env.clipboard.writeText(formatted.text);
-      vscode.window.showInformationMessage(
-        `Copied ${formatted.count} Spring propert${formatted.count === 1 ? 'y' : 'ies'} (${formatted.scopeLabel}) as ${chosen.format.toUpperCase()}.`
-      );
-    }),
-
-    vscode.commands.registerCommand(
-      'springUltimate.overrideDefaultProperty',
-      async (propKey: string, defaultVal?: string) => {
-        const cfgUri = index.getPrimaryConfigFileUri();
-        if (!cfgUri) {
-          vscode.window.showWarningMessage('No application.yml or application.properties found in workspace.');
-          return;
-        }
-        const value = await vscode.window.showInputBox({
-          prompt: `Override Spring default '${propKey}' in ${path.basename(cfgUri.fsPath)}`,
-          value: defaultVal ?? '',
-          placeHolder: 'Enter new value',
-        });
-        if (value === undefined) return;
-
-        const doc = await vscode.workspace.openTextDocument(cfgUri);
-        const edit = new vscode.WorkspaceEdit();
-        const isProperties = cfgUri.fsPath.toLowerCase().endsWith('.properties');
-        const snippet = isProperties
-          ? `\n${propKey}=${value}\n`
-          : `\n${propKey
-              .split('.')
-              .map((seg, idx, arr) => `${'  '.repeat(idx)}${seg}:${idx === arr.length - 1 ? ` ${value}` : ''}`)
-              .join('\n')}\n`;
-        const endLine = Math.max(0, doc.lineCount - 1);
-        edit.insert(cfgUri, new vscode.Position(endLine, doc.lineAt(endLine).text.length), snippet);
-        await vscode.workspace.applyEdit(edit);
-        const editor = await vscode.window.showTextDocument(doc);
-        const last = Math.max(0, doc.lineCount - 2);
-        editor.revealRange(new vscode.Range(last, 0, last, 0));
-      }
-    ),
-
-    vscode.commands.registerCommand('springUltimate.copyMcpConfig', async () => {
-      const mcpScript = path.join(context.extensionPath, 'dist', 'mcp-server.js');
-      const wsPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
-      const mcpConfig = {
-        mcpServers: {
-          'spring-ultimate': {
-            command: 'node',
-            args: [mcpScript, '--workspace', wsPath],
-          },
-        },
-      };
-      const jsonText = JSON.stringify(mcpConfig, null, 2);
-      await vscode.env.clipboard.writeText(jsonText);
-
-      const action = await vscode.window.showInformationMessage(
-        'Copied Spring Ultimate MCP server config (19 tools) to clipboard (works in VS Code, Antigravity, Cursor, Windsurf).',
-        'Write .vscode/mcp.json',
-        'Write .cursor/mcp.json',
-        'Preview Config'
-      );
-
-      if (action === 'Write .vscode/mcp.json') {
-        const wsFolder = vscode.workspace.workspaceFolders?.[0];
-        if (!wsFolder) return;
-        const target = vscode.Uri.joinPath(wsFolder.uri, '.vscode', 'mcp.json');
-        await writeMergedMcpJson(target, 'servers', {
-          type: 'stdio',
-          command: 'node',
-          args: [mcpScript, '--workspace', '${workspaceFolder}'],
-        });
-        const doc = await vscode.workspace.openTextDocument(target);
-        await vscode.window.showTextDocument(doc);
-      } else if (action === 'Write .cursor/mcp.json') {
-        const wsFolder = vscode.workspace.workspaceFolders?.[0];
-        if (!wsFolder) return;
-        const target = vscode.Uri.joinPath(wsFolder.uri, '.cursor', 'mcp.json');
-        await writeMergedMcpJson(target, 'mcpServers', {
-          command: 'node',
-          args: [mcpScript, '--workspace', wsFolder.uri.fsPath],
-        });
-        const doc = await vscode.workspace.openTextDocument(target);
-        await vscode.window.showTextDocument(doc);
-      } else if (action === 'Preview Config') {
-        const filePath = writeTempArtifact('spring-ultimate-mcp-config', 'json', jsonText + '\n');
-        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
-        await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preview: true });
-      }
-    }),
-
-    vscode.commands.registerCommand(
-      'springUltimate.openBeanClass',
-      async (fqn: string, typeName?: string, autoBean?: AutoCreatedBeanDef) => {
-        await openActualBeanClass(index, fqn, typeName, autoBean);
-      }
-    ),
-
-    vscode.commands.registerCommand(
-      'springUltimate.jumpToLocation',
-      async (uriOrStr: vscode.Uri | string, line: number, col = 0) => {
-        const uri = typeof uriOrStr === 'string' ? vscode.Uri.parse(uriOrStr) : uriOrStr;
-        const doc = await vscode.workspace.openTextDocument(uri);
-        const editor = await vscode.window.showTextDocument(doc, { preview: false });
-        const pos = new vscode.Position(Math.max(0, line), Math.max(0, col));
-        editor.selection = new vscode.Selection(pos, pos);
-        editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
-      }
-    ),
-
-    vscode.commands.registerCommand(
-      'springUltimate.pickAopTargets',
-      async (advice?: AopAdviceDef, targets?: AdvisableMethodDef[]) => {
-        if (!targets || targets.length === 0) return;
-        const picked = await vscode.window.showQuickPick(
-          targets.map((t) => ({
-            label: `$(symbol-method) ${t.className}.${t.methodName}()`,
-            description: t.fqn,
-            detail: `Line ${t.line + 1}`,
-            target: t,
-          })),
-          {
-            placeHolder: advice
-              ? `Methods advised by @${advice.adviceKind} ${advice.aspectClass}.${advice.methodName}()`
-              : 'Jump to advised target method...',
-          }
-        );
-        if (picked) {
-          await vscode.commands.executeCommand(
-            'springUltimate.jumpToLocation',
-            picked.target.uri,
-            picked.target.line,
-            picked.target.col
-          );
-        }
-      }
-    ),
-
-    vscode.commands.registerCommand('springUltimate.pickAopAdvices', async (advices?: AopAdviceDef[]) => {
-      if (!advices || advices.length === 0) return;
-      const picked = await vscode.window.showQuickPick(
-        advices.map((a) => ({
-          label: `$(layers) @${a.adviceKind} ${a.aspectClass}.${a.methodName}()`,
-          description: a.expression,
-          detail: `Line ${a.line + 1}`,
-          advice: a,
-        })),
-        { placeHolder: 'Jump to advising Spring AOP aspect...' }
-      );
-      if (picked) {
-        await vscode.commands.executeCommand(
-          'springUltimate.jumpToLocation',
-          picked.advice.uri,
-          picked.advice.line,
-          picked.advice.col
-        );
-      }
-    }),
-
-    vscode.commands.registerCommand('springUltimate.goToEndpoint', async () => {
-      const endpoints = index.getEndpoints();
-      if (endpoints.length === 0) {
-        vscode.window.showInformationMessage('No Spring endpoints found in workspace.');
-        return;
-      }
-      const picked = await vscode.window.showQuickPick(
-        endpoints.map((ep) => ({
-          label: `${ep.httpMethod}  ${ep.path}`,
-          description: `${ep.controllerClass}.${ep.methodName}()`,
-          endpoint: ep,
-        })),
-        { placeHolder: 'Jump to Spring Endpoint...' }
-      );
-      if (picked) {
-        await vscode.commands.executeCommand(
-          'springUltimate.jumpToLocation',
-          picked.endpoint.uri,
-          picked.endpoint.line,
-          0
-        );
-      }
-    }),
-
-    vscode.commands.registerCommand('springUltimate.goToBean', async () => {
-      const userBeans = index.getBeans();
-      const autoBeans = index.getAutoCreatedBeans();
-      if (userBeans.length === 0 && autoBeans.length === 0) {
-        vscode.window.showInformationMessage('No Spring beans found in workspace.');
-        return;
-      }
-      const picked = await vscode.window.showQuickPick(
-        [
-          ...userBeans.map((b) => ({
-            label: `$(symbol-interface) ${b.typeName}`,
-            description: `User • @${b.stereotype} • ${b.beanName}`,
-            detail: b.fqn,
-            kindTag: 'user' as const,
-            bean: b,
-            autoBean: undefined,
-          })),
-          ...autoBeans.map((ab) => ({
-            label: `$(sparkle) ${ab.typeName}`,
-            description: `Auto-Created • ${ab.beanName} • ${ab.starterHint}`,
-            detail: ab.fqn,
-            kindTag: 'auto' as const,
-            bean: undefined,
-            autoBean: ab,
-          })),
-        ],
-        { placeHolder: 'Jump to Spring Bean (User-Created & Auto-Created)...' }
-      );
-      if (!picked) return;
-      if (picked.kindTag === 'user' && picked.bean) {
-        await vscode.commands.executeCommand(
-          'springUltimate.jumpToLocation',
-          picked.bean.uri,
-          picked.bean.line,
-          picked.bean.col
-        );
-      } else if (picked.kindTag === 'auto' && picked.autoBean) {
-        await openActualBeanClass(index, picked.autoBean.fqn, picked.autoBean.typeName, picked.autoBean);
-      }
-    }),
-
-    vscode.commands.registerCommand('springUltimate.goToProperty', async () => {
-      const props = index.getLeafProperties();
-      if (props.length === 0) {
-        vscode.window.showInformationMessage('No Spring properties found in workspace.');
-        return;
-      }
-      const picked = await vscode.window.showQuickPick(
-        props.map((p) => ({
-          label: p.key,
-          description: index.resolveProperty(p.key) ?? p.rawValue,
-          detail: `${p.fileName}:${p.line + 1} (profile: ${p.profile})`,
-          prop: p,
-        })),
-        { placeHolder: 'Jump to Spring Property...' }
-      );
-      if (picked) {
-        await vscode.commands.executeCommand(
-          'springUltimate.jumpToLocation',
-          picked.prop.uri,
-          picked.prop.line,
-          picked.prop.startCol
-        );
       }
     })
   );

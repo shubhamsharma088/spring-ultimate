@@ -9,6 +9,7 @@ Built to make **hidden Spring & JVM mechanics visually obvious** without running
 ## Key Features
 
 ### 1. Unified Spring Ultimate Workbench (`Cmd+Alt+V` / `Ctrl+Alt+V`)
+
 Opens full-width by default (configurable via `springUltimate.workbenchOpenMode`: `active` | `newWindow` | `beside`) with one-click **Maximize (`⤢`)**, **Pop Out (`↗`)**, **Quick HTTP Drawer**, **Dockable Live Logs**, and view-scoped **Copy AI**:
 
 - **Arch & Graph (`Cmd+Alt+G` / `Ctrl+Alt+G`)**:
@@ -32,6 +33,7 @@ Opens full-width by default (configurable via `springUltimate.workbenchOpenMode`
 - **Live Logs & Stack Trace Detective (`Cmd+Alt+L` / `Ctrl+Alt+L`)**: Auto-attaches to integrated terminals, sidebar runs, Java debug sessions, Actuator `/logfile`, Docker Compose, local files, or Grafana Loki — plus **Stack Trace Detective** with root-cause chain analysis, smart framework folding, connector DNA, and clickable workspace `@ExceptionHandler` badges.
 
 ### 2. Sidebar Views & Editor Intelligence (Java, Kotlin, Lombok, YAML & `.properties`)
+
 - **Spring Endpoints**: HTTP Controllers, `WS / STOMP`, `GraphQL`, `gRPC`, and Async/Scheduled triggers.
 - **Spring Beans**: Searchable tree with **All / User-Created Only / Auto-Created Only** filtering, consumer/dependency drill-downs, hover mini-graph SVG, and click-to-open actual class definitions (including JAR classes via Java LS).
 - **Spring Properties (`Cmd+Alt+P` / `Ctrl+Alt+P`)**: YAML-compacted tree uniting supplied config and Spring Boot defaults with search, mode filter, click-to-override, and copy as YAML / `.properties` / AI Summary.
@@ -43,6 +45,7 @@ Opens full-width by default (configurable via `springUltimate.workbenchOpenMode`
 ## Zero-Overhead Auto-Detection & Feature Flags
 
 Every ecosystem module defaults to `"auto"` (idle until detected in your project) and can be individually set to `"auto"`, `"on"`, or `"off"` via **`Spring Ultimate: Configure Feature Flags`** or `springUltimate.features.*` in VS Code Settings:
+
 - `lombok`, `webFlux`, `webPipeline`, `outboundClients`, `messaging`, `dataAndCaching`, `migrations`, `batch`, `graphql`, `grpc`, `springAi`, `testIntelligence`, `modulith`, `extendedActuator`.
 
 ---
@@ -75,10 +78,25 @@ Automatically registered in VS Code Copilot via the native MCP provider API, or 
 
 ---
 
+## Architecture & Development
+
+Spring Ultimate is organized into modular subsystems:
+
+- `src/extension.ts` + `src/commands/` — Extension lifecycle, status bars, and modular command handlers
+- `src/index/` — Incremental content-hashed `SpringIndex`, chunked `fileScanner`, `graphBuilder`, `javaTokenizer`, Spring ecosystem parsers, and JSON catalogs (`src/index/data/`)
+- `src/navigation/` — CodeLens, Hover, Definition, Completion, Inlay Hints, Gutter, Config Language, and TreeView providers
+- `src/actuator/` & `src/runtime/` — Actuator client, Thread/JFR/Memory inspectors, async log discovery, Loki probe, and JVM workspace matching
+- `src/workbench/` & `src/webview/` — Strict-CSP Workbench panel host, typed `workbenchProtocol` validator, and esbuild-bundled browser JS/CSS (`dist/webview.js`, `dist/webview.css`)
+- `src/mcp/` — Bundled standalone stdio MCP server (`dist/mcp-server.js`)
+- `src/utils/` — Shared non-shell `execFileAsync`, `OutputChannel` logger, URL/path security guards, and temp artifact store
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) for contributor workflow and security guarantees.
+
 ## Build & Install
 
 ```bash
 npm ci
+npm run typecheck && npm run lint && npm test
 npm run package
 code --install-extension spring-ultimate-1.0.0.vsix
 # Also works with: antigravity / cursor / windsurf / codium

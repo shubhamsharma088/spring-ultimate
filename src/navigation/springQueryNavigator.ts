@@ -1,6 +1,5 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
-import { SpringIndex } from '../index/springIndex';
 
 export interface QueryBlockInfo {
   startLine: number;

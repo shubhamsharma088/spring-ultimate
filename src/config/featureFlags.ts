@@ -139,7 +139,7 @@ function normalizeMode(val: unknown): FeatureFlagMode {
 export function readFeatureFlagsFromVscode(): FeatureFlagConfig {
   try {
     // Dynamic require keeps this module safe inside standalone Node / MCP server bundles
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const vscode = require('vscode') as typeof import('vscode');
     const cfg = vscode.workspace.getConfiguration('springUltimate');
     const out: FeatureFlagConfig = { ...DEFAULT_FEATURE_FLAGS };

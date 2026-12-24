@@ -1,6 +1,7 @@
-import * as cp from 'child_process';
 import { fetchMetricDetail } from './actuatorClient';
 import { writeTempArtifact } from '../utils/tempFileStore';
+import { execFileAsync } from '../utils/exec';
+import { discoverWorkspaceSpringJvms, WorkspaceJvmIdentity } from '../runtime/workspaceJvmMatcher';
 
 export interface LiveMemoryPulse {
   online: boolean;
@@ -140,59 +141,66 @@ export async function fetchLiveMemoryPulse(
   };
 }
 
-function execFileAsync(cmd: string, args: string[], timeoutMs = 5000): Promise<string> {
-  return new Promise((resolve, reject) => {
-    cp.execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 6 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) reject(new Error(stderr?.trim() || err.message));
-      else resolve(stdout);
-    });
-  });
-}
-
 export async function captureClassHistogram(
   appHints: string[],
-  preferredPid?: string
+  preferredPid?: string,
+  workspaceIdentity?: WorkspaceJvmIdentity
 ): Promise<ClassHistogramReport> {
   const capturedAt = new Date().toLocaleTimeString();
-  let listOut = '';
-  try {
-    listOut = await execFileAsync('jcmd', ['-l'], 3000);
-  } catch (err) {
-    return {
-      ok: false,
-      capturedAt,
-      entries: [],
-      error: `jcmd unavailable (${err instanceof Error ? err.message : String(err)}).`,
-    };
+
+  let chosen: { pid: string; cmd: string } | undefined;
+  if (workspaceIdentity && workspaceIdentity.workspaceRoots.length > 0) {
+    const jvms = await discoverWorkspaceSpringJvms(workspaceIdentity, preferredPid);
+    if (jvms.length === 0) {
+      return {
+        ok: false,
+        capturedAt,
+        entries: [],
+        error: 'No running Spring Boot JVM found for this workspace window.',
+      };
+    }
+    chosen = { pid: jvms[0].pid, cmd: jvms[0].cmd };
+  } else {
+    let listOut: string;
+    try {
+      listOut = await execFileAsync('jcmd', ['-l'], 3000);
+    } catch (err) {
+      return {
+        ok: false,
+        capturedAt,
+        entries: [],
+        error: `jcmd unavailable (${err instanceof Error ? err.message : String(err)}).`,
+      };
+    }
+
+    const lowerHints = appHints.map((h) => h.toLowerCase()).filter(Boolean);
+    const candidates = listOut
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => {
+        const sp = l.indexOf(' ');
+        const pid = sp > 0 ? l.slice(0, sp) : l;
+        const cmd = sp > 0 ? l.slice(sp + 1).trim() : '';
+        const lc = cmd.toLowerCase();
+        let score = 0;
+        for (const h of lowerHints) if (lc.includes(h)) score += 10;
+        if (lc.includes('plexus') || lc.includes('gradle') || lc.includes('jdt.ls')) score -= 8;
+        return { pid, cmd, score };
+      })
+      .filter((p) => /^\d+$/.test(p.pid) && !p.cmd.includes('jdk.jcmd') && !p.cmd.includes('JCmd') && p.score > 0)
+      .sort((a, b) => b.score - a.score);
+
+    if (candidates.length === 0) {
+      return { ok: false, capturedAt, entries: [], error: 'No matching local Spring Boot JVM found for this workspace.' };
+    }
+    chosen = (preferredPid ? candidates.find((c) => c.pid === preferredPid) : undefined) ?? candidates[0];
   }
-
-  const lowerHints = appHints.map((h) => h.toLowerCase()).filter(Boolean);
-  const candidates = listOut
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((l) => {
-      const sp = l.indexOf(' ');
-      const pid = sp > 0 ? l.slice(0, sp) : l;
-      const cmd = sp > 0 ? l.slice(sp + 1).trim() : '';
-      const lc = cmd.toLowerCase();
-      let score = 0;
-      for (const h of lowerHints) if (lc.includes(h)) score += 10;
-      if (lc.includes('application')) score += 4;
-      if (lc.includes('spring')) score += 3;
-      if (lc.includes('plexus') || lc.includes('gradle') || lc.includes('jdt.ls')) score -= 8;
-      return { pid, cmd, score };
-    })
-    .filter((p) => /^\d+$/.test(p.pid) && !p.cmd.includes('jdk.jcmd') && !p.cmd.includes('JCmd'))
-    .sort((a, b) => b.score - a.score);
-
-  if (candidates.length === 0) {
-    return { ok: false, capturedAt, entries: [], error: 'No local JVM process found via jcmd -l.' };
-  }
-
-  const chosen = (preferredPid ? candidates.find((c) => c.pid === preferredPid) : undefined) ?? candidates[0];
   try {
-    const out = await execFileAsync('jcmd', [chosen.pid, 'GC.class_histogram'], 7000);
+    const out = await execFileAsync('jcmd', [chosen.pid, 'GC.class_histogram'], {
+      timeoutMs: 7000,
+      maxBuffer: 6 * 1024 * 1024,
+    });
     const dumpFilePath = writeTempArtifact(`heap-histogram-pid${chosen.pid}`, 'txt', out);
     const entries: ClassHistogramEntry[] = [];
     let totalMb: number | undefined;

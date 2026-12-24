@@ -1,9 +1,10 @@
 import { HttpMethod, SpringEndpoint } from '../index/javaParser';
 
-export type WorkbenchSection = 'arch' | 'magic' | 'concurrency' | 'http' | 'logs';
+export type WorkbenchSection = 'arch' | 'java' | 'magic' | 'concurrency' | 'http' | 'logs';
 export type RunnerMode = 'single' | 'burst' | 'sse' | 'history';
 export type VisualizerTab =
   | 'architecture'
+  | 'java'
   | 'request'
   | 'ioc'
   | 'live'

@@ -1,8 +1,9 @@
-import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { fetchMetricDetail, fetchThreadDump } from './actuatorClient';
+import { execFileAsync } from '../utils/exec';
+import { discoverWorkspaceSpringJvms, WorkspaceJvmIdentity } from '../runtime/workspaceJvmMatcher';
 
 export interface LiveThreadSample {
   id: number;
@@ -501,6 +502,7 @@ export async function captureThreadDumpToTempFile(opts: {
   appPackages: string[];
   appName?: string;
   preferredPid?: string;
+  workspaceIdentity?: WorkspaceJvmIdentity;
 }): Promise<LiveThreadRadar> {
   const fetchedAt = new Date().toLocaleTimeString();
   const appSlug = sanitizeFileSegment(opts.appName || opts.appHints[0] || 'spring-app');
@@ -520,8 +522,8 @@ export async function captureThreadDumpToTempFile(opts: {
     });
   }
 
-  // 2. Automatic Fallback: local JVM jcmd <pid> Thread.print -l (works without Actuator!)
-  const found = await findLocalSpringPid(opts.appHints, opts.preferredPid);
+  // 2. Automatic Fallback: local workspace JVM jcmd <pid> Thread.print -l (works without Actuator!)
+  const found = await findLocalSpringPid(opts.appHints, opts.preferredPid, opts.workspaceIdentity);
   if (!found.ok) {
     return {
       online: false,
@@ -650,23 +652,24 @@ export function parseThreadDumpFile(filePath: string, appPackages: string[] = []
   }
 }
 
-function execFileAsync(cmd: string, args: string[], timeoutMs = 4500): Promise<string> {
-  return new Promise((resolve, reject) => {
-    cp.execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) {
-        reject(new Error(stderr?.trim() || err.message));
-      } else {
-        resolve(stdout);
-      }
-    });
-  });
-}
-
 async function findLocalSpringPid(
   appHints: string[],
-  preferredPid?: string
+  preferredPid?: string,
+  workspaceIdentity?: WorkspaceJvmIdentity
 ): Promise<{ ok: true; pid: string; cmd: string } | { ok: false; error: string }> {
-  let listOut = '';
+  // Strict workspace-scoped JVM discovery when workspace identity is available
+  if (workspaceIdentity && workspaceIdentity.workspaceRoots.length > 0) {
+    const jvms = await discoverWorkspaceSpringJvms(workspaceIdentity, preferredPid);
+    if (jvms.length > 0) {
+      return { ok: true, pid: jvms[0].pid, cmd: jvms[0].cmd };
+    }
+    return {
+      ok: false,
+      error: 'No running Spring Boot JVM found for this workspace window (other Spring Boot apps started elsewhere are intentionally ignored).',
+    };
+  }
+
+  let listOut: string;
   try {
     listOut = await execFileAsync('jcmd', ['-l'], 3000);
   } catch (err) {
@@ -711,25 +714,31 @@ async function findLocalSpringPid(
       for (const h of lowerHints) {
         if (lc.includes(h)) score += 10;
       }
-      if (lc.includes('application')) score += 4;
-      if (lc.includes('spring')) score += 3;
       if (lc.includes('plexus') || lc.includes('gradle') || lc.includes('language-server') || lc.includes('jdt.ls')) {
         score -= 8;
       }
       return { ...c, score };
     })
+    .filter((c) => c.score > 0)
     .sort((a, b) => b.score - a.score);
 
+  if (scored.length === 0) {
+    return {
+      ok: false,
+      error: 'No matching local Spring Boot JVM found for this workspace.',
+    };
+  }
   return { ok: true, pid: scored[0].pid, cmd: scored[0].cmd };
 }
 
 export async function captureJcmdVirtualThreadDump(
   appHints: string[],
   appPackages: string[] = [],
-  preferredPid?: string
+  preferredPid?: string,
+  workspaceIdentity?: WorkspaceJvmIdentity
 ): Promise<JcmdVirtualThreadDump> {
   const capturedAt = new Date().toLocaleTimeString();
-  const found = await findLocalSpringPid(appHints, preferredPid);
+  const found = await findLocalSpringPid(appHints, preferredPid, workspaceIdentity);
   if (!found.ok) {
     return { ok: false, capturedAt, containers: [], error: found.error };
   }
@@ -829,11 +838,12 @@ export async function captureJfrPinningTrace(
   appHints: string[],
   durationSec = 6,
   appPackages: string[] = [],
-  preferredPid?: string
+  preferredPid?: string,
+  workspaceIdentity?: WorkspaceJvmIdentity
 ): Promise<JfrPinningReport> {
   const capturedAt = new Date().toLocaleTimeString();
   const clamped = Math.max(2, Math.min(20, Math.round(durationSec)));
-  const found = await findLocalSpringPid(appHints, preferredPid);
+  const found = await findLocalSpringPid(appHints, preferredPid, workspaceIdentity);
   if (!found.ok) {
     return {
       ok: false,

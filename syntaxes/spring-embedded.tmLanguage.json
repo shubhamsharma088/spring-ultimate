@@ -2,18 +2,21 @@
   "scopeName": "spring.embedded.injection",
   "injectionSelector": "L:source.java -comment, L:source.kotlin -comment",
   "patterns": [
-    { "include": "#spring-query-textblock" },
-    { "include": "#spring-query-string" },
+    { "include": "#spring-query-annotation" },
     { "include": "#spring-spel-annotation" },
     { "include": "#spring-placeholder-in-string" }
   ],
   "repository": {
-    "spring-query-textblock": {
-      "begin": "(@Query\\s*\\([^)]*?)(?=\"\"\")",
+    "spring-query-annotation": {
+      "begin": "(@Query\\s*)(\\()",
       "beginCaptures": {
-        "1": { "patterns": [{ "include": "source.java" }] }
+        "1": { "patterns": [{ "include": "source.java" }] },
+        "2": { "name": "punctuation.definition.arguments.begin.java" }
       },
-      "end": "(?<=\\))|(?=\\))",
+      "end": "(\\))",
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.arguments.end.java" }
+      },
       "patterns": [
         {
           "begin": "\"\"\"",
@@ -21,23 +24,23 @@
           "name": "string.quoted.triple.java",
           "contentName": "meta.embedded.block.sql",
           "patterns": [{ "include": "#jpql-tokens" }]
-        }
-      ]
-    },
-    "spring-query-string": {
-      "begin": "(@Query\\s*\\([^)]*?)(?=\")",
-      "beginCaptures": {
-        "1": { "patterns": [{ "include": "source.java" }] }
-      },
-      "end": "(?=\\))",
-      "patterns": [
+        },
         {
           "begin": "\"",
           "end": "\"",
           "name": "string.quoted.double.java",
           "contentName": "meta.embedded.inline.sql",
-          "patterns": [{ "include": "#jpql-tokens" }]
-        }
+          "patterns": [
+            { "name": "constant.character.escape.java", "match": "\\\\." },
+            { "include": "#jpql-tokens" }
+          ]
+        },
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "patterns": [{ "include": "source.java" }]
+        },
+        { "include": "source.java" }
       ]
     },
     "jpql-tokens": {
@@ -61,19 +64,32 @@
       ]
     },
     "spring-spel-annotation": {
-      "begin": "(@(?:PreAuthorize|PostAuthorize|PreFilter|PostFilter|Cacheable|CacheEvict|CachePut|ConditionalOnExpression|EventListener|TransactionalEventListener|ApplicationModuleListener)\\s*\\([^)]*?)(?=\")",
+      "begin": "(@(?:PreAuthorize|PostAuthorize|PreFilter|PostFilter|Cacheable|CacheEvict|CachePut|ConditionalOnExpression|EventListener|TransactionalEventListener|ApplicationModuleListener)\\s*)(\\()",
       "beginCaptures": {
-        "1": { "patterns": [{ "include": "source.java" }] }
+        "1": { "patterns": [{ "include": "source.java" }] },
+        "2": { "name": "punctuation.definition.arguments.begin.java" }
       },
-      "end": "(?=\\))",
+      "end": "(\\))",
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.arguments.end.java" }
+      },
       "patterns": [
         {
           "begin": "\"",
           "end": "\"",
           "name": "string.quoted.double.java",
           "contentName": "meta.embedded.inline.spel",
-          "patterns": [{ "include": "#spel-tokens" }]
-        }
+          "patterns": [
+            { "name": "constant.character.escape.java", "match": "\\\\." },
+            { "include": "#spel-tokens" }
+          ]
+        },
+        {
+          "begin": "\\(",
+          "end": "\\)",
+          "patterns": [{ "include": "source.java" }]
+        },
+        { "include": "source.java" }
       ]
     },
     "spring-placeholder-in-string": {

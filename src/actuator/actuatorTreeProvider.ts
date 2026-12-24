@@ -34,6 +34,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
   public readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
   private snapshot: ActuatorSnapshot | undefined;
+  private foreignAppWarning: string | undefined;
   private autoRefreshTimer: NodeJS.Timeout | undefined;
   private isRefreshing = false;
   private lastRuntimeStatus = 'idle';
@@ -41,7 +42,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
 
   constructor(
     private readonly index: SpringIndex,
-    runtime?: SpringRuntimeSessionManager
+    private readonly runtime?: SpringRuntimeSessionManager
   ) {
     // Only re-probe Actuator when base URL / port config actually changes — never on Java edits
     this.disposables.push(
@@ -95,11 +96,52 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
     if (this.isRefreshing) return;
     this.isRefreshing = true;
     try {
-      this.snapshot = await fetchActuatorSnapshot(
-        this.index.getActuatorBaseUrl(),
+      const actuatorUrl = this.index.getActuatorBaseUrl();
+      this.foreignAppWarning = undefined;
+
+      // Enforce strict window isolation: verify localhost port isn't owned by another app started elsewhere
+      if (this.runtime) {
+        const portCheck = await this.runtime.verifyTargetBelongsToWorkspace(actuatorUrl);
+        if (!portCheck.ok) {
+          this.foreignAppWarning = portCheck.reason;
+          this.snapshot = {
+            online: false,
+            baseUrl: actuatorUrl,
+            fetchedAt: new Date().toLocaleTimeString(),
+            error: portCheck.reason,
+            availableEndpoints: [],
+          };
+          this.index.setLiveRuntimeBeans(undefined);
+          this._onDidChangeTreeData.fire();
+          return;
+        }
+      }
+
+      const snap = await fetchActuatorSnapshot(
+        actuatorUrl,
         this.index.getActuatorAuthHeader(),
         { includeExtended: this.index.getFeatureFlags().extendedActuator !== 'off' }
       );
+
+      // Secondary check: verify Actuator /env & /beans belong to this workspace
+      if (snap.online && this.runtime) {
+        const actCheck = await this.runtime.verifyTargetBelongsToWorkspace(actuatorUrl, snap);
+        if (!actCheck.ok) {
+          this.foreignAppWarning = actCheck.reason;
+          this.snapshot = {
+            online: false,
+            baseUrl: actuatorUrl,
+            fetchedAt: snap.fetchedAt,
+            error: actCheck.reason,
+            availableEndpoints: [],
+          };
+          this.index.setLiveRuntimeBeans(undefined);
+          this._onDidChangeTreeData.fire();
+          return;
+        }
+      }
+
+      this.snapshot = snap;
       this.index.setLiveRuntimeBeans(this.snapshot.online ? this.snapshot.beans : undefined);
       this._onDidChangeTreeData.fire();
     } finally {
@@ -123,10 +165,15 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
     const snap = this.snapshot;
     if (!snap || !snap.online) {
       const offline = new ActuatorNode(
-        `App offline (${this.index.getActuatorBaseUrl()})`,
+        this.foreignAppWarning
+          ? `Other app on ${this.index.getActuatorBaseUrl()} (ignored)`
+          : `App offline (${this.index.getActuatorBaseUrl()})`,
         vscode.TreeItemCollapsibleState.None
       );
-      offline.description = 'Start Spring Boot or Set Base URL';
+      offline.description = this.foreignAppWarning
+        ? 'Isolated to this window — start this app or change port'
+        : 'Start Spring Boot or Set Base URL';
+      offline.tooltip = this.foreignAppWarning || 'Start this workspace’s Spring Boot app to inspect live Actuator data.';
       offline.iconPath = new vscode.ThemeIcon('debug-disconnect', new vscode.ThemeColor('charts.orange'));
       offline.command = {
         command: 'springUltimate.refreshActuator',

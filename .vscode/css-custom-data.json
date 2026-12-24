@@ -1,0 +1,17 @@
+{
+  "version": 1.1,
+  "properties": [
+    {
+      "name": "interest-delay",
+      "description": "Shorthand property for setting show and hide delays on Interest Invoker (`interestfor`) elements."
+    },
+    {
+      "name": "view-transition-scope",
+      "description": "Controls scoping of named view transitions within an element subtree (CSS View Transitions Level 2).",
+      "values": [
+        { "name": "none" },
+        { "name": "all" }
+      ]
+    }
+  ]
+}
