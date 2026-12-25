@@ -528,6 +528,10 @@
     "menus": {
       "commandPalette": [
         {
+          "command": "springUltimate.openInterviewPrep",
+          "when": "springUltimate.hasInterviewLab"
+        },
+        {
           "command": "springUltimate.jumpToLocation",
           "when": "false"
         },

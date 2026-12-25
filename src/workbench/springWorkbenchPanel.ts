@@ -26,13 +26,13 @@ import { writeTempArtifact } from '../utils/tempFileStore';
 import {
   buildGraphData,
   buildHttpPayload,
-  buildInterviewPrepPayload,
   buildLogInitMeta,
   buildVisualizerState,
   defaultEnvStore,
   interpolateTemplate,
   percentile,
 } from './workbenchData';
+import { buildLocalInterviewPayload, INTERVIEW_ENABLED } from 'virtual:local-interview';
 import {
   ENV_KEY,
   EnvStore,
@@ -273,6 +273,10 @@ export class SpringWorkbenchPanel {
     index: SpringIndex,
     sub: 'workspace' | 'bank' | 'lifecycle' | 'jvmlab' = 'workspace'
   ): void {
+    if (!INTERVIEW_ENABLED) {
+      SpringWorkbenchPanel.open(context, index, { section: 'arch', sub: 'graph' });
+      return;
+    }
     SpringWorkbenchPanel.open(context, index, {
       section: 'interview',
       sub,
@@ -302,7 +306,7 @@ export class SpringWorkbenchPanel {
     if (tab === 'concurrency') return { section: 'concurrency', sub: 'topology' };
     if (tab === 'live') return { section: 'concurrency', sub: 'health' };
     if (tab === 'memory') return { section: 'concurrency', sub: 'memory' };
-    if (tab === 'interview') return { section: 'interview', sub: 'workspace' };
+    if (tab === 'interview' && INTERVIEW_ENABLED) return { section: 'interview', sub: 'workspace' };
     return { section: 'arch', sub: 'map' };
   }
 
@@ -340,7 +344,8 @@ export class SpringWorkbenchPanel {
         cspSource: this.panel.webview.cspSource,
         styleUri,
         scriptUri,
-      }
+      },
+      INTERVIEW_ENABLED
     );
 
     const rt = SpringWorkbenchPanel.runtimeManager;
@@ -488,11 +493,16 @@ export class SpringWorkbenchPanel {
   }
 
   private async pushWorkspaceData(): Promise<void> {
-    const masteredIds = this.context.globalState.get<string[]>(INTERVIEW_MASTERED_KEY, []);
     void this.panel.webview.postMessage(buildVisualizerState(this.index));
     void this.panel.webview.postMessage(buildGraphData(this.index, this.focusBean));
     void this.panel.webview.postMessage(buildLogInitMeta(this.index));
-    void this.panel.webview.postMessage(buildInterviewPrepPayload(this.index, masteredIds));
+    if (INTERVIEW_ENABLED) {
+      const masteredIds = this.context.globalState.get<string[]>(INTERVIEW_MASTERED_KEY, []);
+      const interviewPayload = buildLocalInterviewPayload(this.index, masteredIds);
+      if (interviewPayload) {
+        void this.panel.webview.postMessage(interviewPayload);
+      }
+    }
   }
 
   private getAppPackagePrefixes(): string[] {

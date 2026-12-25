@@ -15,16 +15,8 @@ import {
   findJpaEagerRelationTraps,
   findLiteConfigInterBeanCalls,
 } from '../src/navigation/springInternalsHelper';
-import {
-  buildBeanLifecycleSummaries,
-  buildRequestPipelineModel,
-  CURATED_INTERVIEW_QUESTIONS,
-  generateWorkspaceInterviewQuestions,
-  JVM_INTERNALS_LABS,
-  SPRING_BEAN_LIFECYCLE_STAGES,
-  WorkspaceInterviewSnapshot,
-} from '../src/workbench/interviewPrepCatalog';
 import { parseWebviewMessage } from '../src/workbench/workbenchProtocol';
+import { buildWorkbenchHtml } from '../src/workbench/workbenchHtml';
 
 describe('javaInterviewApiCatalog', () => {
   it('matches JDK concurrency, collections, virtual threads, and JPA APIs with unique IDs', () => {
@@ -158,72 +150,35 @@ describe('springInternalsHelper', () => {
   });
 });
 
-describe('interviewPrepCatalog & protocol', () => {
-  it('generates workspace-grounded interview questions, bean lifecycles, request pipeline, and validates protocol', () => {
-    expect(CURATED_INTERVIEW_QUESTIONS.length).toBeGreaterThanOrEqual(25);
-    expect(new Set(CURATED_INTERVIEW_QUESTIONS.map((q) => q.id)).size).toBe(CURATED_INTERVIEW_QUESTIONS.length);
-    expect(JVM_INTERNALS_LABS.length).toBeGreaterThanOrEqual(6);
-    expect(SPRING_BEAN_LIFECYCLE_STAGES).toHaveLength(10);
-
-    const snap: WorkspaceInterviewSnapshot = {
-      beans: [
-        {
-          typeName: 'OrderService',
-          beanName: 'orderService',
-          stereotype: 'Service',
-          uri: 'file:///OrderService.java',
-          line: 12,
-          hasTransactional: true,
-          hasSelfInvocation: true,
-          hasSynchronized: true,
-        },
-        {
-          typeName: 'AppConfig',
-          beanName: 'appConfig',
-          stereotype: 'Configuration',
-          uri: 'file:///AppConfig.java',
-          line: 5,
-          isConfiguration: true,
-        },
-      ],
-      cycles: [['OrderService', 'PaymentService', 'OrderService']],
-      entities: [{ name: 'Order', uri: 'file:///Order.java', line: 8, relationsCount: 2 }],
-      filters: [{ name: 'JwtAuthFilter', kind: 'filter', uri: 'file:///JwtAuthFilter.java', line: 6 }],
-      interceptors: [{ name: 'TenantInterceptor', uri: 'file:///TenantInterceptor.java', line: 4 }],
-      advices: [{ name: 'GlobalErrorAdvice', uri: 'file:///GlobalErrorAdvice.java', line: 3 }],
-      controllers: [{ name: 'OrderController', endpointsCount: 4, uri: 'file:///OrderController.java', line: 9 }],
-      locks: [
-        {
-          enclosingClass: 'OrderService',
-          target: 'synchronized(this)',
-          hasBlockingNearby: true,
-          uri: 'file:///OrderService.java',
-          line: 40,
-        },
-      ],
-      txWarnings: [],
-      virtualThreadsEnabled: true,
-      isWebFlux: false,
-    };
-
-    const wsQuestions = generateWorkspaceInterviewQuestions(snap);
-    expect(wsQuestions.length).toBeGreaterThanOrEqual(6);
-    expect(wsQuestions.some((q) => q.title.includes('OrderService'))).toBe(true);
-    expect(wsQuestions.some((q) => q.title.includes('Cycle'))).toBe(true);
-    expect(wsQuestions.some((q) => q.title.includes('JwtAuthFilter'))).toBe(true);
-
-    const lifecycles = buildBeanLifecycleSummaries(snap);
-    expect(lifecycles[0].proxyStrategy).toContain('CGLIB');
-    expect(lifecycles[0].hasCircularDep).toBe(true);
-
-    const pipeline = buildRequestPipelineModel(snap);
-    expect(pipeline).toHaveLength(7);
-    expect(pipeline[0].workspaceComponents[0].name).toBe('JwtAuthFilter');
-    expect(pipeline[5].workspaceComponents[0].name).toBe('GlobalErrorAdvice');
-
+describe('workbench interview protocol & optional HTML rendering', () => {
+  it('validates interview section and mastery messages safely', () => {
     expect(parseWebviewMessage({ type: 'sectionChanged', section: 'interview', sub: 'bank' })).toBeDefined();
     expect(parseWebviewMessage({ type: 'toggleInterviewMastered', questionId: 'qa:jvm-g1-vs-zgc' })).toBeDefined();
     expect(parseWebviewMessage({ type: 'toggleInterviewMastered' })).toBeUndefined();
     expect(parseWebviewMessage({ type: 'resetInterviewProgress' })).toBeDefined();
+  });
+
+  it('omits Interview Lab tab and panel when local module is absent and includes them when present', () => {
+    const dummyHttp = {
+      mode: 'single' as const,
+      method: 'GET' as const,
+      url: 'http://localhost:8080/health',
+      headers: [],
+      body: '',
+      endpointLabel: 'Health',
+      history: [],
+      envStore: { active: 'local', envs: { local: {} } },
+    };
+    const dummyAssets = { cspSource: 'https://test', styleUri: 'style.css', scriptUri: 'script.js' };
+
+    const withoutLocal = buildWorkbenchHtml(dummyHttp, { section: 'interview', sub: 'workspace' }, dummyAssets, false);
+    expect(withoutLocal).not.toContain('id="tab-interview"');
+    expect(withoutLocal).not.toContain('id="ws-interview"');
+    expect(withoutLocal).toContain('"section":"arch"');
+
+    const withLocal = buildWorkbenchHtml(dummyHttp, { section: 'interview', sub: 'workspace' }, dummyAssets, true);
+    expect(withLocal).toContain('id="tab-interview"');
+    expect(withLocal).toContain('id="ws-interview"');
+    expect(withLocal).toContain('"section":"interview"');
   });
 });

@@ -4,3 +4,6 @@ out/
 *.vsix
 *.map
 .DS_Store
+src/local/
+src/webview/local/
+test/local/

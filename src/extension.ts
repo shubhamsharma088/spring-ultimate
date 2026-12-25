@@ -55,6 +55,7 @@ import {
 import { registerNavigationCommands } from './commands/navigationCommands';
 import { registerActuatorAndConfigCommands } from './commands/actuatorAndConfigCommands';
 import { LockController } from './locks/lockController';
+import { INTERVIEW_ENABLED } from 'virtual:local-interview';
 
 const JVM_LANGUAGES: vscode.DocumentSelector = [
   { language: 'java', scheme: 'file' },
@@ -103,6 +104,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   logger.init(outputChannel, readLogLevel());
   logger.info('extension', 'Activating Spring Ultimate');
+  void vscode.commands.executeCommand('setContext', 'springUltimate.hasInterviewLab', INTERVIEW_ENABLED);
   context.subscriptions.push(
     outputChannel,
     vscode.workspace.onDidChangeConfiguration((e) => {

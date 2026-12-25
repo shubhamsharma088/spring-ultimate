@@ -170,12 +170,55 @@ function createHtmlTemplateMinifyPlugin() {
 }
 
 /**
+ * Resolves optional local-only (gitignored) Interview Lab modules.
+ * When `src/local/interview/interviewDataBuilder.ts` or `src/webview/local/interviewWebview.ts`
+ * are absent (e.g. fresh git clone / CI), falls back to zero-overhead no-op stubs so
+ * compilation and extension loading always succeed cleanly.
+ */
+function createOptionalLocalInterviewPlugin() {
+  const hostModulePath = path.join(ROOT_DIR, 'src', 'local', 'interview', 'interviewDataBuilder.ts');
+  const uiModulePath = path.join(ROOT_DIR, 'src', 'webview', 'local', 'interviewWebview.ts');
+
+  return {
+    name: 'optional-local-interview',
+    setup(build) {
+      build.onResolve({ filter: /^virtual:local-interview(-ui)?$/ }, (resolveArgs) => {
+        if (resolveArgs.path === 'virtual:local-interview') {
+          if (fs.existsSync(hostModulePath)) return { path: hostModulePath };
+          return { path: resolveArgs.path, namespace: 'local-interview-stub' };
+        }
+        if (resolveArgs.path === 'virtual:local-interview-ui') {
+          if (fs.existsSync(uiModulePath)) return { path: uiModulePath };
+          return { path: resolveArgs.path, namespace: 'local-interview-stub' };
+        }
+        return null;
+      });
+
+      build.onLoad({ filter: /.*/, namespace: 'local-interview-stub' }, (loadArgs) => {
+        if (loadArgs.path === 'virtual:local-interview') {
+          return {
+            contents:
+              'export const INTERVIEW_ENABLED = false;\nexport function buildLocalInterviewPayload() { return undefined; }\n',
+            loader: 'js',
+          };
+        }
+        return {
+          contents:
+            'export const HAS_LOCAL_INTERVIEW_UI = false;\nexport function createInterviewController() { return null; }\n',
+          loader: 'js',
+        };
+      });
+    },
+  };
+}
+
+/**
  * Discovers every module & JSON catalog imported by BOTH `extension.ts` and
  * `springMcpServer.ts`, bundles them once into `dist/shared.js`, and redirects
  * boundary imports in both bundles to `require('./shared.js')`.
  * Any future shared parsers or catalogs are automatically deduplicated.
  */
-async function buildNodeBundlesWithSharedChunk(baseNodeOptions, htmlPlugin) {
+async function buildNodeBundlesWithSharedChunk(baseNodeOptions, htmlPlugin, localInterviewPlugin) {
   const probeCommon = {
     bundle: true,
     write: false,
@@ -192,6 +235,7 @@ async function buildNodeBundlesWithSharedChunk(baseNodeOptions, htmlPlugin) {
       ...probeCommon,
       entryPoints: ['src/extension.ts'],
       external: ['vscode'],
+      plugins: [localInterviewPlugin],
     }),
     esbuild.build({
       ...probeCommon,
@@ -228,7 +272,7 @@ async function buildNodeBundlesWithSharedChunk(baseNodeOptions, htmlPlugin) {
         entryPoints: ['src/extension.ts'],
         outfile: 'dist/extension.js',
         external: ['vscode'],
-        plugins: [htmlPlugin],
+        plugins: [localInterviewPlugin, htmlPlugin],
       }),
       esbuild.build({
         ...baseNodeOptions,
@@ -271,7 +315,13 @@ async function buildNodeBundlesWithSharedChunk(baseNodeOptions, htmlPlugin) {
     setup(build) {
       build.onResolve({ filter: /.*/ }, async (resolveArgs) => {
         if (resolveArgs.pluginData?.skipShared) return null;
-        if (resolveArgs.path === 'vscode' || resolveArgs.path === './shared.js') return null;
+        if (
+          resolveArgs.path === 'vscode' ||
+          resolveArgs.path === './shared.js' ||
+          resolveArgs.path.startsWith('virtual:')
+        ) {
+          return null;
+        }
         if (resolveArgs.kind !== 'import-statement' && resolveArgs.kind !== 'require-call') return null;
         const resolved = await build.resolve(resolveArgs.path, {
           resolveDir: resolveArgs.resolveDir,
@@ -308,7 +358,7 @@ async function buildNodeBundlesWithSharedChunk(baseNodeOptions, htmlPlugin) {
       entryPoints: ['src/extension.ts'],
       outfile: 'dist/extension.js',
       external: ['vscode', './shared.js'],
-      plugins: [htmlPlugin, sharedRedirectPlugin],
+      plugins: [localInterviewPlugin, htmlPlugin, sharedRedirectPlugin],
     }),
     esbuild.build({
       ...baseNodeOptions,
@@ -362,6 +412,8 @@ async function run() {
     target: NODE_TARGET,
   };
 
+  const localInterviewPlugin = createOptionalLocalInterviewPlugin();
+
   const webviewTargets = [
     {
       ...baseCommon,
@@ -370,6 +422,7 @@ async function run() {
       format: 'iife',
       platform: 'browser',
       target: BROWSER_TARGET,
+      plugins: [localInterviewPlugin],
     },
     {
       ...baseCommon,
@@ -381,7 +434,13 @@ async function run() {
 
   if (isWatch) {
     const devTargets = [
-      { ...baseNodeOptions, entryPoints: ['src/extension.ts'], outfile: 'dist/extension.js', external: ['vscode'] },
+      {
+        ...baseNodeOptions,
+        entryPoints: ['src/extension.ts'],
+        outfile: 'dist/extension.js',
+        external: ['vscode'],
+        plugins: [localInterviewPlugin],
+      },
       { ...baseNodeOptions, entryPoints: ['src/mcp/springMcpServer.ts'], outfile: 'dist/mcp-server.js' },
       ...webviewTargets,
     ];
@@ -398,13 +457,19 @@ async function run() {
   if (minify) {
     const htmlPlugin = createHtmlTemplateMinifyPlugin();
     await Promise.all([
-      buildNodeBundlesWithSharedChunk(baseNodeOptions, htmlPlugin),
+      buildNodeBundlesWithSharedChunk(baseNodeOptions, htmlPlugin, localInterviewPlugin),
       ...webviewTargets.map((opts) => esbuild.build(opts)),
     ]);
     printDistReport();
   } else {
     const devTargets = [
-      { ...baseNodeOptions, entryPoints: ['src/extension.ts'], outfile: 'dist/extension.js', external: ['vscode'] },
+      {
+        ...baseNodeOptions,
+        entryPoints: ['src/extension.ts'],
+        outfile: 'dist/extension.js',
+        external: ['vscode'],
+        plugins: [localInterviewPlugin],
+      },
       { ...baseNodeOptions, entryPoints: ['src/mcp/springMcpServer.ts'], outfile: 'dist/mcp-server.js' },
       ...webviewTargets,
     ];

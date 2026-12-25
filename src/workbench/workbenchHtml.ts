@@ -10,10 +10,13 @@ export interface WorkbenchWebviewAssets {
 export function buildWorkbenchHtml(
   initialHttp: HttpPayload,
   initialRoute: Pick<WorkbenchRoute, 'section' | 'sub'> = { section: 'arch', sub: 'graph' },
-  assets: WorkbenchWebviewAssets
+  assets: WorkbenchWebviewAssets,
+  hasInterviewLab = false
 ): string {
   const nonce = crypto.randomBytes(16).toString('base64');
-  const startSection: WorkbenchSection = initialRoute.section ?? 'arch';
+  const requestedSection: WorkbenchSection = initialRoute.section ?? 'arch';
+  const startSection: WorkbenchSection =
+    requestedSection === 'interview' && !hasInterviewLab ? 'arch' : requestedSection;
   const startSub =
     initialRoute.sub ??
     (startSection === 'arch'
@@ -69,7 +72,7 @@ export function buildWorkbenchHtml(
         <button type="button" role="tab" id="tab-java" ${tabAttrs('java')}>JVM</button>
         <button type="button" role="tab" id="tab-magic" ${tabAttrs('magic')}>Spring Magic</button>
         <button type="button" role="tab" id="tab-concurrency" ${tabAttrs('concurrency')}>Concurrency &amp; Runtime</button>
-        <button type="button" role="tab" id="tab-interview" ${tabAttrs('interview')}>Interview Lab</button>
+        ${hasInterviewLab ? `<button type="button" role="tab" id="tab-interview" ${tabAttrs('interview')}>Interview Lab</button>` : ''}
         <button type="button" role="tab" id="tab-http" ${tabAttrs('http')}>HTTP &amp; Burst</button>
         <button type="button" role="tab" id="tab-logs" ${tabAttrs('logs')}>Logs</button>
       </div>
@@ -432,8 +435,10 @@ export function buildWorkbenchHtml(
           </div>
         </div>
       </section>
-
-      <!-- 6. JAVA & SPRING INTERVIEW MASTERY LAB -->
+      ${
+        hasInterviewLab
+          ? `
+      <!-- 6. JAVA & SPRING INTERVIEW MASTERY LAB (Local-only module) -->
       <section id="ws-interview" ${untilFoundAttrs('interview')} role="tabpanel" aria-labelledby="tab-interview">
         <div class="ws-scroll-inner ws-reading-scroll">
           <div class="ws-max stack">
@@ -443,7 +448,9 @@ export function buildWorkbenchHtml(
             <div id="interview-body" class="stack vt-scope"></div>
           </div>
         </div>
-      </section>
+      </section>`
+          : ''
+      }
     </main>
   </div>
 

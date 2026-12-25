@@ -6,6 +6,10 @@ import {
   computeBeanEdgePath,
   computeGraphBounds,
 } from '../workbench/beanGraphGeometry';
+import {
+  createInterviewController,
+  HAS_LOCAL_INTERVIEW_UI,
+} from 'virtual:local-interview-ui';
 const vscode = acquireVsCodeApi();
     const bootstrapEl = document.getElementById("wb-bootstrap");
     const bootstrapData = bootstrapEl && bootstrapEl.textContent ? JSON.parse(bootstrapEl.textContent) : {};
@@ -27,12 +31,7 @@ const vscode = acquireVsCodeApi();
     let latestJfr = null;
     let latestActuatorInspect = null;
 
-    let latestInterview = null;
-    let interviewSearch = '';
-    let interviewCategory = 'all';
-    let interviewLevel = 'all';
-    let interviewSelectedBean = '';
-    const interviewRevealed = new Set();
+    let interviewController = null;
 
     let activeSection = initialRoute.section || 'arch';
     const subView = {
@@ -285,7 +284,9 @@ const vscode = acquireVsCodeApi();
       { key: 'java', cached: false, tab: document.getElementById('tab-java'), panel: document.getElementById('ws-java') },
       { key: 'magic', cached: false, tab: document.getElementById('tab-magic'), panel: document.getElementById('ws-magic') },
       { key: 'concurrency', cached: false, tab: document.getElementById('tab-concurrency'), panel: document.getElementById('ws-concurrency') },
-      { key: 'interview', cached: false, tab: document.getElementById('tab-interview'), panel: document.getElementById('ws-interview') },
+      ...(HAS_LOCAL_INTERVIEW_UI && document.getElementById('tab-interview') && document.getElementById('ws-interview')
+        ? [{ key: 'interview', cached: false, tab: document.getElementById('tab-interview'), panel: document.getElementById('ws-interview') }]
+        : []),
       { key: 'http', cached: true, tab: document.getElementById('tab-http'), panel: document.getElementById('ws-http') },
       { key: 'logs', cached: true, tab: document.getElementById('tab-logs'), panel: document.getElementById('ws-logs') },
     ];
@@ -379,7 +380,7 @@ const vscode = acquireVsCodeApi();
       else if (activeSection === 'java') renderJavaWorkspace();
       else if (activeSection === 'magic') renderMagicWorkspace();
       else if (activeSection === 'concurrency') renderConcurrencyWorkspace();
-      else if (activeSection === 'interview') renderInterviewWorkspace();
+      else if (activeSection === 'interview' && interviewController) interviewController.render();
       else if (activeSection === 'http') renderHttpSubView();
       else if (activeSection === 'logs') renderLogsWorkspace();
     }
@@ -868,13 +869,17 @@ const vscode = acquireVsCodeApi();
       if (node.stereotype !== 'UI') {
         actions.append(
           mkBtn('Blast Radius', () => { viewModeEl.value = 'upstream'; renderGraph(true); }),
-          mkBtn('1-Hop Focus', () => { viewModeEl.value = 'focus1'; renderGraph(true); }),
-          mkBtn('Lifecycle & Proxy', () => {
-            interviewSelectedBean = node.id;
-            subView.interview = 'lifecycle';
-            selectSection('interview');
-          })
+          mkBtn('1-Hop Focus', () => { viewModeEl.value = 'focus1'; renderGraph(true); })
         );
+        if (interviewController) {
+          actions.append(
+            mkBtn('Lifecycle & Proxy', () => {
+              interviewController.selectBean(node.id);
+              subView.interview = 'lifecycle';
+              selectSection('interview');
+            })
+          );
+        }
       } else {
         actions.append(mkBtn('Downstream Trace', () => { viewModeEl.value = 'downstream'; renderGraph(true); }));
       }
@@ -6628,483 +6633,21 @@ const vscode = acquireVsCodeApi();
         return lines.join('\n');
       }
 
-      if (activeSection === 'interview' && latestInterview) {
-        const masteredSet = new Set(latestInterview.masteredIds || []);
-        const allQ = [...(latestInterview.workspaceQuestions || []), ...(latestInterview.curatedQuestions || [])];
-        return [
-          '# Spring & Java Interview Lab (sub=' + subView.interview + ')',
-          'Mastered: ' + masteredSet.size + '/' + allQ.length,
-          ...(latestInterview.workspaceQuestions || []).slice(0, 6).map((q) => '- [Workspace/' + q.level + '] ' + q.title + ': ' + q.question),
-        ].join('\n');
+      if (activeSection === 'interview' && interviewController) {
+        const ivCtx = interviewController.buildAiContext();
+        if (ivCtx) return ivCtx;
       }
 
       return '# Spring Architecture (' + s.appName + ')\nPort=' + s.port + ' | Profile=' + s.activeProfile + ' | VT=' + s.virtualThreads + ' | Beans=' + s.beanCount + ' | Endpoints=' + s.endpointCount;
     }
 
-    // ==================== WORKSPACE 6: JAVA & SPRING INTERVIEW MASTERY LAB ====================
-    function renderInterviewQuestionCard(q, masteredSet) {
-      const isMastered = masteredSet.has(q.id);
-      const isRevealed = interviewRevealed.has(q.id);
-      const card = document.createElement('div');
-      card.className = 'card iv-card' + (isMastered ? ' iv-mastered' : '');
-
-      const head = document.createElement('div');
-      head.className = 'iv-head';
-      const left = document.createElement('div');
-      left.className = 'iv-head-left';
-
-      const lvlBadge = document.createElement('span');
-      lvlBadge.className = 'iv-badge ' + (q.level === 'Staff' ? 'iv-badge-staff' : 'iv-badge-senior');
-      lvlBadge.textContent = q.level;
-
-      const catBadge = document.createElement('span');
-      catBadge.className = 'iv-badge iv-badge-cat';
-      catBadge.textContent = q.categoryLabel;
-
-      const title = document.createElement('strong');
-      title.className = 'iv-title';
-      title.textContent = q.title;
-      left.append(lvlBadge, catBadge, title);
-
-      const right = document.createElement('div');
-      right.className = 'row';
-      if (q.sourceRef && q.sourceRef.uri) {
-        const jumpBtn = document.createElement('button');
-        jumpBtn.type = 'button';
-        jumpBtn.className = 'chip';
-        jumpBtn.textContent = '↗ ' + q.sourceRef.label;
-        jumpBtn.title = 'Jump to this exact spot in your workspace';
-        jumpBtn.addEventListener('click', () => {
-          vscode.postMessage({ type: 'jump', uri: q.sourceRef.uri, line: q.sourceRef.line, col: 0 });
-        });
-        right.appendChild(jumpBtn);
-      }
-
-      const masterBtn = document.createElement('button');
-      masterBtn.type = 'button';
-      masterBtn.className = 'chip' + (isMastered ? ' iv-btn-done' : '');
-      masterBtn.textContent = isMastered ? '✓ Mastered' : 'Mark Mastered';
-      masterBtn.addEventListener('click', () => {
-        vscode.postMessage({ type: 'toggleInterviewMastered', questionId: q.id });
+    if (HAS_LOCAL_INTERVIEW_UI && document.getElementById('ws-interview')) {
+      interviewController = createInterviewController({
+        vscode,
+        subView,
+        renderSubBar,
+        getActiveSection: () => activeSection,
       });
-      right.appendChild(masterBtn);
-      head.append(left, right);
-
-      const qText = document.createElement('div');
-      qText.className = 'iv-question';
-      qText.textContent = q.question;
-
-      card.append(head, qText);
-
-      if (q.runtimeContext) {
-        const ctx = document.createElement('div');
-        ctx.className = 'iv-context';
-        ctx.textContent = 'Your workspace: ' + q.runtimeContext;
-        card.appendChild(ctx);
-      }
-
-      const revealRow = document.createElement('div');
-      revealRow.className = 'row';
-      revealRow.style.marginTop = '8px';
-      const revealBtn = document.createElement('button');
-      revealBtn.type = 'button';
-      revealBtn.className = isRevealed ? '' : 'primary';
-      revealBtn.textContent = isRevealed ? 'Hide Staff Answer ▴' : 'Reveal Staff-Level Answer ▾';
-      revealBtn.addEventListener('click', () => {
-        if (interviewRevealed.has(q.id)) interviewRevealed.delete(q.id);
-        else interviewRevealed.add(q.id);
-        renderInterviewWorkspace();
-      });
-      revealRow.appendChild(revealBtn);
-
-      if (Array.isArray(q.tags) && q.tags.length) {
-        const tagsWrap = document.createElement('div');
-        tagsWrap.className = 'iv-tags';
-        for (const tag of q.tags.slice(0, 5)) {
-          const t = document.createElement('span');
-          t.className = 'iv-tag';
-          t.textContent = tag;
-          tagsWrap.appendChild(t);
-        }
-        revealRow.appendChild(tagsWrap);
-      }
-      card.appendChild(revealRow);
-
-      if (isRevealed) {
-        const ansBox = document.createElement('div');
-        ansBox.className = 'iv-answer-box';
-
-        const wrong = document.createElement('div');
-        wrong.className = 'iv-wrong';
-        const wl = document.createElement('strong');
-        wl.textContent = 'Common Wrong Answer: ';
-        wrong.append(wl, document.createTextNode(q.wrongAnswer));
-
-        const staff = document.createElement('div');
-        staff.className = 'iv-staff';
-        const sl = document.createElement('strong');
-        sl.textContent = 'Staff-Level Answer: ';
-        staff.append(sl, document.createTextNode(q.staffAnswer));
-
-        const fu = document.createElement('div');
-        fu.className = 'iv-followup';
-        const fl = document.createElement('strong');
-        fl.textContent = 'Follow-up Trick Question: ';
-        fu.append(fl, document.createTextNode(q.followUp));
-
-        ansBox.append(wrong, staff, fu);
-        card.appendChild(ansBox);
-      }
-
-      return card;
-    }
-
-    function renderInterviewWorkspace() {
-      const body = document.getElementById('interview-body');
-      if (!body) return;
-      const validSubs = ['workspace', 'bank', 'lifecycle', 'jvmlab'];
-      if (!validSubs.includes(subView.interview)) subView.interview = 'workspace';
-
-      const wsCount = latestInterview && latestInterview.workspaceQuestions ? latestInterview.workspaceQuestions.length : 0;
-      const bankCount = latestInterview && latestInterview.curatedQuestions ? latestInterview.curatedQuestions.length : 0;
-      const labCount = latestInterview && latestInterview.jvmLabs ? latestInterview.jvmLabs.length : 0;
-
-      renderSubBar('interview-sub-bar', 'interview', [
-        { key: 'workspace', label: 'My Code Questions (' + wsCount + ')' },
-        { key: 'bank', label: 'Hard Q&A Bank (' + bankCount + ')' },
-        { key: 'lifecycle', label: 'Bean Lifecycle & Request Pipeline' },
-        { key: 'jvmlab', label: 'JVM & GC Internals Lab (' + labCount + ')' },
-      ]);
-
-      body.textContent = '';
-      if (!latestInterview) {
-        const loading = document.createElement('div');
-        loading.className = 'card muted';
-        loading.textContent = 'Indexing workspace for interview deep-dive…';
-        body.appendChild(loading);
-        return;
-      }
-
-      const masteredSet = new Set(latestInterview.masteredIds || []);
-      const allQs = [...(latestInterview.workspaceQuestions || []), ...(latestInterview.curatedQuestions || [])];
-      const totalMastered = allQs.filter((q) => masteredSet.has(q.id)).length;
-
-      // Progress banner
-      const banner = document.createElement('div');
-      banner.className = 'card iv-banner';
-      const bText = document.createElement('div');
-      const bTitle = document.createElement('strong');
-      bTitle.textContent = 'Java & Spring Senior/Staff Interview Mastery';
-      const bSub = document.createElement('div');
-      bSub.className = 'muted';
-      bSub.style.fontSize = '0.86em';
-      bSub.textContent = totalMastered + ' / ' + allQs.length + ' topics mastered • Practice against your real Spring workspace & hard production scenarios.';
-      bText.append(bTitle, bSub);
-
-      const bRight = document.createElement('div');
-      bRight.className = 'row';
-      const pct = allQs.length ? Math.round((totalMastered / allQs.length) * 100) : 0;
-      const progWrap = document.createElement('div');
-      progWrap.className = 'iv-progress-wrap';
-      const progBar = document.createElement('div');
-      progBar.className = 'iv-progress-bar';
-      progBar.style.width = pct + '%';
-      progWrap.appendChild(progBar);
-      const pctLabel = document.createElement('span');
-      pctLabel.className = 'mono muted';
-      pctLabel.style.fontSize = '0.84em';
-      pctLabel.textContent = pct + '%';
-      bRight.append(progWrap, pctLabel);
-      if (totalMastered > 0) {
-        const resetBtn = document.createElement('button');
-        resetBtn.type = 'button';
-        resetBtn.className = 'chip';
-        resetBtn.textContent = 'Reset';
-        resetBtn.addEventListener('click', () => vscode.postMessage({ type: 'resetInterviewProgress' }));
-        bRight.appendChild(resetBtn);
-      }
-      banner.append(bText, bRight);
-      body.appendChild(banner);
-
-      if (subView.interview === 'workspace') {
-        const wsQs = latestInterview.workspaceQuestions || [];
-        if (wsQs.length === 0) {
-          const empty = document.createElement('div');
-          empty.className = 'card muted';
-          empty.textContent = 'No Spring beans, @Transactional methods, JPA entities, or locks indexed in the current workspace yet. Switch to "Hard Q&A Bank" or open a Spring Boot project!';
-          body.appendChild(empty);
-          return;
-        }
-        for (const q of wsQs) {
-          body.appendChild(renderInterviewQuestionCard(q, masteredSet));
-        }
-        return;
-      }
-
-      if (subView.interview === 'bank') {
-        const filterCard = document.createElement('div');
-        filterCard.className = 'card stack';
-        const row1 = document.createElement('div');
-        row1.className = 'row';
-        const searchIn = document.createElement('input');
-        searchIn.type = 'search';
-        searchIn.placeholder = 'Search topics (e.g. REQUIRES_NEW, ZGC, 3-level cache, OSIV, Virtual Threads)...';
-        searchIn.value = interviewSearch;
-        searchIn.style.flex = '1';
-        searchIn.addEventListener('input', () => {
-          interviewSearch = searchIn.value;
-          renderInterviewWorkspace();
-        });
-
-        const lvlSel = document.createElement('select');
-        for (const [val, lbl] of [['all', 'All Levels'], ['Senior', 'Senior'], ['Staff', 'Staff']]) {
-          const opt = document.createElement('option');
-          opt.value = val; opt.textContent = lbl;
-          if (interviewLevel === val) opt.selected = true;
-          lvlSel.appendChild(opt);
-        }
-        lvlSel.addEventListener('change', () => {
-          interviewLevel = lvlSel.value;
-          renderInterviewWorkspace();
-        });
-        row1.append(searchIn, lvlSel);
-
-        const catRow = document.createElement('div');
-        catRow.className = 'row';
-        catRow.style.flexWrap = 'wrap';
-        const cats = [{ key: 'all', label: 'All Topics' }, ...(latestInterview.categories || [])];
-        for (const c of cats) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'chip' + (interviewCategory === c.key ? ' active' : '');
-          btn.textContent = c.label;
-          btn.addEventListener('click', () => {
-            interviewCategory = c.key;
-            renderInterviewWorkspace();
-          });
-          catRow.appendChild(btn);
-        }
-        filterCard.append(row1, catRow);
-        body.appendChild(filterCard);
-
-        const qLower = interviewSearch.trim().toLowerCase();
-        const filtered = (latestInterview.curatedQuestions || []).filter((q) => {
-          if (interviewCategory !== 'all' && q.category !== interviewCategory) return false;
-          if (interviewLevel !== 'all' && q.level !== interviewLevel) return false;
-          if (qLower) {
-            const hay = (q.title + ' ' + q.question + ' ' + q.staffAnswer + ' ' + (q.tags || []).join(' ')).toLowerCase();
-            if (!hay.includes(qLower)) return false;
-          }
-          return true;
-        });
-
-        if (filtered.length === 0) {
-          const none = document.createElement('div');
-          none.className = 'card muted';
-          none.textContent = 'No interview questions match your filter.';
-          body.appendChild(none);
-          return;
-        }
-        for (const q of filtered) {
-          body.appendChild(renderInterviewQuestionCard(q, masteredSet));
-        }
-        return;
-      }
-
-      if (subView.interview === 'lifecycle') {
-        // 1. Workspace Bean Proxy & Lifecycle Inspector
-        const beans = latestInterview.beanLifecycles || [];
-        if (beans.length > 0) {
-          const pickCard = document.createElement('div');
-          pickCard.className = 'card stack';
-          const ph = document.createElement('div');
-          ph.className = 'row';
-          ph.style.justifyContent = 'space-between';
-          const pt = document.createElement('strong');
-          pt.textContent = 'Inspect Bean Lifecycle & Proxy Strategy in Your Workspace';
-          const sel = document.createElement('select');
-          if (!interviewSelectedBean || !beans.some((b) => b.typeName === interviewSelectedBean)) {
-            interviewSelectedBean = beans[0].typeName;
-          }
-          for (const b of beans) {
-            const opt = document.createElement('option');
-            opt.value = b.typeName;
-            opt.textContent = '@' + b.stereotype + ' ' + b.typeName;
-            if (b.typeName === interviewSelectedBean) opt.selected = true;
-            sel.appendChild(opt);
-          }
-          sel.addEventListener('change', () => {
-            interviewSelectedBean = sel.value;
-            renderInterviewWorkspace();
-          });
-          ph.append(pt, sel);
-          pickCard.appendChild(ph);
-
-          const chosen = beans.find((b) => b.typeName === interviewSelectedBean) || beans[0];
-          const meta = document.createElement('div');
-          meta.className = 'iv-context';
-          meta.textContent = 'Proxy Strategy: ' + chosen.proxyStrategy;
-          pickCard.appendChild(meta);
-
-          if (chosen.notes && chosen.notes.length) {
-            const ul = document.createElement('ul');
-            ul.className = 'detective-list';
-            for (const n of chosen.notes) {
-              const li = document.createElement('li');
-              li.textContent = n;
-              ul.appendChild(li);
-            }
-            pickCard.appendChild(ul);
-          }
-
-          if (chosen.uri) {
-            const row = document.createElement('div');
-            row.className = 'row';
-            const jBtn = document.createElement('button');
-            jBtn.type = 'button';
-            jBtn.className = 'chip';
-            jBtn.textContent = '↗ Jump to ' + chosen.typeName;
-            jBtn.addEventListener('click', () => {
-              vscode.postMessage({ type: 'jump', uri: chosen.uri, line: chosen.line, col: 0 });
-            });
-            row.appendChild(jBtn);
-            pickCard.appendChild(row);
-          }
-          body.appendChild(pickCard);
-        }
-
-        // 2. 10-Stage Bean Lifecycle & 3-Level Singleton Cache
-        const lcCard = document.createElement('div');
-        lcCard.className = 'card stack';
-        const lcTitle = document.createElement('strong');
-        lcTitle.textContent = 'Spring Bean Lifecycle & 3-Level Singleton Cache (Circular Dependency Internals)';
-        lcCard.appendChild(lcTitle);
-
-        const stageGrid = document.createElement('div');
-        stageGrid.className = 'iv-stage-list';
-        for (const st of latestInterview.lifecycleStages || []) {
-          const item = document.createElement('div');
-          item.className = 'iv-stage-item';
-          const hdr = document.createElement('div');
-          hdr.className = 'iv-stage-hdr';
-          hdr.textContent = st.step + '. ' + st.name;
-          const desc = document.createElement('div');
-          desc.className = 'iv-stage-desc';
-          desc.textContent = st.detail;
-          item.append(hdr, desc);
-          if (st.cacheNote) {
-            const cn = document.createElement('div');
-            cn.className = 'iv-stage-cache';
-            cn.textContent = '3-Level Cache: ' + st.cacheNote;
-            item.appendChild(cn);
-          }
-          if (st.pitfall) {
-            const pf = document.createElement('div');
-            pf.className = 'iv-stage-pitfall';
-            pf.textContent = '⚠ ' + st.pitfall;
-            item.appendChild(pf);
-          }
-          stageGrid.appendChild(item);
-        }
-        lcCard.appendChild(stageGrid);
-        body.appendChild(lcCard);
-
-        // 3. Full HTTP Request Execution Pipeline
-        const rpCard = document.createElement('div');
-        rpCard.className = 'card stack';
-        const rpTitle = document.createElement('strong');
-        rpTitle.textContent = 'HTTP Request Execution Order: Filter → DispatcherServlet → Interceptor → AOP → Controller → Advice';
-        rpCard.appendChild(rpTitle);
-
-        const rpList = document.createElement('div');
-        rpList.className = 'iv-stage-list';
-        for (const st of latestInterview.requestPipeline || []) {
-          const item = document.createElement('div');
-          item.className = 'iv-stage-item';
-          const hdr = document.createElement('div');
-          hdr.className = 'iv-stage-hdr';
-          hdr.textContent = st.order + '. ' + st.stage;
-          const desc = document.createElement('div');
-          desc.className = 'iv-stage-desc';
-          desc.textContent = st.description;
-          const exc = document.createElement('div');
-          exc.className = 'iv-stage-pitfall';
-          exc.textContent = 'Exception behavior: ' + st.exceptionHandling;
-          item.append(hdr, desc, exc);
-
-          if (st.workspaceComponents && st.workspaceComponents.length > 0) {
-            const comps = document.createElement('div');
-            comps.className = 'row';
-            comps.style.flexWrap = 'wrap';
-            comps.style.marginTop = '5px';
-            for (const c of st.workspaceComponents) {
-              const btn = document.createElement('button');
-              btn.type = 'button';
-              btn.className = 'chip';
-              btn.textContent = c.name + ' (' + c.detail + ')';
-              if (c.uri) {
-                btn.addEventListener('click', () => {
-                  vscode.postMessage({ type: 'jump', uri: c.uri, line: c.line || 0, col: 0 });
-                });
-              }
-              comps.appendChild(btn);
-            }
-            item.appendChild(comps);
-          }
-          rpList.appendChild(item);
-        }
-        rpCard.appendChild(rpList);
-        body.appendChild(rpCard);
-        return;
-      }
-
-      if (subView.interview === 'jvmlab') {
-        for (const lab of latestInterview.jvmLabs || []) {
-          const card = document.createElement('div');
-          card.className = 'card stack';
-          const hdr = document.createElement('div');
-          hdr.className = 'iv-head';
-          const left = document.createElement('div');
-          const t = document.createElement('strong');
-          t.textContent = lab.title;
-          const sub = document.createElement('div');
-          sub.className = 'muted';
-          sub.style.fontSize = '0.86em';
-          sub.textContent = lab.subtitle;
-          left.append(t, sub);
-          const badge = document.createElement('span');
-          badge.className = 'iv-badge iv-badge-cat';
-          badge.textContent = lab.badge;
-          hdr.append(left, badge);
-
-          const pre = document.createElement('pre');
-          pre.className = 'iv-diagram';
-          pre.textContent = lab.diagram;
-
-          const ul = document.createElement('ul');
-          ul.className = 'detective-list';
-          for (const f of lab.keyFacts || []) {
-            const li = document.createElement('li');
-            li.textContent = f;
-            ul.appendChild(li);
-          }
-
-          const trap = document.createElement('div');
-          trap.className = 'iv-wrong';
-          const tl = document.createElement('strong');
-          tl.textContent = 'Interview Trap: ';
-          trap.append(tl, document.createTextNode(lab.interviewTrap));
-
-          const take = document.createElement('div');
-          take.className = 'iv-staff';
-          const kl = document.createElement('strong');
-          kl.textContent = 'Staff Takeaway: ';
-          take.append(kl, document.createTextNode(lab.staffTakeaway));
-
-          card.append(hdr, pre, ul, trap, take);
-          body.appendChild(card);
-        }
-      }
     }
 
     const hideMorePop = () => {
@@ -7215,13 +6758,9 @@ const vscode = acquireVsCodeApi();
         jvmCmdRunning = '';
         if (activeSection === 'java' && subView.java === 'jcmd') renderJavaWorkspace();
       } else if (msg.type === 'interviewData') {
-        latestInterview = msg;
-        if (activeSection === 'interview') renderInterviewWorkspace();
+        if (interviewController) interviewController.onData(msg);
       } else if (msg.type === 'interviewMasteredUpdate') {
-        if (latestInterview) {
-          latestInterview.masteredIds = msg.masteredIds || [];
-          if (activeSection === 'interview') renderInterviewWorkspace();
-        }
+        if (interviewController) interviewController.onMasteredUpdate(msg.masteredIds || []);
       } else if (msg.type === 'memoryPulse') {
         latestMemory = msg.pulse;
         if (activeSection === 'concurrency' && subView.concurrency === 'memory') renderConcurrencyWorkspace();

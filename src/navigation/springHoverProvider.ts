@@ -7,6 +7,7 @@ import {
   explainTransactionalAnnotation,
   explainWebPipelineSymbol,
 } from './springInternalsHelper';
+import { INTERVIEW_ENABLED } from 'virtual:local-interview';
 
 function jumpCmdUri(uri: vscode.Uri, line: number, col = 0): string {
   const args = encodeURIComponent(JSON.stringify([uri.toString(), line, col]));
@@ -285,7 +286,10 @@ export class SpringHoverProvider implements vscode.HoverProvider {
         const md = new vscode.MarkdownString(undefined, true);
         md.isTrusted = true;
         md.supportThemeIcons = true;
-        md.appendMarkdown(`${info.markdown}\n\n---\n[$(mortar-board) Open Interview Deep-Dive](command:springUltimate.openInterviewPrep)`);
+        const footerLink = INTERVIEW_ENABLED
+          ? '[$(mortar-board) Open Interview Deep-Dive](command:springUltimate.openInterviewPrep)'
+          : '[$(book) Open Spring Boot Visualizer](command:springUltimate.openVisualizer)';
+        md.appendMarkdown(`${info.markdown}\n\n---\n${footerLink}`);
         return new vscode.Hover(md, wordRange);
       }
       if (annToken === 'Configuration') {
@@ -294,7 +298,10 @@ export class SpringHoverProvider implements vscode.HoverProvider {
         const md = new vscode.MarkdownString(undefined, true);
         md.isTrusted = true;
         md.supportThemeIcons = true;
-        md.appendMarkdown(`${info.markdown}\n\n---\n[$(mortar-board) Open Interview Deep-Dive](command:springUltimate.openInterviewPrep)`);
+        const footerLink = INTERVIEW_ENABLED
+          ? '[$(mortar-board) Open Interview Deep-Dive](command:springUltimate.openInterviewPrep)'
+          : '[$(book) Open Spring Boot Visualizer](command:springUltimate.openVisualizer)';
+        md.appendMarkdown(`${info.markdown}\n\n---\n${footerLink}`);
         return new vscode.Hover(md, wordRange);
       }
       if (annToken === 'Scope' || annToken === 'RequestScope' || annToken === 'SessionScope') {
@@ -303,7 +310,10 @@ export class SpringHoverProvider implements vscode.HoverProvider {
         const md = new vscode.MarkdownString(undefined, true);
         md.isTrusted = true;
         md.supportThemeIcons = true;
-        md.appendMarkdown(`${info.markdown}\n\n---\n[$(mortar-board) Open Interview Deep-Dive](command:springUltimate.openInterviewPrep)`);
+        const footerLink = INTERVIEW_ENABLED
+          ? '[$(mortar-board) Open Interview Deep-Dive](command:springUltimate.openInterviewPrep)'
+          : '[$(book) Open Spring Boot Visualizer](command:springUltimate.openVisualizer)';
+        md.appendMarkdown(`${info.markdown}\n\n---\n${footerLink}`);
         return new vscode.Hover(md, wordRange);
       }
       const webAnnInfo = explainWebPipelineSymbol(annToken);
@@ -311,7 +321,10 @@ export class SpringHoverProvider implements vscode.HoverProvider {
         const md = new vscode.MarkdownString(undefined, true);
         md.isTrusted = true;
         md.supportThemeIcons = true;
-        md.appendMarkdown(`${webAnnInfo.markdown}\n\n---\n[$(mortar-board) Open Request Pipeline Lab](command:springUltimate.openInterviewPrep)`);
+        const footerLink = INTERVIEW_ENABLED
+          ? '[$(mortar-board) Open Request Pipeline Lab](command:springUltimate.openInterviewPrep)'
+          : '[$(book) Open Spring Boot Visualizer](command:springUltimate.openVisualizer)';
+        md.appendMarkdown(`${webAnnInfo.markdown}\n\n---\n${footerLink}`);
         return new vscode.Hover(md, wordRange);
       }
 
@@ -335,7 +348,10 @@ export class SpringHoverProvider implements vscode.HoverProvider {
         const md = new vscode.MarkdownString(undefined, true);
         md.isTrusted = true;
         md.supportThemeIcons = true;
-        md.appendMarkdown(`${webInfo.markdown}\n\n---\n[$(mortar-board) Open Request Pipeline Lab](command:springUltimate.openInterviewPrep)`);
+        const footerLink = INTERVIEW_ENABLED
+          ? '[$(mortar-board) Open Request Pipeline Lab](command:springUltimate.openInterviewPrep)'
+          : '[$(book) Open Spring Boot Visualizer](command:springUltimate.openVisualizer)';
+        md.appendMarkdown(`${webInfo.markdown}\n\n---\n${footerLink}`);
         return new vscode.Hover(md, identRange);
       }
     }
