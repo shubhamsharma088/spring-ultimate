@@ -293,7 +293,8 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
   public getWorkspaceIdentity(): WorkspaceJvmIdentity {
     const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
     const activeMod = this.index.getActiveModuleDir();
-    const roots = activeMod ? [activeMod, ...workspaceRoots.filter((r) => r !== activeMod)] : workspaceRoots;
+    // When a specific project/service module is selected, strictly scope JVM & port matching to that module
+    const roots = activeMod ? [activeMod] : workspaceRoots;
     const apps = this.index.getSpringBootApps();
     const appNames = new Set<string>();
     const propName = this.index.resolveProperty('spring.application.name');

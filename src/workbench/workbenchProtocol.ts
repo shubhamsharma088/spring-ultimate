@@ -12,6 +12,8 @@ export const ALLOWED_WEBVIEW_MESSAGE_TYPES = new Set([
   'jumpToFrame',
   'switchProfile',
   'selectModule',
+  'setActiveModule',
+  'selectJvmPid',
   'configureFeatures',
   'evictCache',
   'runTest',
@@ -78,6 +80,8 @@ export type WebviewToHostMessage =
   | { type: 'ready' | 'refresh' | 'popOut' | 'toggleMaximize' | 'switchProfile' | 'selectModule' | 'configureFeatures' | 'runSpringApp' | 'clearFocus' | 'refreshLive' | 'refreshMemory' | 'refreshJvm' | 'triggerJvmGc' | 'manageTooltips' | 'captureHistogram' | 'refreshThreads' | 'refreshStartup' | 'exportOpenApi' | 'exportHttpCollection' | 'captureThreadDump' | 'openDumpFile' | 'captureJcmdVt' | 'clearHistory' | 'stopSse' | 'logClear' | 'logStop' | 'attachRunningApp' | 'focusSpringTerminal' | 'startSpringAppLogs' | 'restartInAttachedTerminal' | 'enableLiveLogTap' | 'startActuatorLogfile' | 'openLogFile' | 'loadActiveEditorLogs' }
   | { type: 'diffThreadSnapshots'; delayMs?: number }
   | { type: 'runJvmCommand'; commandId: string }
+  | { type: 'setActiveModule'; moduleDir: string }
+  | { type: 'selectJvmPid'; pid: string }
   | { type: 'dismissTooltip'; topicId: string }
   | { type: 'sectionChanged'; section: WorkbenchSection; sub?: string }
   | { type: 'jump'; uri: string; line?: number; col?: number }
@@ -145,6 +149,12 @@ export function parseWebviewMessage(raw: unknown): Record<string, unknown> | und
       break;
     case 'runJvmCommand':
       if (typeof obj.commandId !== 'string' || !obj.commandId.trim()) return undefined;
+      break;
+    case 'setActiveModule':
+      if (typeof obj.moduleDir !== 'string') return undefined;
+      break;
+    case 'selectJvmPid':
+      if (typeof obj.pid !== 'string') return undefined;
       break;
     case 'dismissTooltip':
       if (typeof obj.topicId !== 'string' || !obj.topicId.trim()) return undefined;

@@ -114,6 +114,12 @@ import { normalizeServerRoute, parseUiFlows, UiApiCall } from './uiFlowParser';
 import { ParsedBuildFile, parseGradleBuild, parseMavenPom } from './dependencyParser';
 import { JAVA_SPRING_LIB_CATALOG, matchCatalogForDependency } from './javaLibCatalog';
 import { enrichBeansWithMetaAndInherited, readSourceContentsForUris } from './metaAnnotationResolver';
+import {
+  buildAvailableProjectModules,
+  isPathInModule,
+  selectModuleScopedBuildFiles,
+  WorkspaceProjectModule,
+} from './moduleScopeHelper';
 
 export class SpringIndex implements vscode.Disposable {
   private readonly javaFiles = new Map<string, ParsedJavaFile>();
@@ -234,7 +240,7 @@ export class SpringIndex implements vscode.Disposable {
     const depHay = this.getBuildFiles()
       .flatMap((b) => b.dependencies.map((d) => `${d.groupId}:${d.artifactId}`.toLowerCase()))
       .join(' ');
-    const files = [...this.javaFiles.values()];
+    const files = this.getScopedJavaFiles();
 
     const detectedMap: Record<SpringFeatureKey, boolean> = {
       lombok:
@@ -954,35 +960,57 @@ export class SpringIndex implements vscode.Disposable {
     this._onDidChange.fire();
   }
 
+  private getScopedJavaFiles(): ParsedJavaFile[] {
+    if (!this.activeModuleDir) return [...this.javaFiles.values()];
+    return [...this.javaFiles.values()].filter((f) => isPathInModule(f.uri.fsPath, this.activeModuleDir));
+  }
+
   public getActiveModuleDir(): string | undefined {
     return this.activeModuleDir;
   }
 
   public setActiveModuleDir(moduleDir: string | undefined): void {
-    this.activeModuleDir = moduleDir || undefined;
+    const next = moduleDir || undefined;
+    if (this.activeModuleDir === next) return;
+    this.activeModuleDir = next;
+    // Clear stale runtime state from the previously selected project/app
+    this.liveRuntimeBeans = undefined;
+    this.detectedBaseUrl = undefined;
     this.invalidateCache();
     this.checkEndpointConfigChanged();
     this._onDidChange.fire();
   }
 
-  public getAvailableModules(): Array<{ name: string; dir: string; appClass?: string }> {
-    const map = new Map<string, { name: string; dir: string; appClass?: string }>();
-    for (const app of this.getSpringBootApps()) {
-      if (app.moduleDir) {
-        map.set(app.moduleDir, {
-          name: app.moduleName || path.basename(app.moduleDir),
-          dir: app.moduleDir,
-          appClass: app.className,
-        });
+  public getAvailableModules(): WorkspaceProjectModule[] {
+    // Always read unscoped raw maps so the user can see and switch between every project in the workspace
+    const rawApps: Array<{ moduleDir?: string; moduleName?: string; className: string }> = [];
+    for (const parsed of this.javaFiles.values()) {
+      for (const app of parsed.springBootApps) {
+        rawApps.push(app);
       }
     }
-    for (const b of this.getBuildFiles()) {
-      const dir = path.dirname(b.uri.fsPath);
-      if (!map.has(dir)) {
-        map.set(dir, { name: b.moduleName || path.basename(dir), dir });
+    const rawBuilds = [...this.buildFiles.values()].map((b) => ({
+      dir: path.dirname(b.uri.fsPath),
+      moduleName: b.moduleName,
+    }));
+
+    const resolveModuleMeta = (dir: string): { appName?: string; port?: string } => {
+      let appName: string | undefined;
+      let port: string | undefined;
+      for (const cfg of this.configFiles.values()) {
+        for (const p of cfg.properties) {
+          if (!p.rawValue || !isPathInModule(p.uri.fsPath, dir)) continue;
+          if (p.key === 'spring.application.name' && (!appName || p.profile === this.activeProfile)) {
+            appName = p.rawValue;
+          } else if (p.key === 'server.port' && (!port || p.profile === this.activeProfile)) {
+            port = p.rawValue;
+          }
+        }
       }
-    }
-    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+      return { appName, port };
+    };
+
+    return buildAvailableProjectModules(rawApps, rawBuilds, resolveModuleMeta);
   }
 
   public getActiveModuleLabel(): string | undefined {
@@ -1035,7 +1063,7 @@ export class SpringIndex implements vscode.Disposable {
 
   public getAsyncTriggers(): SpringAsyncTrigger[] {
     const all: SpringAsyncTrigger[] = [];
-    for (const parsed of this.javaFiles.values()) {
+    for (const parsed of this.getScopedJavaFiles()) {
       all.push(...parsed.asyncTriggers);
     }
     return all.sort((a, b) => a.kind.localeCompare(b.kind) || a.enclosingClass.localeCompare(b.enclosingClass));
@@ -1086,7 +1114,7 @@ export class SpringIndex implements vscode.Disposable {
     const deepTxWarnings: DeepTxWarning[] = [];
     const applicationModules: ApplicationModuleDef[] = [];
 
-    for (const parsed of this.javaFiles.values()) {
+    for (const parsed of this.getScopedJavaFiles()) {
       rawConditions.push(...parsed.magic.conditions);
       securityRules.push(...parsed.magic.securityRules);
       entities.push(...parsed.magic.entities);
@@ -1214,7 +1242,7 @@ export class SpringIndex implements vscode.Disposable {
       b.dependencies.map((d) => `${d.groupId}:${d.artifactId}`.toLowerCase())
     );
     if (depNames.some((d) => d.includes('webflux') || d.includes('reactor-netty'))) return true;
-    for (const jf of this.javaFiles.values()) {
+    for (const jf of this.getScopedJavaFiles()) {
       if (jf.webPipeline.isReactiveFile || jf.endpoints.some((e) => e.isReactive)) return true;
     }
     return false;
@@ -1238,7 +1266,7 @@ export class SpringIndex implements vscode.Disposable {
     const middlewares: WebMiddlewareDef[] = [];
     const webSockets: WebSocketEndpointDef[] = [];
     const reactiveBlockingCalls: ReactiveBlockingCallDef[] = [];
-    for (const jf of this.javaFiles.values()) {
+    for (const jf of this.getScopedJavaFiles()) {
       if (allowPipe) {
         exceptionHandlers.push(...jf.webPipeline.exceptionHandlers);
         middlewares.push(...jf.webPipeline.middlewares);
@@ -1287,7 +1315,7 @@ export class SpringIndex implements vscode.Disposable {
     const refreshScopeBeans: RefreshScopeBeanDef[] = [];
     const noTimeoutWarnings: ClientNoTimeoutWarning[] = [];
     const pkgByClientUri = new Map<string, string>();
-    for (const jf of this.javaFiles.values()) {
+    for (const jf of this.getScopedJavaFiles()) {
       pkgByClientUri.set(jf.uri.toString(), jf.packageName);
       clients.push(...jf.outbound.clients);
       httpServiceGroups.push(...jf.outbound.httpServiceGroups);
@@ -1355,7 +1383,7 @@ export class SpringIndex implements vscode.Disposable {
     const consumers: MessageConsumerDef[] = [];
     const txEventPhaseWarnings: TxEventPhaseWarning[] = [];
     let hasKafkaErrorHandler = false;
-    for (const jf of this.javaFiles.values()) {
+    for (const jf of this.getScopedJavaFiles()) {
       producers.push(...jf.messaging.producers);
       consumers.push(...jf.messaging.consumers);
       txEventPhaseWarnings.push(...jf.messaging.txEventPhaseWarnings);
@@ -1389,7 +1417,9 @@ export class SpringIndex implements vscode.Disposable {
     if (this.cachedMigrations) return this.cachedMigrations;
     const all: SchemaMigrationDef[] = [];
     for (const list of this.migrationFiles.values()) {
-      all.push(...list);
+      for (const m of list) {
+        if (isPathInModule(m.uri.fsPath, this.activeModuleDir)) all.push(m);
+      }
     }
     all.sort((a, b) => {
       if (a.tool !== b.tool) return a.tool.localeCompare(b.tool);
@@ -1414,7 +1444,7 @@ export class SpringIndex implements vscode.Disposable {
     const jobs: BatchJobDef[] = [];
     const steps: BatchStepDef[] = [];
     const components: FileBatchFacts['components'] = [];
-    for (const jf of this.javaFiles.values()) {
+    for (const jf of this.getScopedJavaFiles()) {
       jobs.push(...jf.batch.jobs);
       steps.push(...jf.batch.steps);
       components.push(...jf.batch.components);
@@ -1433,12 +1463,14 @@ export class SpringIndex implements vscode.Disposable {
   } {
     if (!shouldRunParser(this.featureFlags, 'graphql')) return { operations: [], schemaTypes: [] };
     const operations: GraphQlOperationDef[] = [];
-    for (const jf of this.javaFiles.values()) {
+    for (const jf of this.getScopedJavaFiles()) {
       operations.push(...jf.graphql.operations);
     }
     const schemaTypes: GraphQlSchemaTypeDef[] = [];
     for (const list of this.graphqlSchemaFiles.values()) {
-      schemaTypes.push(...list);
+      for (const t of list) {
+        if (isPathInModule(t.uri.fsPath, this.activeModuleDir)) schemaTypes.push(t);
+      }
     }
     return { operations, schemaTypes };
   }
@@ -1454,12 +1486,14 @@ export class SpringIndex implements vscode.Disposable {
   } {
     if (!shouldRunParser(this.featureFlags, 'grpc')) return { services: [], rpcs: [] };
     const services: GrpcServiceImplDef[] = [];
-    for (const jf of this.javaFiles.values()) {
+    for (const jf of this.getScopedJavaFiles()) {
       services.push(...jf.grpc.services);
     }
     const rpcs: GrpcRpcDef[] = [];
     for (const list of this.protoFiles.values()) {
-      rpcs.push(...list);
+      for (const r of list) {
+        if (isPathInModule(r.uri.fsPath, this.activeModuleDir)) rpcs.push(r);
+      }
     }
     return { services, rpcs };
   }
@@ -1493,7 +1527,7 @@ export class SpringIndex implements vscode.Disposable {
       }
     }
 
-    for (const jf of this.javaFiles.values()) {
+    for (const jf of this.getScopedJavaFiles()) {
       components.push(...jf.springAi.components);
       blockingWarnings.push(...jf.springAi.blockingWarnings);
       for (const m of jf.springAi.inlineModels) {
@@ -1513,7 +1547,7 @@ export class SpringIndex implements vscode.Disposable {
     }
     if (!this.cachedTestAudit) {
       const suites: SpringTestSuiteDef[] = [];
-      for (const jf of this.javaFiles.values()) {
+      for (const jf of this.getScopedJavaFiles()) {
         if (jf.testSuite) suites.push(jf.testSuite);
       }
       this.cachedTestAudit = computeTestContextAudit(suites);
@@ -1576,7 +1610,8 @@ export class SpringIndex implements vscode.Disposable {
     }
 
     // Discover implicit top-level modules directly under @SpringBootApplication root package when Modulith is active
-    const bootAppFile = [...this.javaFiles.values()].find((f) => f.springBootApps.length > 0);
+    const scopedFiles = this.getScopedJavaFiles();
+    const bootAppFile = scopedFiles.find((f) => f.springBootApps.length > 0);
     const bootAppFqn = bootAppFile?.springBootApps[0]?.fqn ?? '';
     const rootPkg =
       bootAppFile?.packageName ||
@@ -1584,7 +1619,7 @@ export class SpringIndex implements vscode.Disposable {
 
     if ((hasModulithDep || modByPkg.size > 0) && rootPkg) {
       const rootPrefix = `${rootPkg}.`;
-      for (const jf of this.javaFiles.values()) {
+      for (const jf of scopedFiles) {
         if (/[/\\]src[/\\]test[/\\]/i.test(jf.uri.fsPath)) continue;
         if (!jf.packageName.startsWith(rootPrefix)) continue;
         const topSeg = jf.packageName.slice(rootPrefix.length).split('.')[0];
@@ -1632,7 +1667,7 @@ export class SpringIndex implements vscode.Disposable {
       return best;
     };
 
-    for (const jf of this.javaFiles.values()) {
+    for (const jf of scopedFiles) {
       if (/[/\\]src[/\\]test[/\\]/i.test(jf.uri.fsPath)) continue;
       const srcMod = findOwner(jf.packageName);
       if (srcMod) {
@@ -1852,7 +1887,7 @@ export class SpringIndex implements vscode.Disposable {
     const threadHops: ThreadHopDef[] = [];
     const locks: LockUsageDef[] = [];
     const contextBoundaries: ContextBoundaryDef[] = [];
-    for (const parsed of this.javaFiles.values()) {
+    for (const parsed of this.getScopedJavaFiles()) {
       codeExecutors.push(...parsed.concurrency.executors);
       threadHops.push(...parsed.concurrency.threadHops);
       locks.push(...parsed.concurrency.locks);
@@ -1998,7 +2033,7 @@ export class SpringIndex implements vscode.Disposable {
   public getEndpoints(): SpringEndpoint[] {
     if (this.cachedEndpoints) return this.cachedEndpoints;
     const all: SpringEndpoint[] = [];
-    for (const parsed of this.javaFiles.values()) {
+    for (const parsed of this.getScopedJavaFiles()) {
       all.push(...parsed.endpoints);
     }
     this.cachedEndpoints = all.sort(
@@ -2015,7 +2050,7 @@ export class SpringIndex implements vscode.Disposable {
     if (this.cachedBeans) return this.cachedBeans;
     const raw: SpringBeanDef[] = [];
     const uris: vscode.Uri[] = [];
-    for (const parsed of this.javaFiles.values()) {
+    for (const parsed of this.getScopedJavaFiles()) {
       raw.push(...parsed.beans);
       uris.push(parsed.uri);
     }
@@ -2104,7 +2139,7 @@ export class SpringIndex implements vscode.Disposable {
   public getConsumersOfAutoBean(autoBean: AutoCreatedBeanDef): SpringBeanInjection[] {
     const matchSet = new Set([autoBean.typeName, ...autoBean.matchTypes]);
     const seen = new Map<string, SpringBeanInjection>();
-    for (const parsed of this.javaFiles.values()) {
+    for (const parsed of this.getScopedJavaFiles()) {
       for (const inj of parsed.injections) {
         if (!matchSet.has(inj.targetType)) continue;
         const key = `${inj.uri.toString()}::${inj.enclosingClass}::${inj.targetType}`;
@@ -2146,7 +2181,7 @@ export class SpringIndex implements vscode.Disposable {
   public getAllInjections(): SpringBeanInjection[] {
     if (this.cachedAllInjections) return this.cachedAllInjections;
     const all: SpringBeanInjection[] = [];
-    for (const parsed of this.javaFiles.values()) {
+    for (const parsed of this.getScopedJavaFiles()) {
       for (const inj of parsed.injections) {
         if (this.getBeanByTypeOrName(inj.targetType, inj.qualifier).length > 0) {
           all.push(inj);
@@ -2215,7 +2250,7 @@ export class SpringIndex implements vscode.Disposable {
 
   public getSpringBootApps(): SpringBootAppDef[] {
     const all: SpringBootAppDef[] = [];
-    for (const parsed of this.javaFiles.values()) {
+    for (const parsed of this.getScopedJavaFiles()) {
       all.push(...parsed.springBootApps);
     }
     return all;
@@ -2236,7 +2271,7 @@ export class SpringIndex implements vscode.Disposable {
   }
 
   public getBuildFiles(): ParsedBuildFile[] {
-    return [...this.buildFiles.values()];
+    return selectModuleScopedBuildFiles([...this.buildFiles.values()], this.activeModuleDir);
   }
 
   public getDependenciesExplorerModel() {
@@ -2344,7 +2379,7 @@ export class SpringIndex implements vscode.Disposable {
   }
 
   public getAllJavaFiles(): ParsedJavaFile[] {
-    return [...this.javaFiles.values()];
+    return this.getScopedJavaFiles();
   }
 
   /**
@@ -2386,6 +2421,7 @@ export class SpringIndex implements vscode.Disposable {
     const byKey = new Map<string, SpringPropertyDef[]>();
     for (const cfg of this.configFiles.values()) {
       for (const p of cfg.properties) {
+        if (!isPathInModule(p.uri.fsPath, this.activeModuleDir)) continue;
         all.push(p);
         let list = byKey.get(p.key);
         if (!list) {
@@ -2430,7 +2466,7 @@ export class SpringIndex implements vscode.Disposable {
 
   public getAllPropertyUsages(): SpringPropertyUsage[] {
     const all: SpringPropertyUsage[] = [];
-    for (const parsed of this.javaFiles.values()) {
+    for (const parsed of this.getScopedJavaFiles()) {
       all.push(...parsed.propertyUsages);
     }
     return all;

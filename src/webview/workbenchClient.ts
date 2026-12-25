@@ -18,9 +18,45 @@ const vscode = acquireVsCodeApi();
 
     const wbShellEl = document.querySelector('.wb-shell');
     const liveStatusEl = document.getElementById('wb-live-status');
+    const wbModuleSelectEl = document.getElementById('wb-module-select');
     const wbAppNameEl = document.getElementById('wb-app-name');
     const wbProfileMetaEl = document.getElementById('wb-profile-meta');
     const wbTablist = document.getElementById('wb-tablist');
+
+    if (wbModuleSelectEl) {
+      wbModuleSelectEl.addEventListener('change', () => {
+        latestJvm = null;
+        latestLive = null;
+        latestMemory = null;
+        latestRadar = null;
+        latestStartup = null;
+        latestThreadDiff = null;
+        vscode.postMessage({ type: 'setActiveModule', moduleDir: wbModuleSelectEl.value || '' });
+      });
+    }
+
+    function syncModuleSelector(summary) {
+      if (!wbModuleSelectEl || !summary) return;
+      const mods = Array.isArray(summary.modules) ? summary.modules : [];
+      if (mods.length <= 1) {
+        wbModuleSelectEl.hidden = true;
+        return;
+      }
+      wbModuleSelectEl.hidden = false;
+      const curVal = summary.activeModuleDir || '';
+      wbModuleSelectEl.textContent = '';
+      const allOpt = document.createElement('option');
+      allOpt.value = '';
+      allOpt.textContent = 'All Projects (' + mods.length + ')';
+      wbModuleSelectEl.appendChild(allOpt);
+      for (const mod of mods) {
+        const opt = document.createElement('option');
+        opt.value = mod.dir;
+        opt.textContent = mod.name + (mod.port ? ' :' + mod.port : '');
+        wbModuleSelectEl.appendChild(opt);
+      }
+      wbModuleSelectEl.value = curVal;
+    }
 
     let vizState = null;
     let latestLive = null;
@@ -2435,6 +2471,25 @@ const vscode = acquireVsCodeApi();
       idWrap.className = 'row';
       if (j && j.online) {
         idWrap.appendChild(makeStatusBadge('JVM ONLINE', 'ok'));
+        if (j.availableJvms && j.availableJvms.length > 1) {
+          const jvmSel = document.createElement('select');
+          jvmSel.setAttribute('aria-label', 'Select running workspace JVM');
+          jvmSel.title = 'Switch between running JVMs in this workspace';
+          for (const avail of j.availableJvms) {
+            const opt = document.createElement('option');
+            opt.value = avail.pid;
+            const shortCmd = (avail.cmd || '').split(/\s+/)[0].split('.').pop() || avail.cmd;
+            opt.textContent = 'PID ' + avail.pid + (shortCmd ? ' • ' + shortCmd : '');
+            if (avail.pid === j.pid) opt.selected = true;
+            jvmSel.appendChild(opt);
+          }
+          jvmSel.addEventListener('change', () => {
+            jvmLoading = true;
+            vscode.postMessage({ type: 'selectJvmPid', pid: jvmSel.value });
+            renderJavaWorkspace();
+          });
+          idWrap.appendChild(jvmSel);
+        }
         const meta = document.createElement('span');
         meta.className = 'mono';
         meta.style.fontWeight = '600';
@@ -2453,8 +2508,9 @@ const vscode = acquireVsCodeApi();
         idWrap.appendChild(makeStatusBadge(jvmLoading ? 'PROBING JVM…' : 'JVM OFFLINE', 'warn'));
         const offlineNote = document.createElement('span');
         offlineNote.className = 'muted';
+        const modTag = vizState && vizState.summary && vizState.summary.activeModule ? ' for "' + vizState.summary.activeModule + '"' : '';
         const cfgJava = vizState && vizState.dependencies && vizState.dependencies.javaVersion ? ' (Project Java ' + vizState.dependencies.javaVersion + ')' : '';
-        offlineNote.textContent = 'No running JVM detected for this workspace window' + cfgJava;
+        offlineNote.textContent = 'No running JVM detected' + modTag + cfgJava;
         idWrap.appendChild(offlineNote);
       }
 
@@ -7045,7 +7101,8 @@ const vscode = acquireVsCodeApi();
       if (msg.type === 'visualizerState') {
         vizState = msg;
         const s = msg.summary;
-        wbAppNameEl.textContent = s.appName;
+        syncModuleSelector(s);
+        wbAppNameEl.textContent = s.activeModule || s.appName;
         wbProfileMetaEl.textContent = '• ' + s.activeProfile + ' :' + s.port + (s.virtualThreads ? ' ⚡VT' : '');
         if (msg.concurrency && !simState) simScenario = msg.concurrency.virtualThreadsEnabled ? 'virtual' : 'platform';
         if (typeof renderSampleStackButtons === 'function') renderSampleStackButtons();

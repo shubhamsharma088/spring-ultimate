@@ -61,6 +61,7 @@ export function buildWorkbenchHtml(
     <header class="wb-header">
       <h1 class="sr-only">Spring Ultimate Workbench</h1>
       <div class="wb-brand">
+        <select id="wb-module-select" class="wb-module-select" aria-label="Select project or service" title="Scope all views (Graph, Endpoints, Magic, Actuator, JVM) to a specific project" hidden></select>
         <button id="wb-profile-btn" class="wb-profile-btn" type="button" title="Switch active Spring profile">
           <span id="wb-app-name">Spring Ultimate</span>
           <span id="wb-profile-meta" class="wb-profile-meta muted"></span>

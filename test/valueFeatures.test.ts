@@ -30,6 +30,11 @@ import {
 } from '../src/diagnostics/springVersionChecker';
 import { fetchActuatorSnapshot, normalizeResilienceMap } from '../src/actuator/actuatorClient';
 import { DEFAULT_FEATURE_FLAGS, isFeatureEnabledByConfig } from '../src/config/featureFlags';
+import {
+  buildAvailableProjectModules,
+  isPathInModule,
+  selectModuleScopedBuildFiles,
+} from '../src/index/moduleScopeHelper';
 
 describe('springCronHelper', () => {
   const fixedNow = new Date('2026-01-05T08:00:00Z'); // Monday 08:00:00 UTC
@@ -601,5 +606,36 @@ public interface LegacyRepo extends JpaRepository<Order, Long> {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it('scopes multi-project workspaces cleanly without sibling prefix collisions or redundant aggregator roots', () => {
+    expect(isPathInModule('/ws/order-service/src/Main.java', '/ws/order-service')).toBe(true);
+    expect(isPathInModule('/ws/order-service-v2/src/Main.java', '/ws/order-service')).toBe(false);
+    expect(isPathInModule('/ws/payment-service/src/Main.java', undefined)).toBe(true);
+
+    const builds = [
+      { uri: { fsPath: '/ws/pom.xml' }, name: 'root' },
+      { uri: { fsPath: '/ws/order-service/pom.xml' }, name: 'order' },
+      { uri: { fsPath: '/ws/payment-service/pom.xml' }, name: 'payment' },
+    ];
+    expect(selectModuleScopedBuildFiles(builds, '/ws/order-service').map((b) => b.name)).toEqual(['order']);
+    expect(selectModuleScopedBuildFiles(builds, '/ws/shared-lib').map((b) => b.name)).toEqual(['root']);
+
+    const mods = buildAvailableProjectModules(
+      [
+        { moduleDir: '/ws/order-service', moduleName: 'order-service', className: 'OrderApp' },
+        { moduleDir: '/ws/payment-service', moduleName: 'payment-service', className: 'PaymentApp' },
+      ],
+      [
+        { dir: '/ws', moduleName: 'parent-aggregator' },
+        { dir: '/ws/order-service', moduleName: 'order-service' },
+        { dir: '/ws/payment-service', moduleName: 'payment-service' },
+      ],
+      (dir) => (dir.endsWith('order-service') ? { port: '8081', appName: 'order-svc' } : { port: '8082', appName: 'payment-svc' })
+    );
+    expect(mods.map((m) => [m.name, m.port])).toEqual([
+      ['order-service', '8081'],
+      ['payment-service', '8082'],
+    ]);
   });
 });

@@ -364,6 +364,8 @@ export function buildVisualizerState(index: SpringIndex) {
       virtualThreads: cm.virtualThreadsEnabled,
       isWebFlux: wp.isWebFlux,
       activeModule: index.getActiveModuleLabel() || '',
+      activeModuleDir: index.getActiveModuleDir() || '',
+      modules: index.getAvailableModules(),
       moduleCount: index.getAvailableModules().length,
       beanCount: beans.length,
       autoBeanCount: autoBeans.length,

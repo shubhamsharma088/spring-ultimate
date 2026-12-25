@@ -16,6 +16,9 @@ describe('workbenchProtocol', () => {
     expect(parseWebviewMessage({ type: 'refreshStartup' })).toBeDefined();
     expect(parseWebviewMessage({ type: 'exportOpenApi' })).toBeDefined();
     expect(parseWebviewMessage({ type: 'exportHttpCollection' })).toBeDefined();
+    expect(parseWebviewMessage({ type: 'setActiveModule', moduleDir: '/ws/order-service' })).toBeDefined();
+    expect(parseWebviewMessage({ type: 'setActiveModule', moduleDir: '' })).toBeDefined();
+    expect(parseWebviewMessage({ type: 'selectJvmPid', pid: '4242' })).toBeDefined();
   });
 
   it('rejects malformed, unknown, or invalid payloads', () => {

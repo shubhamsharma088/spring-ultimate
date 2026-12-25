@@ -68,6 +68,7 @@ export class SpringWorkbenchPanel {
 
   private activeSection: WorkbenchSection = 'arch';
   private focusBean: string | undefined;
+  private selectedJvmPid: string | undefined;
   private pendingRoute: WorkbenchRoute | undefined;
   private pendingThreadRadar: LiveThreadRadar | undefined;
   private pendingActuatorInspect:
@@ -667,6 +668,24 @@ export class SpringWorkbenchPanel {
       return;
     }
 
+    if (type === 'setActiveModule' && typeof msg.moduleDir === 'string') {
+      this.selectedJvmPid = undefined;
+      this.index.setActiveModuleDir(msg.moduleDir || undefined);
+      await this.pushWorkspaceData();
+      if (this.activeSection === 'java') {
+        await this.pushJvmSnapshot();
+      } else if (this.activeSection === 'concurrency') {
+        await Promise.all([this.pushLiveSnapshot(), this.pushMemoryPulse(), this.pushThreadRadar()]);
+      }
+      return;
+    }
+
+    if (type === 'selectJvmPid' && typeof msg.pid === 'string') {
+      this.selectedJvmPid = msg.pid.trim() || undefined;
+      await this.pushJvmSnapshot();
+      return;
+    }
+
     if (type === 'configureFeatures') {
       await vscode.commands.executeCommand('springUltimate.configureFeatures');
       return;
@@ -811,7 +830,11 @@ export class SpringWorkbenchPanel {
     if (type === 'runJvmCommand' && typeof msg.commandId === 'string') {
       const rt = SpringWorkbenchPanel.runtimeManager;
       const identity = rt ? rt.getWorkspaceIdentity() : this.buildFallbackWorkspaceIdentity();
-      const result = await runJvmDiagnosticCommand(msg.commandId, identity, rt?.getPreferredPid());
+      const result = await runJvmDiagnosticCommand(
+        msg.commandId,
+        identity,
+        this.selectedJvmPid ?? rt?.getPreferredPid()
+      );
       void this.panel.webview.postMessage({ type: 'jvmCommandResult', result });
       return;
     }
@@ -822,7 +845,7 @@ export class SpringWorkbenchPanel {
       if (!confirmed) return;
       const rt = SpringWorkbenchPanel.runtimeManager;
       const identity = rt ? rt.getWorkspaceIdentity() : this.buildFallbackWorkspaceIdentity();
-      const res = await triggerJvmGc(identity, rt?.getPreferredPid());
+      const res = await triggerJvmGc(identity, this.selectedJvmPid ?? rt?.getPreferredPid());
       if (res.ok) {
         void vscode.window.showInformationMessage(res.message);
         await this.pushJvmSnapshot();
@@ -1186,7 +1209,7 @@ export class SpringWorkbenchPanel {
       this.index.getActuatorBaseUrl(),
       this.index.getActuatorAuthHeader(),
       identity,
-      rt?.getPreferredPid()
+      this.selectedJvmPid ?? rt?.getPreferredPid()
     );
     void this.panel.webview.postMessage({ type: 'jvmSnapshot', snapshot });
   }

@@ -104,6 +104,18 @@
       min-width: 0;
     }
 
+    .wb-module-select {
+      max-width: 190px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--fg);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
     .wb-profile-btn {
       display: inline-flex;
       align-items: center;
