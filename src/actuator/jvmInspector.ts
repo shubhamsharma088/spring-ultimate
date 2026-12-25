@@ -3,6 +3,7 @@ import { writeTempArtifact } from '../utils/tempFileStore';
 import { fetchMetricDetail } from './actuatorClient';
 import { fetchLiveMemoryPulse, LiveMemoryPulse } from './memoryInspector';
 import {
+  describeMissingLocalJvmError,
   discoverWorkspaceSpringJvms,
   LocalPortOwnershipResult,
   verifyActuatorMatchesWorkspace,
@@ -753,11 +754,16 @@ export async function fetchLiveJvmSnapshot(
 ): Promise<LiveJvmSnapshot> {
   const fetchedAt = new Date().toLocaleTimeString();
 
+  const effectiveIdentity: WorkspaceJvmIdentity =
+    actuatorBaseUrl && !workspaceIdentity.actuatorUrl
+      ? { ...workspaceIdentity, actuatorUrl: actuatorBaseUrl }
+      : workspaceIdentity;
+
   // Strictly verify local port ownership BEFORE touching Actuator so apps running in other IDEs/windows are never scraped
   const [jvms, portCheck] = await Promise.all([
-    discoverWorkspaceSpringJvms(workspaceIdentity, preferredPid).catch(() => []),
+    discoverWorkspaceSpringJvms(effectiveIdentity, preferredPid).catch(() => []),
     actuatorBaseUrl
-      ? verifyLocalPortOwnership(actuatorBaseUrl, workspaceIdentity, preferredPid).catch(
+      ? verifyLocalPortOwnership(actuatorBaseUrl, effectiveIdentity, preferredPid).catch(
           (): LocalPortOwnershipResult => ({
             isLocalhost: true,
             ownedByWorkspace: false,
@@ -771,7 +777,7 @@ export async function fetchLiveJvmSnapshot(
         }),
   ]);
 
-  const chosen = jvms[0];
+  const chosen = (preferredPid ? jvms.find((j) => j.pid === preferredPid) : undefined) ?? jvms[0];
   // Never mix Actuator metrics from a different PID into a workspace JVM's snapshot
   const actuatorPidMismatch = Boolean(
     chosen && portCheck.listeningPid && portCheck.listeningPid !== chosen.pid
@@ -986,14 +992,14 @@ export async function runJvmDiagnosticCommand(
       ok: false,
       commandId,
       capturedAt,
-      error: 'No running JVM found for this workspace window.',
+      error: await describeMissingLocalJvmError(workspaceIdentity, `jcmd ${spec.label}`),
     };
   }
-  const pid = jvms[0].pid;
+  const pid = (preferredPid ? jvms.find((j) => j.pid === preferredPid)?.pid : undefined) ?? jvms[0].pid;
   try {
     const out = await execFileAsync('jcmd', [pid, ...spec.args], {
-      timeoutMs: 8000,
-      maxBuffer: 8 * 1024 * 1024,
+      timeoutMs: 20000,
+      maxBuffer: 32 * 1024 * 1024,
     });
     const filePath = writeTempArtifact(`jcmd-${commandId.replace(/[^a-zA-Z0-9]+/g, '-')}-pid${pid}`, 'txt', out);
     return {
@@ -1024,9 +1030,9 @@ export async function triggerJvmGc(
 ): Promise<{ ok: boolean; pid?: string; message: string }> {
   const jvms = await discoverWorkspaceSpringJvms(workspaceIdentity, preferredPid);
   if (jvms.length === 0) {
-    return { ok: false, message: 'No running JVM found for this workspace window.' };
+    return { ok: false, message: await describeMissingLocalJvmError(workspaceIdentity, 'GC.run') };
   }
-  const pid = jvms[0].pid;
+  const pid = (preferredPid ? jvms.find((j) => j.pid === preferredPid)?.pid : undefined) ?? jvms[0].pid;
   try {
     await execFileAsync('jcmd', [pid, 'GC.run'], 6000);
     return { ok: true, pid, message: `Triggered GC.run on JVM PID ${pid}.` };

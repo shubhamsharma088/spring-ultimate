@@ -26,6 +26,25 @@ export interface ParsedConfigFile {
   placeholders: PropertyPlaceholderRef[];
 }
 
+/**
+ * Normalizes a Spring property key according to Spring Boot's relaxed binding rules:
+ * `my.custom-prop`, `my.customProp`, `my.custom_prop`, and `MY_CUSTOM_PROP` all normalize
+ * cleanly so camelCase/kebab-case/snake_case lookups match without false unresolved warnings.
+ */
+export function toCanonicalSpringPropertyKey(key: string): string {
+  const trimmed = key.trim();
+  if (!trimmed) return '';
+  // If key has no dots and looks like ENV_STYLE (UPPER_SNAKE_CASE), convert underscores to dots first
+  const dotted =
+    !trimmed.includes('.') && /^[A-Z0-9_]+$/.test(trimmed)
+      ? trimmed.toLowerCase().replace(/_/g, '.')
+      : trimmed;
+  return dotted
+    .split('.')
+    .map((seg) => seg.replace(/[-_]/g, '').toLowerCase())
+    .join('.');
+}
+
 const PLACEHOLDER_REGEX = /\$\{([A-Za-z0-9_.\-\[\]]+)(?::([^}]*))?\}/g;
 
 function detectFileProfile(filePath: string): string {

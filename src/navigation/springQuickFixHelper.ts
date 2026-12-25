@@ -89,3 +89,60 @@ export function fixFiveFieldSpringCron(lineText: string): string | undefined {
   if (parts.length !== 5) return undefined;
   return lineText.replace(m[0], `${m[1]}0 ${m[2].trim()}${m[3]}`);
 }
+
+/**
+ * Detects whether a Java/Kotlin file uses `javax.persistence` (Spring Boot 2.x / JEE)
+ * or `jakarta.persistence` (Spring Boot 3.x+ / Jakarta EE).
+ */
+export function detectPersistenceNamespace(source: string): 'javax.persistence' | 'jakarta.persistence' {
+  if (/^\s*import\s+javax\.persistence\./m.test(source)) {
+    return 'javax.persistence';
+  }
+  return 'jakarta.persistence';
+}
+
+/**
+ * Computes a clean import insertion edit if `fqn` (or its wildcard package `pkg.*`) is not
+ * already imported in `source`. Works for both Java (with `;`) and Kotlin (without `;`).
+ */
+export function buildMissingJavaImportEdit(
+  source: string,
+  fqn: string,
+  isKotlin = false
+): { line: number; text: string } | undefined {
+  const trimmedFqn = fqn.trim();
+  if (!trimmedFqn.includes('.')) return undefined;
+  const lastDot = trimmedFqn.lastIndexOf('.');
+  const pkg = trimmedFqn.slice(0, lastDot);
+  const escapedFqn = trimmedFqn.replace(/\./g, '\\.');
+  const escapedPkg = pkg.replace(/\./g, '\\.');
+
+  // Already imported explicitly or via wildcard
+  if (
+    new RegExp(`^\\s*import\\s+(?:${escapedFqn}|${escapedPkg}\\.\\*)\\s*;?\\s*$`, 'm').test(source)
+  ) {
+    return undefined;
+  }
+
+  const lines = source.split(/\r?\n/);
+  let lastImportLine = -1;
+  let packageLine = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (/^package\s+/.test(t)) packageLine = i;
+    else if (/^import\s+/.test(t)) lastImportLine = i;
+    else if (/^(?:public\s+|final\s+|abstract\s+|sealed\s+|data\s+)?(?:class|interface|enum|record)\s+/.test(t)) {
+      break;
+    }
+  }
+
+  const stmt = isKotlin ? `import ${trimmedFqn}\n` : `import ${trimmedFqn};\n`;
+  if (lastImportLine >= 0) {
+    return { line: lastImportLine + 1, text: stmt };
+  }
+  if (packageLine >= 0) {
+    return { line: packageLine + 1, text: `\n${stmt}` };
+  }
+  return { line: 0, text: `${stmt}\n` };
+}

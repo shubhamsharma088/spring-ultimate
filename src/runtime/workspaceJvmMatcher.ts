@@ -8,6 +8,16 @@ export { execFileAsync };
 
 export interface WorkspaceJvmIdentity {
   workspaceRoots: string[];
+  /**
+   * Optional parent workspace folders when `workspaceRoots` is narrowed to a single
+   * submodule/service (e.g. `mvn -pl service-a spring-boot:run` launched with `cwd` at repo root).
+   */
+  parentWorkspaceRoots?: string[];
+  /**
+   * Optional configured/detected Actuator base URL used as a verified local-port PID fallback
+   * when `jcmd -l` omits a running local JVM or lacks Spring keywords on its command line.
+   */
+  actuatorUrl?: string;
   appFqns: string[];
   appClassNames: string[];
   appNames: string[];
@@ -114,13 +124,106 @@ async function getProcessCwd(pid: string): Promise<string | undefined> {
   return undefined;
 }
 
+/**
+ * Parses `netstat -ano -p tcp` output on Windows to find the PID listening on `targetPort`.
+ */
+export function parseWindowsNetstatListeningPid(raw: string, targetPort: number): string | undefined {
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!/^TCP\s+/i.test(trimmed) || !/\bLISTENING\b/i.test(trimmed)) continue;
+    const cols = trimmed.split(/\s+/);
+    if (cols.length < 5) continue;
+    const portM = cols[1].match(/:(\d+)$/);
+    if (portM && Number(portM[1]) === targetPort && /^\d+$/.test(cols[4])) {
+      return cols[4];
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Parses `netstat -ano -p tcp` output on Windows to find all TCP listening ports owned by `targetPid`.
+ */
+export function parseWindowsNetstatPortsForPid(raw: string, targetPid: string): number[] {
+  const ports: number[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!/^TCP\s+/i.test(trimmed) || !/\bLISTENING\b/i.test(trimmed)) continue;
+    const cols = trimmed.split(/\s+/);
+    if (cols.length < 5 || cols[4] !== targetPid) continue;
+    const portM = cols[1].match(/:(\d+)$/);
+    if (portM) {
+      const port = Number(portM[1]);
+      if (Number.isFinite(port) && port > 0 && port < 65536 && !ports.includes(port)) {
+        ports.push(port);
+      }
+    }
+  }
+  return ports;
+}
+
 async function getProcessArgs(pid: string): Promise<string> {
-  if (process.platform === 'win32') return '';
+  if (!/^\d+$/.test(pid)) return '';
+  if (process.platform === 'win32') {
+    try {
+      return (
+        await execFileAsync(
+          'powershell',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`,
+          ],
+          2200
+        )
+      ).trim();
+    } catch {
+      return '';
+    }
+  }
   try {
     return (await execFileAsync('ps', ['-p', pid, '-o', 'args='], 1800)).trim();
   } catch {
     return '';
   }
+}
+
+/**
+ * Discovers the local TCP listening port of a running JVM PID across macOS, Linux, and Windows.
+ */
+export async function getListeningPortForPid(pid: string): Promise<number | undefined> {
+  if (!pid || !/^\d+$/.test(pid)) return undefined;
+  let ports: number[] = [];
+  if (process.platform === 'win32') {
+    try {
+      const out = await execFileAsync('netstat', ['-ano', '-p', 'tcp'], 2000);
+      ports = parseWindowsNetstatPortsForPid(out, pid);
+    } catch {
+      return undefined;
+    }
+  } else {
+    try {
+      const out = await execFileAsync(
+        'lsof',
+        ['-nP', '-a', '-p', pid, '-iTCP', '-sTCP:LISTEN', '-Fn'],
+        1800
+      );
+      for (const line of out.split(/\r?\n/)) {
+        if (!line.startsWith('n')) continue;
+        const m = line.match(/:(\d+)\s*$/);
+        if (m) {
+          const port = Number(m[1]);
+          if (Number.isFinite(port) && port > 0 && port < 65536) ports.push(port);
+        }
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  if (ports.length === 0) return undefined;
+  const httpLike = ports.find((p) => (p >= 8000 && p <= 9999) || p === 80 || p === 443 || (p >= 3000 && p <= 4999));
+  return httpLike ?? ports[0];
 }
 
 async function getJvmSystemPropertiesBrief(pid: string): Promise<{
@@ -214,6 +317,9 @@ async function findOpenLogFileForPid(pid: string, sysProps?: { logFileName?: str
 }
 
 function isBuildOrToolingJvm(cmdLower: string): boolean {
+  if (cmdLower.includes('spring-boot:run') || cmdLower.includes('bootrun')) {
+    return false;
+  }
   return (
     cmdLower.includes('jdk.jcmd') ||
     cmdLower.includes('jcmd') ||
@@ -246,7 +352,7 @@ export async function discoverWorkspaceSpringJvms(
   try {
     listOut = await execFileAsync('jcmd', ['-l'], 2500);
   } catch {
-    return [];
+    listOut = '';
   }
 
   const rawProcs = listOut
@@ -261,8 +367,6 @@ export async function discoverWorkspaceSpringJvms(
       };
     })
     .filter((p) => /^\d+$/.test(p.pid) && !isBuildOrToolingJvm(p.cmd.toLowerCase()));
-
-  if (rawProcs.length === 0) return [];
 
   const normRoots = identity.workspaceRoots.map(normalizeRealPath).filter(Boolean);
   const fqnLower = identity.appFqns.map((f) => f.toLowerCase()).filter(Boolean);
@@ -291,9 +395,20 @@ export async function discoverWorkspaceSpringJvms(
         argsNorm.endsWith(root)
     );
     const exactFqnMatches = fqnLower.some((fqn) => cmdLower.includes(fqn) || argsNorm.includes(fqn));
+    const classOrNameMatches =
+      classLower.some((c) => cmdLower.includes(c) || argsNorm.includes(c)) ||
+      nameLower.some((n) => n.length >= 3 && (cmdLower.includes(n) || argsNorm.includes(n)));
+    const parentCwdMatches =
+      Boolean(identity.parentWorkspaceRoots?.length) &&
+      isPathWithinWorkspace(effectiveCwd, identity.parentWorkspaceRoots!);
 
-    // If neither cwd nor ps args confirmed it yet, check jcmd VM.system_properties ONLY if it's preferred or matches an app FQN/class
-    if (!cwdMatches && !pathInArgsMatches && (isPreferred || exactFqnMatches || classLower.some((c) => cmdLower.includes(c)))) {
+    // If neither cwd nor ps args confirmed it yet, check jcmd VM.system_properties when preferred,
+    // matching app FQN/class, or launched from a parent workspace root (multi-module mvn/gradle run)
+    if (
+      !cwdMatches &&
+      !pathInArgsMatches &&
+      (isPreferred || exactFqnMatches || classOrNameMatches || parentCwdMatches)
+    ) {
       sysProps = await getJvmSystemPropertiesBrief(proc.pid);
       if (sysProps.userDir) {
         effectiveCwd = effectiveCwd || sysProps.userDir;
@@ -305,11 +420,27 @@ export async function discoverWorkspaceSpringJvms(
           pathInArgsMatches = true;
         }
       }
+      if (!pathInArgsMatches && sysProps.javaCommand) {
+        const jcLower = sysProps.javaCommand.toLowerCase();
+        if (
+          fqnLower.some((fqn) => jcLower.includes(fqn)) ||
+          ((parentCwdMatches || isPathWithinWorkspace(sysProps.userDir, identity.parentWorkspaceRoots ?? [])) &&
+            classLower.some((c) => jcLower.includes(c)))
+        ) {
+          pathInArgsMatches = true;
+        }
+      }
     }
+
+    const parentRootWithModuleMatch =
+      !cwdMatches &&
+      !pathInArgsMatches &&
+      (parentCwdMatches || isPathWithinWorkspace(effectiveCwd, identity.parentWorkspaceRoots ?? [])) &&
+      (exactFqnMatches || classOrNameMatches);
 
     // HARD ISOLATION GATE:
     // If we know the process's cwd and it is NOT inside this workspace AND its classpath/args are NOT inside this workspace, REJECT!
-    if (!cwdMatches && !pathInArgsMatches) {
+    if (!cwdMatches && !pathInArgsMatches && !parentRootWithModuleMatch) {
       // Only allow an exact FQN match if cwd is completely unknown (e.g. Windows without lsof)
       if (!exactFqnMatches || Boolean(effectiveCwd)) {
         continue;
@@ -348,8 +479,10 @@ export async function discoverWorkspaceSpringJvms(
       reasons.push('Spring Boot runtime');
     }
 
-    // Require workspace proof AND at least some Spring/app evidence (or preferredPid)
-    const hasSpringEvidence =
+    // Require workspace proof AND at least some Spring/app evidence (or preferredPid).
+    // If the process is already proven inside this workspace (e.g. `java -jar target/app.jar` or `@argfile` launcher),
+    // inspect VM.system_properties & listening port before rejecting it.
+    let hasSpringEvidence =
       isPreferred ||
       exactFqnMatches ||
       classLower.some((c) => cmdLower.includes(c) || argsNorm.includes(c)) ||
@@ -357,6 +490,34 @@ export async function discoverWorkspaceSpringJvms(
       cmdLower.includes('application') ||
       argsNorm.includes('spring-boot') ||
       argsNorm.includes('org.springframework');
+
+    if (!hasSpringEvidence && (cwdMatches || pathInArgsMatches)) {
+      if (!sysProps) {
+        sysProps = await getJvmSystemPropertiesBrief(proc.pid);
+      }
+      const spCp = (sysProps.classPath || '').toLowerCase();
+      const spCmd = (sysProps.javaCommand || '').toLowerCase();
+      if (
+        spCp.includes('spring-boot') ||
+        spCp.includes('springframework') ||
+        fqnLower.some((f) => spCmd.includes(f)) ||
+        classLower.some((c) => spCmd.includes(c)) ||
+        nameLower.some((n) => n.length >= 3 && spCmd.includes(n)) ||
+        spCmd.includes('spring') ||
+        spCmd.includes('application')
+      ) {
+        hasSpringEvidence = true;
+        score += 10;
+        reasons.push('Spring classpath/command');
+      } else {
+        const listeningPort = await getListeningPortForPid(proc.pid);
+        if (listeningPort) {
+          hasSpringEvidence = true;
+          score += 8;
+          reasons.push(`listening on :${listeningPort}`);
+        }
+      }
+    }
 
     if (!hasSpringEvidence) continue;
 
@@ -374,7 +535,70 @@ export async function discoverWorkspaceSpringJvms(
     });
   }
 
+  // Fallback: if Actuator URL is known, check the verified local port listener PID
+  // (catches local JVMs omitted by `jcmd -l` due to custom tmpdir / PerfDisableSharedMem / fat-jar names).
+  if (identity.actuatorUrl) {
+    try {
+      const portCheck = await verifyLocalPortOwnership(identity.actuatorUrl, identity, preferredPid);
+      const lpid = portCheck.listeningPid;
+      if (
+        portCheck.isLocalhost &&
+        portCheck.ownedByWorkspace &&
+        lpid &&
+        !verified.some((v) => v.pid === lpid)
+      ) {
+        const fullArgs = await getProcessArgs(lpid);
+        const isContainerProxy = /docker|com\.docker|colima|orbstack|lima|vpnkit|ssh/i.test(fullArgs);
+        if (!isContainerProxy) {
+          const looksJava = /\bjava(?:\.exe)?\b/i.test(fullArgs);
+          const sp = await getJvmSystemPropertiesBrief(lpid);
+          const jcmdReachable = Boolean(sp.userDir || sp.javaCommand || sp.classPath);
+          if (looksJava || jcmdReachable) {
+            const [cwd, logFile] = await Promise.all([
+              getProcessCwd(lpid),
+              findOpenLogFileForPid(lpid, sp),
+            ]);
+            verified.push({
+              pid: lpid,
+              cmd: sp.javaCommand || fullArgs.slice(0, 120) || `PID ${lpid}`,
+              cwd: cwd || sp.userDir,
+              logFile,
+              matchReason: `listening on workspace Actuator port :${portCheck.port ?? '?'}`,
+              score: (preferredPid && lpid === preferredPid ? 50 : 0) + 35,
+            });
+          }
+        }
+      }
+    } catch {
+      // ignore fallback probe failure
+    }
+  }
+
   return verified.sort((a, b) => b.score - a.score).slice(0, 5);
+}
+
+/**
+ * Produces an accurate, user-friendly explanation when no local host JVM PID can be attached via `jcmd`
+ * (distinguishing Docker/container/remote Actuator targets from an offline local app).
+ */
+export async function describeMissingLocalJvmError(
+  identity: WorkspaceJvmIdentity | undefined,
+  actionLabel = 'jcmd diagnostics'
+): Promise<string> {
+  if (identity?.actuatorUrl) {
+    try {
+      const portCheck = await verifyLocalPortOwnership(identity.actuatorUrl, identity);
+      if (!portCheck.isLocalhost) {
+        return `Actuator is connected to a remote host (${identity.actuatorUrl}) — ${actionLabel} requires a local JVM process on this machine.`;
+      }
+      if (portCheck.ownedByWorkspace && /container runtime/i.test(portCheck.reason)) {
+        return `Actuator is connected via ${portCheck.reason} — ${actionLabel} requires a local host JVM process (jcmd cannot attach across container boundaries).`;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return 'No running local JVM found for this workspace window.';
 }
 
 /**
@@ -395,32 +619,36 @@ export async function verifyLocalPortOwnership(
     };
   }
 
-  if (process.platform === 'win32') {
-    return {
-      isLocalhost: true,
-      port,
-      ownedByWorkspace: true,
-      reason: 'Windows port-owner check deferred to Actuator identity check',
-    };
-  }
-
   let pid: string | undefined;
-  try {
-    const out = await execFileAsync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fp'], 1800);
-    for (const line of out.split(/\r?\n/)) {
-      if (line.startsWith('p') && /^\d+$/.test(line.slice(1).trim())) {
-        pid = line.slice(1).trim();
-        break;
-      }
+  if (process.platform === 'win32') {
+    try {
+      const out = await execFileAsync('netstat', ['-ano', '-p', 'tcp'], 2000);
+      pid = parseWindowsNetstatListeningPid(out, port);
+    } catch {
+      return {
+        isLocalhost: true,
+        port,
+        ownedByWorkspace: true,
+        reason: 'Windows netstat unavailable; deferred to Actuator identity check',
+      };
     }
-  } catch {
-    // Port might not be listening or lsof unavailable
-    return {
-      isLocalhost: true,
-      port,
-      ownedByWorkspace: true,
-      reason: 'No local listener PID resolved via lsof',
-    };
+  } else {
+    try {
+      const out = await execFileAsync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fp'], 1800);
+      for (const line of out.split(/\r?\n/)) {
+        if (line.startsWith('p') && /^\d+$/.test(line.slice(1).trim())) {
+          pid = line.slice(1).trim();
+          break;
+        }
+      }
+    } catch {
+      return {
+        isLocalhost: true,
+        port,
+        ownedByWorkspace: true,
+        reason: 'No local listener PID resolved via lsof',
+      };
+    }
   }
 
   if (!pid) {
@@ -478,9 +706,36 @@ export async function verifyLocalPortOwnership(
   if (/\bjava\b/i.test(fullArgs)) {
     const sp = await getJvmSystemPropertiesBrief(pid);
     const cpNorm = (sp.classPath || '').replace(/\\/g, '/').toLowerCase();
+    const jcLower = (sp.javaCommand || '').toLowerCase();
+    const fqnMatch = identity.appFqns.some((fqn) => {
+      const lower = fqn.toLowerCase();
+      return lower && (jcLower.includes(lower) || argsNorm.includes(lower));
+    });
+    const inParentRoot =
+      Boolean(identity.parentWorkspaceRoots?.length) &&
+      (isPathWithinWorkspace(sp.userDir, identity.parentWorkspaceRoots!) ||
+        isPathWithinWorkspace(cwd, identity.parentWorkspaceRoots!));
+    const classOrNameMatch =
+      identity.appClassNames.some((c) => {
+        const lower = c.toLowerCase();
+        return lower && (jcLower.includes(lower) || argsNorm.includes(lower));
+      }) ||
+      identity.appNames.some((n) => {
+        const lower = n.toLowerCase();
+        return lower.length >= 3 && (jcLower.includes(lower) || argsNorm.includes(lower));
+      });
+    const moduleBasenameInCp =
+      inParentRoot &&
+      normRoots.some((root) => {
+        const base = path.basename(root);
+        return base.length >= 2 && (cpNorm.includes('/' + base + '/') || cpNorm.includes(base + '/target/') || cpNorm.includes(base + '/build/'));
+      });
     if (
       isPathWithinWorkspace(sp.userDir, identity.workspaceRoots) ||
-      normRoots.some((root) => cpNorm.includes(root + '/'))
+      normRoots.some((root) => cpNorm.includes(root + '/')) ||
+      fqnMatch ||
+      moduleBasenameInCp ||
+      (inParentRoot && classOrNameMatch)
     ) {
       return {
         isLocalhost: true,
@@ -555,7 +810,11 @@ export function verifyActuatorMatchesWorkspace(
   if (remoteUserDir && identity.workspaceRoots.length > 0) {
     // Only reject if remoteUserDir is clearly a host path (not a container path like /app or /workspace)
     const looksLikeContainerPath = /^\/(?:app|workspace|usr|opt|srv|code)(?:\/|$)/i.test(remoteUserDir);
-    if (!looksLikeContainerPath && !isPathWithinWorkspace(remoteUserDir, identity.workspaceRoots)) {
+    const inActiveRoots = isPathWithinWorkspace(remoteUserDir, identity.workspaceRoots);
+    const inParentRoots =
+      Boolean(identity.parentWorkspaceRoots?.length) &&
+      isPathWithinWorkspace(remoteUserDir, identity.parentWorkspaceRoots!);
+    if (!looksLikeContainerPath && !inActiveRoots && !inParentRoots) {
       return {
         matches: false,
         reason: `Actuator reports user.dir='${remoteUserDir}' which is outside this workspace`,

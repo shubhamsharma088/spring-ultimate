@@ -173,13 +173,19 @@ type EndpointTreeNode =
   | GrpcGroupNode
   | GrpcTreeItem;
 
-export class EndpointsTreeProvider implements vscode.TreeDataProvider<EndpointTreeNode> {
+export class EndpointsTreeProvider implements vscode.TreeDataProvider<EndpointTreeNode>, vscode.Disposable {
   private readonly _onDidChangeTreeData = new vscode.EventEmitter<EndpointTreeNode | undefined | void>();
   public readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
   private readonly expandState = new TreeExpandState('springUltimate.endpoints.allExpanded', true);
+  private readonly indexSub: vscode.Disposable;
 
   constructor(private readonly index: SpringIndex) {
-    index.onDidChange(() => this._onDidChangeTreeData.fire());
+    this.indexSub = index.onDidChange(() => this._onDidChangeTreeData.fire());
+  }
+
+  public dispose(): void {
+    this.indexSub.dispose();
+    this._onDidChangeTreeData.dispose();
   }
 
   public refresh(): void {

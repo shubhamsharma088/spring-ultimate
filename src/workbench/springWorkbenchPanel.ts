@@ -670,19 +670,35 @@ export class SpringWorkbenchPanel {
 
     if (type === 'setActiveModule' && typeof msg.moduleDir === 'string') {
       this.selectedJvmPid = undefined;
-      this.index.setActiveModuleDir(msg.moduleDir || undefined);
-      await this.pushWorkspaceData();
-      if (this.activeSection === 'java') {
-        await this.pushJvmSnapshot();
-      } else if (this.activeSection === 'concurrency') {
-        await Promise.all([this.pushLiveSnapshot(), this.pushMemoryPulse(), this.pushThreadRadar()]);
+      const rt = SpringWorkbenchPanel.runtimeManager;
+      if (rt) {
+        await rt.switchToService(msg.moduleDir || undefined);
+      } else {
+        this.index.setActiveModuleDir(msg.moduleDir || undefined);
       }
+      await this.pushWorkspaceData();
+      this.hydrateLogsFromRuntime();
+      await Promise.all([
+        this.pushJvmSnapshot(),
+        this.pushLiveSnapshot(),
+        this.pushMemoryPulse(),
+        ...(this.activeSection === 'concurrency' ? [this.pushThreadRadar()] : []),
+      ]);
       return;
     }
 
     if (type === 'selectJvmPid' && typeof msg.pid === 'string') {
-      this.selectedJvmPid = msg.pid.trim() || undefined;
-      await this.pushJvmSnapshot();
+      const targetPid = msg.pid.trim() || undefined;
+      this.selectedJvmPid = targetPid;
+      const rt = SpringWorkbenchPanel.runtimeManager;
+      if (rt && targetPid) {
+        await rt.switchToService(this.index.getActiveModuleDir(), targetPid);
+        await this.pushWorkspaceData();
+        this.hydrateLogsFromRuntime();
+        await Promise.all([this.pushJvmSnapshot(), this.pushLiveSnapshot(), this.pushMemoryPulse()]);
+      } else {
+        await this.pushJvmSnapshot();
+      }
       return;
     }
 
@@ -1070,6 +1086,13 @@ export class SpringWorkbenchPanel {
     }
     if (type === 'attachRunningApp') {
       await vscode.commands.executeCommand('springUltimate.attachRunningApp');
+      if (rt) {
+        const nextPid = rt.getPreferredPid();
+        if (nextPid) this.selectedJvmPid = nextPid;
+        await this.pushWorkspaceData();
+        this.hydrateLogsFromRuntime();
+        void Promise.all([this.pushJvmSnapshot(), this.pushLiveSnapshot(), this.pushMemoryPulse()]);
+      }
       return;
     }
     if (type === 'focusSpringTerminal') {
@@ -1085,16 +1108,7 @@ export class SpringWorkbenchPanel {
       return;
     }
     if (type === 'enableLiveLogTap') {
-      const ts = SpringWorkbenchPanel.tooltipStore;
-    if (ts) {
-      this.disposables.push(
-        ts.onDidChange(() => {
-          if (this.webviewReady) this.pushTooltipPrefs();
-        })
-      );
-    }
-
-    if (rt) {
+      if (rt) {
         const res = await rt.enableLiveLogTapForCurrentSession();
         if (!res.ok) {
           vscode.window.showWarningMessage(res.error || 'Could not enable live log tap.');
@@ -1182,6 +1196,7 @@ export class SpringWorkbenchPanel {
     const appName = this.index.resolveProperty('spring.application.name');
     return {
       workspaceRoots,
+      actuatorUrl: this.index.getActuatorBaseUrl(),
       appFqns: apps.map((a) => a.fqn).filter(Boolean),
       appClassNames: apps.map((a) => a.className).filter(Boolean),
       appNames: appName ? [appName] : [],
@@ -1242,7 +1257,18 @@ export class SpringWorkbenchPanel {
   }
 
   private async runThreadSnapshotDiff(delayMs: number): Promise<void> {
+    const rt = SpringWorkbenchPanel.runtimeManager;
     const actuatorUrl = this.index.getActuatorBaseUrl();
+    if (rt) {
+      const portCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl);
+      if (!portCheck.ok) {
+        void this.panel.webview.postMessage({
+          type: 'threadDiffResult',
+          error: portCheck.reason || 'Actuator port belongs to a process outside this workspace.',
+        });
+        return;
+      }
+    }
     const auth = this.index.getActuatorAuthHeader();
     const appPkgs = this.getAppPackagePrefixes();
     const toDiffable = (radar: LiveThreadRadar): DiffableThread[] =>
@@ -1287,15 +1313,6 @@ export class SpringWorkbenchPanel {
   private async pushLiveSnapshot(): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
     const actuatorUrl = this.index.getActuatorBaseUrl();
-    const ts = SpringWorkbenchPanel.tooltipStore;
-    if (ts) {
-      this.disposables.push(
-        ts.onDidChange(() => {
-          if (this.webviewReady) this.pushTooltipPrefs();
-        })
-      );
-    }
-
     if (rt) {
       const portCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl);
       if (!portCheck.ok) {
@@ -1347,15 +1364,6 @@ export class SpringWorkbenchPanel {
   private async pushMemoryPulse(): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
     const actuatorUrl = this.index.getActuatorBaseUrl();
-    const ts = SpringWorkbenchPanel.tooltipStore;
-    if (ts) {
-      this.disposables.push(
-        ts.onDidChange(() => {
-          if (this.webviewReady) this.pushTooltipPrefs();
-        })
-      );
-    }
-
     if (rt) {
       const portCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl);
       if (!portCheck.ok) {
@@ -1384,26 +1392,30 @@ export class SpringWorkbenchPanel {
 
   private async pushClassHistogram(): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
-    const report = await captureClassHistogram(
-      this.getAppHints(),
-      rt?.getPreferredPid(),
-      rt?.getWorkspaceIdentity()
-    );
-    void this.panel.webview.postMessage({ type: 'classHistogram', report });
+    const identity = rt ? rt.getWorkspaceIdentity() : this.buildFallbackWorkspaceIdentity();
+    try {
+      const report = await captureClassHistogram(
+        this.getAppHints(),
+        this.selectedJvmPid ?? rt?.getPreferredPid(),
+        identity
+      );
+      void this.panel.webview.postMessage({ type: 'classHistogram', report });
+    } catch (err) {
+      void this.panel.webview.postMessage({
+        type: 'classHistogram',
+        report: {
+          ok: false,
+          capturedAt: new Date().toLocaleTimeString(),
+          entries: [],
+          error: `GC.class_histogram failed (${err instanceof Error ? err.message : String(err)}).`,
+        },
+      });
+    }
   }
 
   private async pushThreadRadar(): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
     const actuatorUrl = this.index.getActuatorBaseUrl();
-    const ts = SpringWorkbenchPanel.tooltipStore;
-    if (ts) {
-      this.disposables.push(
-        ts.onDidChange(() => {
-          if (this.webviewReady) this.pushTooltipPrefs();
-        })
-      );
-    }
-
     if (rt) {
       const portCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl);
       if (!portCheck.ok) {
@@ -1445,8 +1457,8 @@ export class SpringWorkbenchPanel {
       appHints: this.getAppHints(),
       appPackages: this.getAppPackagePrefixes(),
       appName: this.getAppHints()[0],
-      preferredPid: rt?.getPreferredPid(),
-      workspaceIdentity: rt?.getWorkspaceIdentity(),
+      preferredPid: this.selectedJvmPid ?? rt?.getPreferredPid(),
+      workspaceIdentity: rt ? rt.getWorkspaceIdentity() : this.buildFallbackWorkspaceIdentity(),
     });
     if (this.webviewReady) {
       void this.panel.webview.postMessage({ type: 'threadRadar', radar });
@@ -1504,25 +1516,54 @@ export class SpringWorkbenchPanel {
 
   private async pushJcmdVirtualThreadDump(): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
-    const dump = await captureJcmdVirtualThreadDump(
-      this.getAppHints(),
-      this.getAppPackagePrefixes(),
-      rt?.getPreferredPid(),
-      rt?.getWorkspaceIdentity()
-    );
-    void this.panel.webview.postMessage({ type: 'jcmdVtDump', dump });
+    const identity = rt ? rt.getWorkspaceIdentity() : this.buildFallbackWorkspaceIdentity();
+    try {
+      const dump = await captureJcmdVirtualThreadDump(
+        this.getAppHints(),
+        this.getAppPackagePrefixes(),
+        this.selectedJvmPid ?? rt?.getPreferredPid(),
+        identity
+      );
+      void this.panel.webview.postMessage({ type: 'jcmdVtDump', dump });
+    } catch (err) {
+      void this.panel.webview.postMessage({
+        type: 'jcmdVtDump',
+        dump: {
+          ok: false,
+          capturedAt: new Date().toLocaleTimeString(),
+          containers: [],
+          error: `jcmd virtual thread dump failed (${err instanceof Error ? err.message : String(err)}).`,
+        },
+      });
+    }
   }
 
   private async pushJfrPinningTrace(durationSec: number): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
-    const report = await captureJfrPinningTrace(
-      this.getAppHints(),
-      durationSec,
-      this.getAppPackagePrefixes(),
-      rt?.getPreferredPid(),
-      rt?.getWorkspaceIdentity()
-    );
-    void this.panel.webview.postMessage({ type: 'jfrPinningReport', report });
+    const identity = rt ? rt.getWorkspaceIdentity() : this.buildFallbackWorkspaceIdentity();
+    try {
+      const report = await captureJfrPinningTrace(
+        this.getAppHints(),
+        durationSec,
+        this.getAppPackagePrefixes(),
+        this.selectedJvmPid ?? rt?.getPreferredPid(),
+        identity
+      );
+      void this.panel.webview.postMessage({ type: 'jfrPinningReport', report });
+    } catch (err) {
+      void this.panel.webview.postMessage({
+        type: 'jfrPinningReport',
+        report: {
+          ok: false,
+          capturedAt: new Date().toLocaleTimeString(),
+          durationSec,
+          pinnedCount: 0,
+          monitorContentionCount: 0,
+          events: [],
+          error: `JFR pinning trace failed (${err instanceof Error ? err.message : String(err)}).`,
+        },
+      });
+    }
   }
 
   private async jumpToStackFrame(frame: string): Promise<void> {

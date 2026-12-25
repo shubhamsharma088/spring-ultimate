@@ -33,9 +33,10 @@ function formatUptimeShort(sec: number | undefined): string {
   return `${r}s`;
 }
 
-export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExplorerNode> {
+export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExplorerNode>, vscode.Disposable {
   private readonly _onDidChangeTreeData = new vscode.EventEmitter<JavaExplorerNode | undefined | void>();
   public readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
+  private readonly disposables: vscode.Disposable[] = [];
   private lastSnapshot: LiveJvmSnapshot | undefined;
   private fetching = false;
   private readonly expandState = new TreeExpandState('springUltimate.javaExplorer.allExpanded', false);
@@ -44,22 +45,33 @@ export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExp
     private readonly index: SpringIndex,
     private readonly runtime?: SpringRuntimeSessionManager
   ) {
-    index.onDidChange(() => {
-      if (!this.lastSnapshot?.online) {
-        this._onDidChangeTreeData.fire();
-      }
-    });
-    index.onDidChangeEndpointConfig(() => {
-      void this.refreshLive();
-    });
-    runtime?.onDidAppBecomeReady(() => {
-      void this.refreshLive();
-    });
-    runtime?.onDidSessionChange((sess) => {
-      if (sess.status === 'running' || sess.status === 'stopped') {
+    this.disposables.push(
+      index.onDidChange(() => {
+        if (!this.lastSnapshot?.online) {
+          this._onDidChangeTreeData.fire();
+        }
+      }),
+      index.onDidChangeEndpointConfig(() => {
         void this.refreshLive();
-      }
-    });
+      })
+    );
+    if (runtime) {
+      this.disposables.push(
+        runtime.onDidAppBecomeReady(() => {
+          void this.refreshLive();
+        }),
+        runtime.onDidSessionChange((sess) => {
+          if (sess.status === 'running' || sess.status === 'stopped') {
+            void this.refreshLive();
+          }
+        })
+      );
+    }
+  }
+
+  public dispose(): void {
+    this.disposables.forEach((d) => d.dispose());
+    this._onDidChangeTreeData.dispose();
   }
 
   public refresh(): void {

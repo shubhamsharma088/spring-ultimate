@@ -1,5 +1,6 @@
 import * as crypto from 'crypto';
 import { HttpPayload, WorkbenchRoute, WorkbenchSection } from './workbenchTypes';
+import { renderWebviewIconSvg } from './webviewIcons';
 
 export interface WorkbenchWebviewAssets {
   cspSource: string;
@@ -63,35 +64,36 @@ export function buildWorkbenchHtml(
       <div class="wb-brand">
         <select id="wb-module-select" class="wb-module-select" aria-label="Select project or service" title="Scope all views (Graph, Endpoints, Magic, Actuator, JVM) to a specific project" hidden></select>
         <button id="wb-profile-btn" class="wb-profile-btn" type="button" title="Switch active Spring profile">
+          ${renderWebviewIconSvg('layers')}
           <span id="wb-app-name">Spring Ultimate</span>
           <span id="wb-profile-meta" class="wb-profile-meta muted"></span>
         </button>
       </div>
 
       <div id="wb-tablist" class="wb-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Spring Ultimate workspaces">
-        <button type="button" role="tab" id="tab-arch" ${tabAttrs('arch')}>Arch &amp; Graph</button>
-        <button type="button" role="tab" id="tab-java" ${tabAttrs('java')}>JVM</button>
-        <button type="button" role="tab" id="tab-magic" ${tabAttrs('magic')}>Spring Magic</button>
-        <button type="button" role="tab" id="tab-concurrency" ${tabAttrs('concurrency')}>Concurrency &amp; Runtime</button>
-        ${hasInterviewLab ? `<button type="button" role="tab" id="tab-interview" ${tabAttrs('interview')}>Interview Lab</button>` : ''}
-        <button type="button" role="tab" id="tab-http" ${tabAttrs('http')}>HTTP &amp; Burst</button>
-        <button type="button" role="tab" id="tab-logs" ${tabAttrs('logs')}>Logs</button>
+        <button type="button" role="tab" id="tab-arch" ${tabAttrs('arch')}>${renderWebviewIconSvg('graph')}<span>Arch &amp; Graph</span></button>
+        <button type="button" role="tab" id="tab-java" ${tabAttrs('java')}>${renderWebviewIconSvg('cpu')}<span>JVM</span></button>
+        <button type="button" role="tab" id="tab-magic" ${tabAttrs('magic')}>${renderWebviewIconSvg('sparkles')}<span>Spring Magic</span></button>
+        <button type="button" role="tab" id="tab-concurrency" ${tabAttrs('concurrency')}>${renderWebviewIconSvg('activity')}<span>Concurrency &amp; Runtime</span></button>
+        ${hasInterviewLab ? `<button type="button" role="tab" id="tab-interview" ${tabAttrs('interview')}>${renderWebviewIconSvg('book')}<span>Interview Lab</span></button>` : ''}
+        <button type="button" role="tab" id="tab-http" ${tabAttrs('http')}>${renderWebviewIconSvg('send')}<span>HTTP &amp; Burst</span></button>
+        <button type="button" role="tab" id="tab-logs" ${tabAttrs('logs')}>${renderWebviewIconSvg('terminal')}<span>Logs</span></button>
       </div>
 
       <div class="wb-actions" role="toolbar" focusgroup="toolbar wrap" aria-label="Workbench actions">
-        <button id="btn-toggle-logs-dock" type="button" aria-pressed="false" title="Dock or close Live Logs at the bottom while working in other tabs">Logs Dock</button>
-        <button id="btn-copy-ai" class="primary" type="button" title="Copy token-efficient summary of the active view for agent chat">Copy AI</button>
+        <button id="btn-toggle-logs-dock" type="button" aria-pressed="false" title="Dock or close Live Logs at the bottom while working in other tabs">${renderWebviewIconSvg('terminal')}<span>Logs Dock</span></button>
+        <button id="btn-copy-ai" class="primary" type="button" title="Copy token-efficient summary of the active view for agent chat">${renderWebviewIconSvg('copy')}<span>Copy AI</span></button>
         <span role="separator" aria-orientation="vertical"></span>
-        <button id="btn-maximize-wb" type="button" aria-label="Maximize or restore Workbench width" title="Toggle full-screen Workbench width">⤢</button>
-        <button id="btn-more-menu" type="button" popovertarget="wb-more-pop" aria-haspopup="menu" aria-expanded="false" aria-label="More workbench actions" title="More workbench actions">⋯</button>
+        <button id="btn-maximize-wb" type="button" aria-label="Maximize or restore Workbench width" title="Toggle full-screen Workbench width">${renderWebviewIconSvg('maximize')}</button>
+        <button id="btn-more-menu" type="button" popovertarget="wb-more-pop" aria-haspopup="menu" aria-expanded="false" aria-label="More workbench actions" title="More workbench actions">${renderWebviewIconSvg('more')}</button>
       </div>
 
       <div id="wb-more-pop" popover="auto" class="wb-menu-pop" role="menu" aria-label="More workbench actions">
-        <button id="btn-quick-http" type="button" role="menuitem">Quick HTTP Drawer</button>
-        <button id="btn-select-module" type="button" role="menuitem">Select Service / Module…</button>
-        <button id="btn-configure-features" type="button" role="menuitem">Feature Flags (Auto / Disable)…</button>
-        <button id="btn-refresh" type="button" role="menuitem">Refresh Workspace Index</button>
-        <button id="btn-pop-out" type="button" role="menuitem">Pop Out to New Window ↗</button>
+        <button id="btn-quick-http" type="button" role="menuitem">${renderWebviewIconSvg('send')}<span>Quick HTTP Drawer</span></button>
+        <button id="btn-select-module" type="button" role="menuitem">${renderWebviewIconSvg('package')}<span>Select Service / Module…</span></button>
+        <button id="btn-configure-features" type="button" role="menuitem">${renderWebviewIconSvg('sliders')}<span>Feature Flags (Auto / Disable)…</span></button>
+        <button id="btn-refresh" type="button" role="menuitem">${renderWebviewIconSvg('refresh')}<span>Refresh Workspace Index</span></button>
+        <button id="btn-pop-out" type="button" role="menuitem">${renderWebviewIconSvg('external')}<span>Pop Out to New Window</span></button>
       </div>
     </header>
 

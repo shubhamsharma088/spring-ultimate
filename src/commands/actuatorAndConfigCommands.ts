@@ -4,6 +4,7 @@ import { ActuatorNode, ActuatorTreeProvider } from '../actuator/actuatorTreeProv
 import { evictActuatorCache, setLiveLogLevel } from '../actuator/actuatorClient';
 import { FEATURE_CATALOG, FeatureFlagMode } from '../config/featureFlags';
 import { SpringDiagnosticsManager } from '../diagnostics/springDiagnostics';
+import { SpringRuntimeSessionManager } from '../runtime/springRuntimeManager';
 import { SpringWorkbenchPanel } from '../workbench/springWorkbenchPanel';
 import { validateHttpUrl } from '../utils/urlSecurity';
 import { confirmMutatingAction, confirmTargetUrlIfRemote } from '../utils/vscodeSecurity';
@@ -11,12 +12,13 @@ import { confirmMutatingAction, confirmTargetUrlIfRemote } from '../utils/vscode
 export interface ActuatorAndConfigDeps {
   context: vscode.ExtensionContext;
   index: SpringIndex;
+  runtime: SpringRuntimeSessionManager;
   actuatorTree: ActuatorTreeProvider;
   diagnosticsManager: SpringDiagnosticsManager;
 }
 
 export function registerActuatorAndConfigCommands(deps: ActuatorAndConfigDeps): vscode.Disposable[] {
-  const { context, index, actuatorTree, diagnosticsManager } = deps;
+  const { context, index, runtime, actuatorTree, diagnosticsManager } = deps;
 
   return [
     vscode.commands.registerCommand('springUltimate.setBaseUrl', async () => {
@@ -115,7 +117,7 @@ export function registerActuatorAndConfigCommands(deps: ActuatorAndConfigDeps): 
           'Select active Spring Maven/Gradle module (scopes port, Actuator URL, properties & Run)',
       });
       if (!chosen) return;
-      index.setActiveModuleDir(chosen.dir);
+      await runtime.switchToService(chosen.dir);
       diagnosticsManager.refresh();
       await actuatorTree.refresh();
       void vscode.window.showInformationMessage(

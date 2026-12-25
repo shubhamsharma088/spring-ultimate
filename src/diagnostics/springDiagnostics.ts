@@ -14,7 +14,9 @@ import { findScheduledCronSites } from '../navigation/springCronHelper';
 import { analyzeJpaQueries } from '../navigation/jpaQueryValidator';
 import {
   addRollbackForToTransactional,
+  buildMissingJavaImportEdit,
   convertSynchronizedBlockToReentrantLock,
+  detectPersistenceNamespace,
   disableOpenInViewOnLine,
   fixFiveFieldSpringCron,
   rewriteAnnotationToLazyFetch,
@@ -362,12 +364,15 @@ export class SpringDiagnosticsManager implements vscode.Disposable {
       }
     }
 
-    // SpEL #paramName mismatch + interview-grade static trap checks across Java files
+    // SpEL #paramName mismatch + interview-grade static trap checks across Java files (prefer open unsaved buffers)
+    const openDocsByPath = new Map(
+      vscode.workspace.textDocuments.map((d) => [d.uri.fsPath, d.getText()])
+    );
     const allScopesByType = new Map<string, ScopeBeanMeta>();
     for (const jf of this.index.getAllJavaFiles()) {
       let content: string;
       try {
-        content = fs.readFileSync(jf.uri.fsPath, 'utf8');
+        content = openDocsByPath.get(jf.uri.fsPath) ?? fs.readFileSync(jf.uri.fsPath, 'utf8');
       } catch {
         continue;
       }
@@ -543,6 +548,15 @@ export class SpringCodeActionProvider implements vscode.CodeActionProvider {
           act.isPreferred = true;
           act.edit = new vscode.WorkspaceEdit();
           act.edit.replace(document.uri, lineObj.range, rewritten);
+          const src = document.getText();
+          const impEdit = buildMissingJavaImportEdit(
+            src,
+            `${detectPersistenceNamespace(src)}.FetchType`,
+            document.languageId === 'kotlin'
+          );
+          if (impEdit) {
+            act.edit.insert(document.uri, new vscode.Position(impEdit.line, 0), impEdit.text);
+          }
           actions.push(act);
         }
       }
@@ -583,6 +597,14 @@ export class SpringCodeActionProvider implements vscode.CodeActionProvider {
             act.isPreferred = true;
             act.edit = new vscode.WorkspaceEdit();
             act.edit.replace(document.uri, lineObj.range, rewritten);
+            const impEdit = buildMissingJavaImportEdit(
+              document.getText(),
+              'org.springframework.beans.factory.ObjectProvider',
+              document.languageId === 'kotlin'
+            );
+            if (impEdit) {
+              act.edit.insert(document.uri, new vscode.Position(impEdit.line, 0), impEdit.text);
+            }
             actions.push(act);
           }
         }
@@ -641,6 +663,14 @@ export class SpringCodeActionProvider implements vscode.CodeActionProvider {
             );
             act.edit = new vscode.WorkspaceEdit();
             act.edit.replace(document.uri, blockRange, converted);
+            const impEdit = buildMissingJavaImportEdit(
+              document.getText(),
+              'java.util.concurrent.locks.ReentrantLock',
+              false
+            );
+            if (impEdit) {
+              act.edit.insert(document.uri, new vscode.Position(impEdit.line, 0), impEdit.text);
+            }
             actions.push(act);
           }
         }

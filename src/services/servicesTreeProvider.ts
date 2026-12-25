@@ -43,9 +43,10 @@ export class ServiceTreeNode extends vscode.TreeItem {
   }
 }
 
-export class ServicesTreeProvider implements vscode.TreeDataProvider<ServiceTreeNode> {
+export class ServicesTreeProvider implements vscode.TreeDataProvider<ServiceTreeNode>, vscode.Disposable {
   private readonly _onDidChangeTreeData = new vscode.EventEmitter<ServiceTreeNode | undefined | void>();
   public readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
+  private readonly disposables: vscode.Disposable[] = [];
 
   private readonly activeTerminals = new Map<string, vscode.Terminal>();
   private readonly expandState = new TreeExpandState('springUltimate.services.allExpanded', true);
@@ -54,13 +55,20 @@ export class ServicesTreeProvider implements vscode.TreeDataProvider<ServiceTree
     private readonly index: SpringIndex,
     private readonly runtime: SpringRuntimeSessionManager
   ) {
-    index.onDidChange(() => this._onDidChangeTreeData.fire());
-    runtime.onDidSessionChange(() => this._onDidChangeTreeData.fire());
-    vscode.window.onDidCloseTerminal((term) => {
-      for (const [k, v] of this.activeTerminals.entries()) {
-        if (v === term) this.activeTerminals.delete(k);
-      }
-    });
+    this.disposables.push(
+      index.onDidChange(() => this._onDidChangeTreeData.fire()),
+      runtime.onDidSessionChange(() => this._onDidChangeTreeData.fire()),
+      vscode.window.onDidCloseTerminal((term) => {
+        for (const [k, v] of this.activeTerminals.entries()) {
+          if (v === term) this.activeTerminals.delete(k);
+        }
+      })
+    );
+  }
+
+  public dispose(): void {
+    this.disposables.forEach((d) => d.dispose());
+    this._onDidChangeTreeData.dispose();
   }
 
   public refresh(): void {

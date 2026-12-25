@@ -15,6 +15,7 @@ import { ActuatorSnapshot, fetchActuatorSnapshot } from '../actuator/actuatorCli
 import {
   DiscoveredWorkspaceJvm,
   discoverWorkspaceSpringJvms,
+  getListeningPortForPid,
   getWorkspaceSessionPaths,
   isPathWithinWorkspace,
   LocalPortOwnershipResult,
@@ -22,6 +23,7 @@ import {
   verifyLocalPortOwnership,
   WorkspaceJvmIdentity,
 } from './workspaceJvmMatcher';
+import { isPathInModule, matchJvmToModule } from '../index/moduleScopeHelper';
 import { attachJvmLogTap, detachJvmLogTap, JvmLogTapHandle } from './jvmLogTap';
 import { resolveConfiguredLogFilePathAsync } from './logDiscovery';
 import { probeReachableLoki as probeLokiTarget } from './lokiClient';
@@ -258,6 +260,12 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
   private lastLokiNs = 0;
   private sessionLogPath: string | undefined;
   private sessionMetaPath: string | undefined;
+  private sessionModuleDir: string | undefined;
+  private preferredJvmPidOverride: string | undefined;
+  private readonly savedServiceBuffers = new Map<
+    string,
+    { logs: ParsedLogEntry[]; session: RuntimeSessionInfo }
+  >();
   private sessionLogBytes = 0;
   private sessionWriteQueue: Promise<void> = Promise.resolve();
 
@@ -290,10 +298,11 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     this.sessionMetaPath = paths.metaFile;
   }
 
-  public getWorkspaceIdentity(): WorkspaceJvmIdentity {
+  public getWorkspaceIdentity(ignoreActiveModule = false): WorkspaceJvmIdentity {
     const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
-    const activeMod = this.index.getActiveModuleDir();
-    // When a specific project/service module is selected, strictly scope JVM & port matching to that module
+    const activeMod = ignoreActiveModule ? undefined : this.index.getActiveModuleDir();
+    // When a specific project/service module is selected, scope primary roots to that module
+    // while keeping parentWorkspaceRoots so `mvn -pl <mod> spring-boot:run` from repo root still verifies cleanly.
     const roots = activeMod ? [activeMod] : workspaceRoots;
     const apps = this.index.getSpringBootApps();
     const appNames = new Set<string>();
@@ -308,6 +317,8 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     }
     return {
       workspaceRoots: roots,
+      parentWorkspaceRoots: activeMod ? workspaceRoots : undefined,
+      actuatorUrl: this.index.getActuatorBaseUrl(),
       appFqns: apps.map((a) => a.fqn).filter(Boolean),
       appClassNames: apps.map((a) => a.className).filter(Boolean),
       appNames: [...appNames],
@@ -385,9 +396,87 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
   }
 
   public getPreferredPid(): string | undefined {
+    if (this.preferredJvmPidOverride) return this.preferredJvmPidOverride;
     if (!this.session.pid) return undefined;
     if (this.session.status === 'stopped' || this.session.status === 'failed') return undefined;
+    const activeMod = this.index.getActiveModuleDir();
+    if (activeMod && this.sessionModuleDir && !isPathInModule(this.sessionModuleDir, activeMod)) {
+      return undefined;
+    }
     return String(this.session.pid);
+  }
+
+  /**
+   * Switches active inspection (Logs, Live Actuator, JVM Inspector, Memory, Threads)
+   * to a specific project/module and/or running JVM PID while preserving each service's buffered logs.
+   */
+  public async switchToService(moduleDir?: string, targetPid?: string): Promise<void> {
+    const nextMod = moduleDir || undefined;
+    this.preferredJvmPidOverride = targetPid?.trim() || undefined;
+
+    if (this.index.getActiveModuleDir() !== nextMod) {
+      this.index.setActiveModuleDir(nextMod);
+    }
+
+    const samePid = Boolean(targetPid && this.session.pid && String(this.session.pid) === targetPid);
+    const sameMod = Boolean(!targetPid && nextMod && this.sessionModuleDir && isPathInModule(this.sessionModuleDir, nextMod));
+    if (!samePid && !sameMod) {
+      const prevKey =
+        this.sessionModuleDir || (this.session.pid ? `pid:${this.session.pid}` : undefined);
+      if (prevKey && this.logEntries.length > 0) {
+        this.savedServiceBuffers.set(prevKey, {
+          logs: [...this.logEntries],
+          session: { ...this.session },
+        });
+      }
+
+      this.stopAllStreams();
+      this.resetLogsInternal();
+      this.sessionModuleDir = nextMod;
+
+      const nextKey = nextMod || (targetPid ? `pid:${targetPid}` : undefined);
+      const restored = nextKey ? this.savedServiceBuffers.get(nextKey) : undefined;
+      if (restored) {
+        this.logEntries = [...restored.logs];
+        this.session = {
+          ...restored.session,
+          sessionId: ++this.sessionSeq,
+          attached: false,
+          pid: targetPid ? Number(targetPid) : restored.session.pid,
+          logCount: this.logEntries.length,
+        };
+        if (this.logEntries.length > 0) {
+          this._onDidIngestLogs.fire({ added: [...this.logEntries] });
+        }
+      } else {
+        this.session = {
+          sessionId: ++this.sessionSeq,
+          attached: false,
+          source: 'idle',
+          sourceLabel: 'Idle',
+          detail: nextMod
+            ? `Scoped to ${this.index.getActiveModuleLabel() || path.basename(nextMod)} — probing running JVM…`
+            : 'Probing workspace JVMs…',
+          status: 'idle',
+          pid: targetPid ? Number(targetPid) : undefined,
+          canStopProcess: false,
+          canDetach: false,
+          logCount: 0,
+          errorCount: 0,
+          warnCount: 0,
+        };
+      }
+      this.emitSessionChange();
+    }
+
+    if (targetPid) {
+      const livePort = await getListeningPortForPid(targetPid);
+      if (livePort) {
+        this.index.setDetectedBaseUrl(`http://localhost:${livePort}`);
+      }
+    }
+
+    await this.detectAndAttachIfRunning(targetPid);
   }
 
   public isRunningOrStarting(): boolean {
@@ -1276,14 +1365,21 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
    * Never attaches to unrelated Spring Boot apps started in other windows or directories!
    * When attaching without Loki or logging.file.name, automatically enables the Live JVM Log Tap.
    */
-  public async detectAndAttachIfRunning(): Promise<{
+  public async detectAndAttachIfRunning(preferredPid?: string): Promise<{
     attached: boolean;
     alreadyAttached?: boolean;
     foreignAppWarning?: string;
     session: RuntimeSessionInfo;
   }> {
-    // 1. Already attached to a live terminal, sidebar, or debug session in this window
+    const effectivePid = preferredPid ?? this.getPreferredPid();
+    const activeMod = this.index.getActiveModuleDir();
+    const matchesActiveScope =
+      (!preferredPid || String(this.session.pid ?? '') === preferredPid) &&
+      (!activeMod || !this.sessionModuleDir || isPathInModule(this.sessionModuleDir, activeMod));
+
+    // 1. Already attached to a live terminal, sidebar, or debug session matching this target
     if (
+      matchesActiveScope &&
       this.session.attached &&
       this.isRunningOrStarting() &&
       (this.session.source === 'sidebar' ||
@@ -1294,13 +1390,25 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
       return { attached: true, alreadyAttached: true, session: this.getSession() };
     }
 
-    // 2. Actively probe ONLY workspace-verified JVMs and verify localhost port ownership before touching Actuator/HTTP
+    // 2. Discover workspace-verified JVMs first so we can resolve the chosen JVM's live listening port
+    const jvms = await discoverWorkspaceSpringJvms(this.getWorkspaceIdentity(), effectivePid);
+    const matchedJvm = (effectivePid ? jvms.find((j) => j.pid === effectivePid) : undefined) ?? jvms[0];
+    if (matchedJvm) {
+      const livePort = await getListeningPortForPid(matchedJvm.pid);
+      if (livePort) {
+        const currentDetected = this.index.getDetectedBaseUrl();
+        const desiredUrl = `http://localhost:${livePort}`;
+        if (!currentDetected || preferredPid || currentDetected !== desiredUrl) {
+          this.index.setDetectedBaseUrl(desiredUrl);
+        }
+      }
+    }
+
     const baseUrl = this.index.getBaseUrl();
     const actuatorUrl = this.index.getActuatorBaseUrl();
     const auth = this.index.getActuatorAuthHeader();
 
-    const [jvms, basePortCheck, actuatorPortCheck] = await Promise.all([
-      this.discoverLocalSpringJvms(),
+    const [basePortCheck, actuatorPortCheck] = await Promise.all([
       this.verifyTargetBelongsToWorkspace(baseUrl),
       actuatorUrl !== baseUrl
         ? this.verifyTargetBelongsToWorkspace(actuatorUrl)
@@ -1343,8 +1451,8 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
       return { attached: false, foreignAppWarning: foreignWarning, session: this.getSession() };
     }
 
-    // If we were already attached to a live workspace stream and app is still up, keep it
-    if (this.session.attached && this.isRunningOrStarting()) {
+    // If we were already attached to a live workspace stream matching this scope (and not telemetry-only), keep it
+    if (matchesActiveScope && this.session.attached && this.isRunningOrStarting() && !this.session.telemetryOnly) {
       this._onDidAppBecomeReady.fire(this.getSession());
       return { attached: true, alreadyAttached: true, session: this.getSession() };
     }
@@ -1355,12 +1463,15 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
       this.index.setActiveProfile(envProfile);
     }
 
-    const matchedJvm = jvms[0];
     const detectedPid = matchedJvm
       ? Number(matchedJvm.pid)
       : basePortCheck.portCheck.listeningPid
         ? Number(basePortCheck.portCheck.listeningPid)
         : undefined;
+
+    this.sessionModuleDir =
+      this.index.getActiveModuleDir() ??
+      (matchedJvm ? matchJvmToModule(matchedJvm, this.index.getAvailableModules())?.dir : undefined);
 
     await this.attachBestLogSourceForWorkspaceApp({
       snap,
@@ -1552,14 +1663,18 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     }> = [];
 
     const actuatorUrl = this.index.getActuatorBaseUrl();
-    const baseUrl = this.index.getBaseUrl();
 
-    // 1. Discover ONLY THIS workspace's Spring JVMs + verify Actuator ownership + Loki in parallel
-    const [jvms, portCheck, loki] = await Promise.all([
+    // 1. Discover ONLY THIS workspace's Spring JVMs + verify Actuator ownership + Loki in parallel.
+    // When scoped to a module with no running JVM, also surface other running JVMs from the same workspace so the user can attach & switch.
+    const [scopedJvms, allWorkspaceJvms, portCheck, loki] = await Promise.all([
       this.discoverLocalSpringJvms(),
+      this.index.getActiveModuleDir()
+        ? discoverWorkspaceSpringJvms(this.getWorkspaceIdentity(true), this.getPreferredPid())
+        : Promise.resolve<DiscoveredWorkspaceJvm[]>([]),
       this.verifyTargetBelongsToWorkspace(actuatorUrl),
       this.probeReachableLoki(),
     ]);
+    const jvms = scopedJvms.length > 0 ? scopedJvms : allWorkspaceJvms;
 
     let snap = portCheck.ok
       ? await fetchActuatorSnapshot(actuatorUrl, this.index.getActuatorAuthHeader())
@@ -1599,12 +1714,40 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
         description: streamHint,
         detail: `${jvm.cmd || `PID ${jvm.pid}`} • matched via ${jvm.matchReason}`,
         action: async () => {
+          this.preferredJvmPidOverride = jvm.pid;
+          const matchedMod = matchJvmToModule(jvm, this.index.getAvailableModules());
+          if (matchedMod && this.index.getActiveModuleDir() && !isPathInModule(matchedMod.dir, this.index.getActiveModuleDir())) {
+            this.index.setActiveModuleDir(matchedMod.dir);
+          }
+          this.sessionModuleDir = this.index.getActiveModuleDir() ?? matchedMod?.dir;
+
+          const livePort = await getListeningPortForPid(jvm.pid);
+          if (livePort) {
+            this.index.setDetectedBaseUrl(`http://localhost:${livePort}`);
+          }
+
+          const targetBaseUrl = this.index.getBaseUrl();
+          const targetActuatorUrl = this.index.getActuatorBaseUrl();
+          let targetSnap = snap;
+          if (targetActuatorUrl !== actuatorUrl || !targetSnap.online) {
+            const targetPortCheck = await this.verifyTargetBelongsToWorkspace(targetActuatorUrl);
+            if (targetPortCheck.ok) {
+              const fetched = await fetchActuatorSnapshot(targetActuatorUrl, this.index.getActuatorAuthHeader());
+              if (fetched.online) {
+                const actOk = await this.verifyTargetBelongsToWorkspace(targetActuatorUrl, fetched);
+                targetSnap = actOk.ok
+                  ? fetched
+                  : { online: false, baseUrl: targetActuatorUrl, fetchedAt: fetched.fetchedAt, availableEndpoints: [], env: undefined };
+              }
+            }
+          }
+
           await this.attachBestLogSourceForWorkspaceApp({
-            snap,
+            snap: targetSnap,
             matchedJvm: jvm,
             detectedPid: Number(jvm.pid),
-            actuatorUrl,
-            baseUrl,
+            actuatorUrl: targetActuatorUrl,
+            baseUrl: targetBaseUrl,
           });
         },
       });

@@ -486,9 +486,12 @@ describe('JVM panel webview DOM regressions', () => {
     expect(overviewText).toContain('JVM ONLINE');
     expect(overviewText).toContain('PID 4242');
     expect(overviewText).toContain('JDK 25.0.5');
-    expect(overviewText).toContain('JAVA HEAP (G1GC)');
+    expect(overviewText).toContain('Heap Memory');
+    expect(overviewText).toContain('180 / 1024 MB');
     expect(overviewText).toContain('Active VM Flags: 3');
     expect(overviewText).toContain('-Xmx1g');
+    // Overview must not duplicate the full 3-tier memory architecture blueprint owned by Heap, GC & Native Memory
+    expect(overviewText).not.toContain('JAVA HEAP (G1GC)');
 
     // Switch to Heap, GC & Native Memory sub-tab
     const subBar = byId.get('java-sub-bar')!;
@@ -497,6 +500,7 @@ describe('JVM panel webview DOM regressions', () => {
     memBtn!.click();
 
     const memText = javaBody.collectText();
+    expect(memText).toContain('JAVA HEAP (G1GC)');
     expect(memText).toContain('Native Memory Tracking');
     expect(memText).toContain('Java Heap');
     expect(memText).toContain('NIO Direct & Mapped Buffer Pools');

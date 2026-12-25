@@ -96,6 +96,28 @@
       z-index: 5;
     }
 
+    .wb-ico {
+      width: 14px;
+      height: 14px;
+      flex: none;
+      display: inline-block;
+      vertical-align: -2px;
+      opacity: 0.88;
+      pointer-events: none;
+    }
+
+    .wb-tablist [role="tab"],
+    .wb-actions button,
+    .wb-menu-pop [role="menuitem"],
+    .pill,
+    .sub-pills button,
+    .logs-bar button,
+    .log-empty-card button {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
     .wb-brand {
       display: flex;
       align-items: center;

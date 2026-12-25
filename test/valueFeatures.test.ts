@@ -14,7 +14,9 @@ import {
 } from '../src/endpoints/endpointExporter';
 import {
   addRollbackForToTransactional,
+  buildMissingJavaImportEdit,
   convertSynchronizedBlockToReentrantLock,
+  detectPersistenceNamespace,
   disableOpenInViewOnLine,
   fixFiveFieldSpringCron,
   rewriteAnnotationToLazyFetch,
@@ -23,7 +25,7 @@ import {
 import { diffThreadDumpSnapshots } from '../src/actuator/threadDiff';
 import { parseActuatorStartupPayload } from '../src/actuator/startupInspector';
 import { parseClassLoaderStatsOutput, parseHeapInfoOutput } from '../src/actuator/jvmInspector';
-import { parsePropertiesConfig } from '../src/index/yamlParser';
+import { parsePropertiesConfig, toCanonicalSpringPropertyKey } from '../src/index/yamlParser';
 import {
   evaluateSpringBootVersion,
   FALLBACK_SPRING_BOOT_GENERATIONS,
@@ -33,8 +35,19 @@ import { DEFAULT_FEATURE_FLAGS, isFeatureEnabledByConfig } from '../src/config/f
 import {
   buildAvailableProjectModules,
   isPathInModule,
+  matchJvmToModule,
   selectModuleScopedBuildFiles,
 } from '../src/index/moduleScopeHelper';
+import {
+  parseWindowsNetstatListeningPid,
+  parseWindowsNetstatPortsForPid,
+} from '../src/runtime/workspaceJvmMatcher';
+import { clearMcpScanCache } from '../src/mcp/mcpWorkspaceScanner';
+import { renderWebviewIconSvg, WEBVIEW_ICON_PATHS, WebviewIconName } from '../src/workbench/webviewIcons';
+import { clearResolvedToolCache, resolveJdkTool } from '../src/utils/exec';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 describe('springCronHelper', () => {
   const fixedNow = new Date('2026-01-05T08:00:00Z'); // Monday 08:00:00 UTC
@@ -637,5 +650,122 @@ public interface LegacyRepo extends JpaRepository<Order, Long> {
       ['order-service', '8081'],
       ['payment-service', '8082'],
     ]);
+
+    expect(
+      matchJvmToModule({ cwd: '/ws/payment-service', cmd: 'com.acme.PaymentApp' }, mods)?.name
+    ).toBe('payment-service');
+    expect(
+      matchJvmToModule({ cwd: '/ws', cmd: 'com.acme.OrderApp --server.port=8081' }, mods)?.name
+    ).toBe('order-service');
+  });
+
+  it('parses Windows netstat -ano -p tcp output for port ownership and PID port discovery', () => {
+    const netstatOut = [
+      'Active Connections',
+      '  Proto  Local Address          Foreign Address        State           PID',
+      '  TCP    0.0.0.0:8081           0.0.0.0:0              LISTENING       4512',
+      '  TCP    [::]:8082              [::]:0                 LISTENING       9020',
+      '  TCP    127.0.0.1:54321        127.0.0.1:8081         ESTABLISHED     4512',
+      '  TCP    127.0.0.1:9001         0.0.0.0:0              LISTENING       4512',
+    ].join('\r\n');
+
+    expect(parseWindowsNetstatListeningPid(netstatOut, 8081)).toBe('4512');
+    expect(parseWindowsNetstatListeningPid(netstatOut, 8082)).toBe('9020');
+    expect(parseWindowsNetstatListeningPid(netstatOut, 8080)).toBeUndefined();
+    expect(parseWindowsNetstatPortsForPid(netstatOut, '4512')).toEqual([8081, 9001]);
+  });
+
+  it('normalizes Spring Boot relaxed binding property keys across kebab, camel, snake, and ENV forms', () => {
+    const expected = 'spring.datasource.hikari.maximumpoolsize';
+    expect(toCanonicalSpringPropertyKey('spring.datasource.hikari.maximum-pool-size')).toBe(expected);
+    expect(toCanonicalSpringPropertyKey('spring.datasource.hikari.maximumPoolSize')).toBe(expected);
+    expect(toCanonicalSpringPropertyKey('spring.datasource.hikari.maximum_pool_size')).toBe(expected);
+    expect(toCanonicalSpringPropertyKey('SERVER_PORT')).toBe('server.port');
+  });
+
+  it('parses Kotlin Spring Security DSL authorize(...) rules accurately', () => {
+    const kotlinSec = `
+@Configuration
+class SecurityConfig {
+  @Bean
+  fun filterChain(http: HttpSecurity): SecurityFilterChain {
+    http {
+      authorizeHttpRequests {
+        authorize("/api/public/**", permitAll)
+        authorize(HttpMethod.POST, "/api/admin/**", hasRole("ADMIN"))
+        authorize(anyRequest, authenticated)
+      }
+    }
+    return http.build()
+  }
+}
+`;
+    const rules = parseSecurityMatcherRules(kotlinSec, 'SecurityConfig', 'file:///SecurityConfig.kt');
+    expect(rules).toHaveLength(3);
+    expect(rules[0]).toMatchObject({ patterns: ['/api/public/**'], access: 'PUBLIC' });
+    expect(rules[1]).toMatchObject({ httpMethod: 'POST', patterns: ['/api/admin/**'], access: 'ROLE' });
+    expect(rules[2]).toMatchObject({ isAnyRequest: true, access: 'AUTHENTICATED' });
+  });
+
+  it('generates jakarta/javax-aware auto-import edits without duplicating existing or wildcard imports', () => {
+    const boot3Src = [
+      'package com.acme;',
+      'import jakarta.persistence.Entity;',
+      'import jakarta.persistence.ManyToOne;',
+      '@Entity class Order {}',
+    ].join('\n');
+    expect(detectPersistenceNamespace(boot3Src)).toBe('jakarta.persistence');
+    expect(buildMissingJavaImportEdit(boot3Src, 'jakarta.persistence.FetchType')).toEqual({
+      line: 3,
+      text: 'import jakarta.persistence.FetchType;\n',
+    });
+    expect(buildMissingJavaImportEdit(boot3Src, 'jakarta.persistence.Entity')).toBeUndefined();
+
+    const boot2Src = [
+      'package com.acme;',
+      'import javax.persistence.*;',
+      '@Entity class Order {}',
+    ].join('\n');
+    expect(detectPersistenceNamespace(boot2Src)).toBe('javax.persistence');
+    expect(buildMissingJavaImportEdit(boot2Src, 'javax.persistence.FetchType')).toBeUndefined();
+    expect(
+      buildMissingJavaImportEdit('package com.acme\nclass Svc', 'org.springframework.beans.factory.ObjectProvider', true)
+    ).toEqual({
+      line: 1,
+      text: '\nimport org.springframework.beans.factory.ObjectProvider\n',
+    });
+  });
+
+  it('resolves javac and jar via JAVA_HOME alongside jcmd, and renders safe theme-aware SVG icons', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-jdk-tools-'));
+    const binDir = path.join(tmpDir, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    const ext = process.platform === 'win32' ? '.exe' : '';
+    fs.writeFileSync(path.join(binDir, `javac${ext}`), '');
+    fs.writeFileSync(path.join(binDir, `jar${ext}`), '');
+    const origPath = process.env.PATH;
+    const origJavaHome = process.env.JAVA_HOME;
+    try {
+      process.env.PATH = '/nonexistent';
+      process.env.JAVA_HOME = tmpDir;
+      clearResolvedToolCache();
+      expect(resolveJdkTool('javac')).toBe(path.join(binDir, `javac${ext}`));
+      expect(resolveJdkTool('jar')).toBe(path.join(binDir, `jar${ext}`));
+    } finally {
+      process.env.PATH = origPath;
+      if (origJavaHome === undefined) delete process.env.JAVA_HOME;
+      else process.env.JAVA_HOME = origJavaHome;
+      clearResolvedToolCache();
+      clearMcpScanCache();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    for (const name of Object.keys(WEBVIEW_ICON_PATHS) as WebviewIconName[]) {
+      const svg = renderWebviewIconSvg(name);
+      expect(svg).toContain('viewBox="0 0 16 16"');
+      expect(svg).toContain('stroke="currentColor"');
+      expect(svg).toContain('aria-hidden="true"');
+      expect(svg).not.toContain('<script');
+    }
   });
 });

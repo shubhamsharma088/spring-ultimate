@@ -113,16 +113,22 @@ function compactUniquePath(node: PropTrieNode): { label: string; target: PropTri
   return { label, target: cur };
 }
 
-export class PropertiesTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
+export class PropertiesTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem>, vscode.Disposable {
   private readonly _onDidChangeTreeData = new vscode.EventEmitter<vscode.TreeItem | undefined | void>();
   public readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
+  private readonly indexSub: vscode.Disposable;
 
   private searchQuery = '';
   private filterMode: PropertyFilterMode = 'all';
   private readonly expandState = new TreeExpandState('springUltimate.properties.allExpanded', false);
 
   constructor(private readonly index: SpringIndex) {
-    index.onDidChange(() => this._onDidChangeTreeData.fire());
+    this.indexSub = index.onDidChange(() => this._onDidChangeTreeData.fire());
+  }
+
+  public dispose(): void {
+    this.indexSub.dispose();
+    this._onDidChangeTreeData.dispose();
   }
 
   public getSearchQuery(): string {

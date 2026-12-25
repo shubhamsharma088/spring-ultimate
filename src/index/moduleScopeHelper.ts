@@ -107,3 +107,36 @@ export function buildAvailableProjectModules(
     .map(([, mod]) => mod)
     .sort((a, b) => a.name.localeCompare(b.name));
 }
+
+/**
+ * Matches a discovered workspace JVM (via its working directory or launch command)
+ * to the most specific project/service module in a multi-project workspace.
+ */
+export function matchJvmToModule(
+  jvm: { cwd?: string; cmd?: string },
+  modules: WorkspaceProjectModule[]
+): WorkspaceProjectModule | undefined {
+  if (modules.length === 0) return undefined;
+
+  if (jvm.cwd) {
+    const byCwd = modules
+      .filter((m) => isPathInModule(jvm.cwd, m.dir))
+      .sort((a, b) => b.dir.length - a.dir.length);
+    if (byCwd.length > 0) return byCwd[0];
+  }
+
+  const cmdLower = (jvm.cmd || '').toLowerCase();
+  if (cmdLower) {
+    const byClass = modules.find((m) => m.appClass && cmdLower.includes(m.appClass.toLowerCase()));
+    if (byClass) return byClass;
+    const byName = modules.find(
+      (m) =>
+        (m.appName && m.appName.length >= 3 && cmdLower.includes(m.appName.toLowerCase())) ||
+        (m.name.length >= 3 && cmdLower.includes(m.name.toLowerCase()))
+    );
+    if (byName) return byName;
+  }
+
+  return undefined;
+}
+

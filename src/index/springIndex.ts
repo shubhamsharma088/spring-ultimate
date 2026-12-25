@@ -19,6 +19,7 @@ import {
   PropertyPlaceholderRef,
   resolvePlaceholders,
   SpringPropertyDef,
+  toCanonicalSpringPropertyKey,
 } from './yamlParser';
 import {
   ContextBoundaryDef,
@@ -174,6 +175,7 @@ export class SpringIndex implements vscode.Disposable {
     | undefined;
   private cachedAllProperties: SpringPropertyDef[] | undefined;
   private cachedPropsByKey: Map<string, SpringPropertyDef[]> | undefined;
+  private cachedPropsByCanonicalKey: Map<string, SpringPropertyDef[]> | undefined;
   private cachedMetadata: SpringPropertyMetadata[] | undefined;
   private cachedMetadataMap: Map<string, SpringPropertyMetadata> | undefined;
   private cachedUiFlows: Array<{ call: UiApiCall; matchedEndpoint?: SpringEndpoint }> | undefined;
@@ -208,6 +210,7 @@ export class SpringIndex implements vscode.Disposable {
     this.cachedGraph = undefined;
     this.cachedAllProperties = undefined;
     this.cachedPropsByKey = undefined;
+    this.cachedPropsByCanonicalKey = undefined;
     this.cachedMetadata = undefined;
     this.cachedMetadataMap = undefined;
     this.cachedUiFlows = undefined;
@@ -2419,6 +2422,7 @@ export class SpringIndex implements vscode.Disposable {
     if (this.cachedAllProperties) return this.cachedAllProperties;
     const all: SpringPropertyDef[] = [];
     const byKey = new Map<string, SpringPropertyDef[]>();
+    const byCanonical = new Map<string, SpringPropertyDef[]>();
     for (const cfg of this.configFiles.values()) {
       for (const p of cfg.properties) {
         if (!isPathInModule(p.uri.fsPath, this.activeModuleDir)) continue;
@@ -2429,10 +2433,21 @@ export class SpringIndex implements vscode.Disposable {
           byKey.set(p.key, list);
         }
         list.push(p);
+
+        const canon = toCanonicalSpringPropertyKey(p.key);
+        if (canon) {
+          let cList = byCanonical.get(canon);
+          if (!cList) {
+            cList = [];
+            byCanonical.set(canon, cList);
+          }
+          cList.push(p);
+        }
       }
     }
     this.cachedAllProperties = all;
     this.cachedPropsByKey = byKey;
+    this.cachedPropsByCanonicalKey = byCanonical;
     return all;
   }
 
@@ -2450,7 +2465,10 @@ export class SpringIndex implements vscode.Disposable {
 
   public getPropertyDefinitions(key: string): SpringPropertyDef[] {
     if (!this.cachedPropsByKey) this.getAllProperties();
-    return this.cachedPropsByKey?.get(key) ?? [];
+    const exact = this.cachedPropsByKey?.get(key);
+    if (exact && exact.length > 0) return exact;
+    const canon = toCanonicalSpringPropertyKey(key);
+    return (canon ? this.cachedPropsByCanonicalKey?.get(canon) : undefined) ?? [];
   }
 
   public getPropertiesByPrefix(prefix: string): SpringPropertyDef[] {

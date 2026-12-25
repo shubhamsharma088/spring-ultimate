@@ -3,7 +3,11 @@ import * as os from 'os';
 import * as path from 'path';
 import { fetchMetricDetail, fetchThreadDump } from './actuatorClient';
 import { execFileAsync } from '../utils/exec';
-import { discoverWorkspaceSpringJvms, WorkspaceJvmIdentity } from '../runtime/workspaceJvmMatcher';
+import {
+  describeMissingLocalJvmError,
+  discoverWorkspaceSpringJvms,
+  WorkspaceJvmIdentity,
+} from '../runtime/workspaceJvmMatcher';
 
 export type ThreadActivityKind =
   | 'active-cpu'
@@ -804,9 +808,33 @@ export async function captureThreadDumpToTempFile(opts: {
   }
 
   try {
-    const rawText = await execFileAsync('jcmd', [found.pid, 'Thread.print', '-l'], 7000);
-    const dumpFilePath = writeTempDumpFile(`threaddump-${appSlug}-pid${found.pid}`, 'txt', rawText);
+    const rawText = await execFileAsync('jcmd', [found.pid, 'Thread.print', '-l'], {
+      timeoutMs: 15000,
+      maxBuffer: 24 * 1024 * 1024,
+    });
     const normalized = parseJcmdThreadPrint(rawText);
+    if (normalized.length === 0) {
+      const snippet = rawText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(0, 3)
+        .join(' — ');
+      return {
+        online: false,
+        fetchedAt,
+        error: snippet
+          ? `jcmd Thread.print returned no threads for PID ${found.pid}: ${snippet}`
+          : `jcmd Thread.print returned empty output for PID ${found.pid}.`,
+        totalThreads: 0,
+        stateTotals: {},
+        pools: [],
+        contention: [],
+        deadlocks: [],
+        metrics: {},
+      };
+    }
+    const dumpFilePath = writeTempDumpFile(`threaddump-${appSlug}-pid${found.pid}`, 'txt', rawText);
     return buildRadarFromNormalizedThreads(normalized, {
       fetchedAt,
       source: 'jcmd',
@@ -926,11 +954,12 @@ async function findLocalSpringPid(
   if (workspaceIdentity && workspaceIdentity.workspaceRoots.length > 0) {
     const jvms = await discoverWorkspaceSpringJvms(workspaceIdentity, preferredPid);
     if (jvms.length > 0) {
-      return { ok: true, pid: jvms[0].pid, cmd: jvms[0].cmd };
+      const picked = (preferredPid ? jvms.find((j) => j.pid === preferredPid) : undefined) ?? jvms[0];
+      return { ok: true, pid: picked.pid, cmd: picked.cmd };
     }
     return {
       ok: false,
-      error: 'No running Spring Boot JVM found for this workspace window (other Spring Boot apps started elsewhere are intentionally ignored).',
+      error: await describeMissingLocalJvmError(workspaceIdentity, 'local jcmd thread/JFR diagnostics'),
     };
   }
 
@@ -1012,7 +1041,10 @@ export async function captureJcmdVirtualThreadDump(
   const tmpFile = path.join(TEMP_DUMPS_DIR, `vtdump-pid${chosen.pid}-${formatTimestampForFile()}.json`);
 
   try {
-    await execFileAsync('jcmd', [chosen.pid, 'Thread.dump_to_file', '-format=json', '-overwrite', tmpFile], 6000);
+    await execFileAsync('jcmd', [chosen.pid, 'Thread.dump_to_file', '-format=json', '-overwrite', tmpFile], {
+      timeoutMs: 15000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
     const raw = fs.readFileSync(tmpFile, 'utf8');
     pruneOldTempDumps();
     const parsed = JSON.parse(raw) as {
@@ -1135,7 +1167,7 @@ export async function captureJfrPinningTrace(
     const jsonOut = await execFileAsync(
       'jfr',
       ['print', '--json', '--events', 'jdk.VirtualThreadPinned,jdk.JavaMonitorEnter', tmpJfr],
-      10000
+      { timeoutMs: 15000, maxBuffer: 32 * 1024 * 1024 }
     );
     const parsed = JSON.parse(jsonOut) as {
       recording?: {

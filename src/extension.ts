@@ -44,6 +44,7 @@ import {
 import { SpringBootVersionChecker } from './diagnostics/springVersionChecker';
 import { ServicesTreeProvider, ServiceTreeNode } from './services/servicesTreeProvider';
 import { SpringRuntimeSessionManager, RuntimeSessionInfo } from './runtime/springRuntimeManager';
+import { cleanupStaleLogTaps } from './runtime/jvmLogTap';
 import { SpringWorkbenchPanel } from './workbench/springWorkbenchPanel';
 import { logger, LogSeverity } from './utils/logger';
 import { VisualizerTab } from './workbench/workbenchTypes';
@@ -108,6 +109,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   logger.init(outputChannel, readLogLevel());
   logger.info('extension', 'Activating Spring Ultimate');
+  cleanupStaleLogTaps();
   void vscode.commands.executeCommand('setContext', 'springUltimate.hasInterviewLab', INTERVIEW_ENABLED);
   context.subscriptions.push(
     outputChannel,
@@ -222,6 +224,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     tooltipStore,
     ...registerTooltipCommands(tooltipStore),
     actuatorTree,
+    endpointsTree,
+    servicesTree,
+    beansTree,
+    javaExplorerTree,
+    propertiesTree,
+    codeLensProvider,
     gutterDecorator,
     modulithDecorationProvider,
     diagnosticsManager,
@@ -346,7 +354,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       );
     }),
 
-    ...registerActuatorAndConfigCommands({ context, index, actuatorTree, diagnosticsManager }),
+    ...registerActuatorAndConfigCommands({ context, index, runtime, actuatorTree, diagnosticsManager }),
     ...registerNavigationCommands({ index, beansTree, propertiesTree }),
     ...registerMcpConfigCommands(context),
 

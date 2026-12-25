@@ -466,3 +466,32 @@ export async function detachJvmLogTap(handle: JvmLogTapHandle | undefined): Prom
     // ignore
   }
 }
+
+/**
+ * Sweeps orphaned `spring-ultimate-logtap-*.log` files older than `maxAgeMs`
+ * left behind if a previous VS Code session or JVM exited abruptly.
+ */
+export function cleanupStaleLogTaps(maxAgeMs = 24 * 60 * 60 * 1000): number {
+  const tapDir = path.join(os.tmpdir(), 'spring-ultimate-logtaps');
+  let removed = 0;
+  try {
+    if (!fs.existsSync(tapDir)) return 0;
+    const cutoff = Date.now() - maxAgeMs;
+    for (const name of fs.readdirSync(tapDir)) {
+      if (!name.startsWith('spring-ultimate-logtap-')) continue;
+      const full = path.join(tapDir, name);
+      try {
+        const st = fs.statSync(full);
+        if (st.mtimeMs < cutoff) {
+          fs.unlinkSync(full);
+          removed++;
+        }
+      } catch {
+        // ignore individual file errors
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return removed;
+}

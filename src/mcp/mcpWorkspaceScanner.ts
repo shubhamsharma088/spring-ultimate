@@ -8,8 +8,23 @@ import {
   parseYamlConfig,
   resolvePlaceholders,
   SpringPropertyDef,
+  toCanonicalSpringPropertyKey,
 } from '../index/yamlParser';
 import { WorkspaceJvmIdentity } from '../runtime/workspaceJvmMatcher';
+
+const fileParseCache = new Map<string, { mtimeMs: number; parsed: ParsedJavaFile }>();
+const cfgParseCache = new Map<string, { mtimeMs: number; props: SpringPropertyDef[] }>();
+const workspaceScanCache = new Map<
+  string,
+  { scannedAt: number; result: ReturnType<typeof computeWorkspaceScan> }
+>();
+const WORKSPACE_SCAN_TTL_MS = 2000;
+
+export function clearMcpScanCache(): void {
+  fileParseCache.clear();
+  cfgParseCache.clear();
+  workspaceScanCache.clear();
+}
 
 export const MCP_IGNORE_DIRS = new Set([
   'node_modules',
@@ -53,7 +68,7 @@ export function walkFiles(
   return out;
 }
 
-export function scanWorkspace(workspaceRoot: string) {
+function computeWorkspaceScan(workspaceRoot: string) {
   const sourcePaths = walkFiles(workspaceRoot, (p) => p.endsWith('.java') || p.endsWith('.kt'));
   const cfgPaths = walkFiles(workspaceRoot, (p) =>
     /(?:^|[/\\])(?:application|bootstrap)(?:-[^/\\]+)?\.(?:ya?ml|properties)$/i.test(p)
@@ -62,10 +77,16 @@ export function scanWorkspace(workspaceRoot: string) {
   const javaFiles: ParsedJavaFile[] = [];
   for (const p of sourcePaths) {
     try {
+      const mtimeMs = fs.statSync(p).mtimeMs;
+      const hit = fileParseCache.get(p);
+      if (hit && hit.mtimeMs === mtimeMs) {
+        javaFiles.push(hit.parsed);
+        continue;
+      }
       const content = fs.readFileSync(p, 'utf8');
-      javaFiles.push(
-        p.endsWith('.kt') ? parseKotlinFile(fakeUri(p), content) : parseJavaFile(fakeUri(p), content)
-      );
+      const parsed = p.endsWith('.kt') ? parseKotlinFile(fakeUri(p), content) : parseJavaFile(fakeUri(p), content);
+      fileParseCache.set(p, { mtimeMs, parsed });
+      javaFiles.push(parsed);
     } catch {
       // ignore unreadable file
     }
@@ -74,10 +95,17 @@ export function scanWorkspace(workspaceRoot: string) {
   const properties: SpringPropertyDef[] = [];
   for (const p of cfgPaths) {
     try {
+      const mtimeMs = fs.statSync(p).mtimeMs;
+      const hit = cfgParseCache.get(p);
+      if (hit && hit.mtimeMs === mtimeMs) {
+        properties.push(...hit.props);
+        continue;
+      }
       const content = fs.readFileSync(p, 'utf8');
       const parsed = p.toLowerCase().endsWith('.properties')
         ? parsePropertiesConfig(fakeUri(p), content)
         : parseYamlConfig(fakeUri(p), content);
+      cfgParseCache.set(p, { mtimeMs, props: parsed.properties });
       properties.push(...parsed.properties);
     } catch {
       // ignore unreadable file
@@ -86,7 +114,15 @@ export function scanWorkspace(workspaceRoot: string) {
 
   const resolveProp = (key: string, profile = 'default'): string | undefined => {
     const pick = (k: string): string | undefined => {
-      const defs = properties.filter((x) => x.key === k && x.rawValue !== '');
+      const exact = properties.filter((x) => x.key === k && x.rawValue !== '');
+      const defs =
+        exact.length > 0
+          ? exact
+          : properties.filter(
+              (x) =>
+                x.rawValue !== '' &&
+                toCanonicalSpringPropertyKey(x.key) === toCanonicalSpringPropertyKey(k)
+            );
       if (defs.length === 0) return undefined;
       return (
         defs.find((x) => x.profile === profile) ??
@@ -109,6 +145,18 @@ export function scanWorkspace(workspaceRoot: string) {
   const actuatorUrl = mgmtPort ? `http://localhost:${mgmtPort}${actPath}` : `${baseUrl}${actPath}`;
 
   return { javaFiles, properties, resolveProp, baseUrl, actuatorUrl };
+}
+
+export function scanWorkspace(workspaceRoot: string) {
+  const key = path.resolve(workspaceRoot);
+  const now = Date.now();
+  const cached = workspaceScanCache.get(key);
+  if (cached && now - cached.scannedAt < WORKSPACE_SCAN_TTL_MS) {
+    return cached.result;
+  }
+  const result = computeWorkspaceScan(key);
+  workspaceScanCache.set(key, { scannedAt: now, result });
+  return result;
 }
 
 export function buildMcpWorkspaceIdentity(

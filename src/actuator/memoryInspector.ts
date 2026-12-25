@@ -1,7 +1,11 @@
 import { fetchMetricDetail } from './actuatorClient';
 import { writeTempArtifact } from '../utils/tempFileStore';
 import { execFileAsync } from '../utils/exec';
-import { discoverWorkspaceSpringJvms, WorkspaceJvmIdentity } from '../runtime/workspaceJvmMatcher';
+import {
+  describeMissingLocalJvmError,
+  discoverWorkspaceSpringJvms,
+  WorkspaceJvmIdentity,
+} from '../runtime/workspaceJvmMatcher';
 
 export interface LiveMemoryPulse {
   online: boolean;
@@ -40,7 +44,8 @@ export interface ClassHistogramReport {
 
 function toMb(bytes: number | undefined): number {
   if (!bytes || bytes < 0) return 0;
-  return Number((bytes / (1024 * 1024)).toFixed(1));
+  const mb = bytes / (1024 * 1024);
+  return mb < 10 ? Number(mb.toFixed(2)) : Number(mb.toFixed(1));
 }
 
 function getMeasurement(
@@ -141,6 +146,28 @@ export async function fetchLiveMemoryPulse(
   };
 }
 
+export function parseClassHistogramOutput(
+  raw: string,
+  maxEntries = 100
+): { entries: ClassHistogramEntry[]; totalMb?: number } {
+  const entries: ClassHistogramEntry[] = [];
+  let totalMb: number | undefined;
+  for (const line of raw.split(/\r?\n/)) {
+    const m = line.match(/^\s*(\d+):\s+(\d+)\s+(\d+)\s+(\S+)/);
+    if (m && entries.length < maxEntries) {
+      entries.push({
+        rank: Number(m[1]),
+        instances: Number(m[2]),
+        bytesMb: toMb(Number(m[3])),
+        className: m[4],
+      });
+    }
+    const totM = line.match(/^\s*Total\s+\d+\s+(\d+)/);
+    if (totM) totalMb = toMb(Number(totM[1]));
+  }
+  return { entries, totalMb };
+}
+
 export async function captureClassHistogram(
   appHints: string[],
   preferredPid?: string,
@@ -156,10 +183,11 @@ export async function captureClassHistogram(
         ok: false,
         capturedAt,
         entries: [],
-        error: 'No running Spring Boot JVM found for this workspace window.',
+        error: await describeMissingLocalJvmError(workspaceIdentity, 'GC.class_histogram'),
       };
     }
-    chosen = { pid: jvms[0].pid, cmd: jvms[0].cmd };
+    const picked = (preferredPid ? jvms.find((j) => j.pid === preferredPid) : undefined) ?? jvms[0];
+    chosen = { pid: picked.pid, cmd: picked.cmd };
   } else {
     let listOut: string;
     try {
@@ -196,35 +224,54 @@ export async function captureClassHistogram(
     }
     chosen = (preferredPid ? candidates.find((c) => c.pid === preferredPid) : undefined) ?? candidates[0];
   }
+  const execOpts = {
+    timeoutMs: 25000,
+    maxBuffer: 32 * 1024 * 1024,
+  };
   try {
-    const out = await execFileAsync('jcmd', [chosen.pid, 'GC.class_histogram'], {
-      timeoutMs: 7000,
-      maxBuffer: 6 * 1024 * 1024,
-    });
-    const dumpFilePath = writeTempArtifact(`heap-histogram-pid${chosen.pid}`, 'txt', out);
-    const entries: ClassHistogramEntry[] = [];
-    let totalMb: number | undefined;
-    for (const line of out.split(/\r?\n/)) {
-      const m = line.match(/^\s*(\d+):\s+(\d+)\s+(\d+)\s+(\S+)/);
-      if (m && entries.length < 18) {
-        entries.push({
-          rank: Number(m[1]),
-          instances: Number(m[2]),
-          bytesMb: toMb(Number(m[3])),
-          className: m[4],
-        });
-      }
-      const totM = line.match(/^Total\s+\d+\s+(\d+)/);
-      if (totM) totalMb = toMb(Number(totM[1]));
+    // Prefer `-all` first to avoid triggering a disruptive full STW GC pause on large heaps;
+    // automatically fall back to plain `GC.class_histogram` if `-all` is unsupported or returns no rows.
+    let out = '';
+    let parsed: { entries: ClassHistogramEntry[]; totalMb?: number } = { entries: [] };
+    try {
+      out = await execFileAsync('jcmd', [chosen.pid, 'GC.class_histogram', '-all'], execOpts);
+      parsed = parseClassHistogramOutput(out);
+    } catch {
+      // fall through to plain GC.class_histogram
     }
+    if (parsed.entries.length === 0) {
+      out = await execFileAsync('jcmd', [chosen.pid, 'GC.class_histogram'], execOpts);
+      parsed = parseClassHistogramOutput(out);
+    }
+
+    if (parsed.entries.length === 0) {
+      const snippet = out
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(0, 3)
+        .join(' — ');
+      return {
+        ok: false,
+        capturedAt,
+        pid: chosen.pid,
+        processName: chosen.cmd || `PID ${chosen.pid}`,
+        entries: [],
+        error: snippet
+          ? `jcmd GC.class_histogram returned no classes for PID ${chosen.pid}: ${snippet}`
+          : `jcmd GC.class_histogram returned empty output for PID ${chosen.pid}.`,
+      };
+    }
+
+    const dumpFilePath = writeTempArtifact(`heap-histogram-pid${chosen.pid}`, 'txt', out);
     return {
       ok: true,
       capturedAt,
       pid: chosen.pid,
       processName: chosen.cmd || `PID ${chosen.pid}`,
-      totalMb,
+      totalMb: parsed.totalMb,
       dumpFilePath,
-      entries,
+      entries: parsed.entries,
     };
   } catch (err) {
     return {
@@ -233,7 +280,7 @@ export async function captureClassHistogram(
       pid: chosen.pid,
       processName: chosen.cmd,
       entries: [],
-      error: `GC.class_histogram failed (${err instanceof Error ? err.message : String(err)}).`,
+      error: `GC.class_histogram failed for PID ${chosen.pid} (${err instanceof Error ? err.message : String(err)}).`,
     };
   }
 }

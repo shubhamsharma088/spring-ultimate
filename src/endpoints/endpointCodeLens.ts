@@ -2,12 +2,18 @@ import * as vscode from 'vscode';
 import { SpringIndex } from '../index/springIndex';
 import { SpringEndpoint } from '../index/javaParser';
 
-export class EndpointCodeLensProvider implements vscode.CodeLensProvider {
+export class EndpointCodeLensProvider implements vscode.CodeLensProvider, vscode.Disposable {
   private readonly _onDidChangeCodeLenses = new vscode.EventEmitter<void>();
   public readonly onDidChangeCodeLenses = this._onDidChangeCodeLenses.event;
+  private readonly indexSub: vscode.Disposable;
 
   constructor(private readonly index: SpringIndex) {
-    index.onDidChange(() => this._onDidChangeCodeLenses.fire());
+    this.indexSub = index.onDidChange(() => this._onDidChangeCodeLenses.fire());
+  }
+
+  public dispose(): void {
+    this.indexSub.dispose();
+    this._onDidChangeCodeLenses.dispose();
   }
 
   public provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {

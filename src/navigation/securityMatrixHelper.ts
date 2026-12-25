@@ -109,7 +109,7 @@ function classifyAccessExpr(expr: string): { access: SecurityAccessKind; detail:
 }
 
 const MATCHER_LINE_RE =
-  /(?:requestMatchers|pathMatchers|antMatchers|mvcMatchers|regexMatchers|anyRequest|anyExchange)\s*\(/;
+  /(?:requestMatchers|pathMatchers|antMatchers|mvcMatchers|regexMatchers|anyRequest|anyExchange)\s*\(|\bauthorize\s*\(/;
 
 /**
  * Extracts ordered Spring Security matcher rules across Spring Security 4.x–7.x
@@ -148,6 +148,51 @@ export function parseSecurityMatcherRules(
         line: i,
       });
       continue;
+    }
+
+    // Kotlin Spring Security DSL: `authorize("/api/**", permitAll)` / `authorize(anyRequest, authenticated)`
+    const ktAuthM = line.match(/\bauthorize\s*\((.+)\)\s*$/);
+    if (ktAuthM && !/\.\s*authorize\s*\(/.test(line)) {
+      const argsStr = ktAuthM[1].trim();
+      const commaIdx = argsStr.lastIndexOf(',');
+      if (commaIdx > 0) {
+        const left = argsStr.slice(0, commaIdx).trim();
+        const right = argsStr.slice(commaIdx + 1).trim();
+        const normalizedRight = right.startsWith('.') ? right : `.${right}${right.includes('(') ? '' : '()'}`;
+        const { access, detail } = classifyAccessExpr(normalizedRight);
+        if (/\b(?:anyRequest|anyExchange)\b/.test(left)) {
+          rules.push({
+            order: rules.length,
+            patterns: ['/**'],
+            isAnyRequest: true,
+            access,
+            accessDetail: detail,
+            sourceClass,
+            uri,
+            line: i,
+          });
+          continue;
+        }
+        const ktMethodM = left.match(/HttpMethod\.([A-Z]+)/);
+        const ktPatterns: string[] = [];
+        const ktStrRe = /"([^"]+)"/g;
+        let ksm: RegExpExecArray | null;
+        while ((ksm = ktStrRe.exec(left)) !== null) ktPatterns.push(ksm[1]);
+        if (ktPatterns.length > 0) {
+          rules.push({
+            order: rules.length,
+            httpMethod: ktMethodM?.[1],
+            patterns: ktPatterns,
+            isAnyRequest: false,
+            access,
+            accessDetail: detail,
+            sourceClass,
+            uri,
+            line: i,
+          });
+          continue;
+        }
+      }
     }
 
     // Support nested matcher builders like requestMatchers(PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/api/**"))

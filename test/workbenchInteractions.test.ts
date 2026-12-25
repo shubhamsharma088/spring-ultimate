@@ -1,0 +1,655 @@
+import * as esbuild from 'esbuild';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import * as vm from 'vm';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { clearResolvedToolCache, resolveJdkTool } from '../src/utils/exec';
+import { parseClassHistogramOutput } from '../src/actuator/memoryInspector';
+import {
+  describeMissingLocalJvmError,
+  verifyActuatorMatchesWorkspace,
+} from '../src/runtime/workspaceJvmMatcher';
+import { buildWorkbenchHtml } from '../src/workbench/workbenchHtml';
+import { parseWebviewMessage } from '../src/workbench/workbenchProtocol';
+
+interface MockNode {
+  tagName: string;
+  id: string;
+  className: string;
+  textContent: string;
+  value: string;
+  checked: boolean;
+  hidden: boolean;
+  disabled: boolean;
+  tabIndex: number;
+  type: string;
+  title: string;
+  open: boolean;
+  scrollTop: number;
+  scrollHeight: number;
+  scrollLeft: number;
+  clientWidth: number;
+  clientHeight: number;
+  offsetWidth: number;
+  offsetHeight: number;
+  children: MockNode[];
+  parentNode: MockNode | null;
+  parentElement: MockNode | null;
+  attrs: Map<string, string>;
+  dataset: Record<string, string>;
+  style: Record<string, unknown>;
+  listeners: Map<string, Array<(ev: unknown) => void>>;
+  classList: {
+    add: (...cls: string[]) => void;
+    remove: (...cls: string[]) => void;
+    toggle: (cls: string, force?: boolean) => boolean;
+    contains: (cls: string) => boolean;
+  };
+  append: (...nodes: Array<MockNode | string>) => void;
+  appendChild: (node: MockNode) => MockNode;
+  insertBefore: (node: MockNode, ref: MockNode | null) => MockNode;
+  moveBefore: (node: MockNode, ref: MockNode | null) => MockNode;
+  setAttribute: (k: string, v: string) => void;
+  getAttribute: (k: string) => string | null;
+  hasAttribute: (k: string) => boolean;
+  removeAttribute: (k: string) => void;
+  toggleAttribute: (k: string, force?: boolean) => boolean;
+  addEventListener: (ev: string, fn: (e: unknown) => void) => void;
+  click: () => void;
+  focus: () => void;
+  scrollIntoView: () => void;
+  scrollTo: () => void;
+  showModal: () => void;
+  close: () => void;
+  showPopover: () => void;
+  hidePopover: () => void;
+  matches: () => boolean;
+  closest: (sel: string) => MockNode | null;
+  getBoundingClientRect: () => { width: number; height: number; top: number; left: number; right: number; bottom: number };
+  querySelector: (sel: string) => MockNode | null;
+  querySelectorAll: (sel: string) => MockNode[];
+  findButtons: () => MockNode[];
+}
+
+function makeNode(tagName: string, id = ''): MockNode {
+  const classes = new Set<string>();
+  const node: MockNode = {
+    tagName: tagName.toUpperCase(),
+    id,
+    get className() {
+      return [...classes].join(' ');
+    },
+    set className(val: string) {
+      classes.clear();
+      for (const c of String(val || '').split(/\s+/).filter(Boolean)) classes.add(c);
+    },
+    _ownText: '',
+    get textContent(): string {
+      if (node.children.length === 0) return (node as unknown as { _ownText: string })._ownText;
+      return node.children.map((c) => c.textContent).join('');
+    },
+    set textContent(v: string) {
+      node.children = [];
+      (node as unknown as { _ownText: string })._ownText = String(v ?? '');
+    },
+    get childElementCount(): number {
+      return node.children.filter((c) => !c.tagName.startsWith('#')).length;
+    },
+    value: '',
+    checked: false,
+    hidden: false,
+    disabled: false,
+    tabIndex: 0,
+    type: '',
+    title: '',
+    open: false,
+    scrollTop: 0,
+    scrollHeight: 0,
+    scrollLeft: 0,
+    clientWidth: 1000,
+    clientHeight: 600,
+    offsetWidth: 400,
+    offsetHeight: 40,
+    children: [],
+    parentNode: null,
+    parentElement: null,
+    attrs: new Map<string, string>(),
+    dataset: {},
+    style: { setProperty() {} },
+    listeners: new Map(),
+    classList: {
+      add: (...cls: string[]) => cls.forEach((c) => c && classes.add(c)),
+      remove: (...cls: string[]) => cls.forEach((c) => classes.delete(c)),
+      toggle: (cls: string, force?: boolean) => {
+        const shouldAdd = force === undefined ? !classes.has(cls) : Boolean(force);
+        if (shouldAdd) classes.add(cls);
+        else classes.delete(cls);
+        return shouldAdd;
+      },
+      contains: (cls: string) => classes.has(cls),
+    },
+    append: (...items: Array<MockNode | string>) => {
+      for (const it of items) {
+        if (typeof it === 'string') {
+          const t = makeNode('#text');
+          t.textContent = it;
+          node.appendChild(t);
+        } else if (it) {
+          node.appendChild(it);
+        }
+      }
+    },
+    appendChild: (child: MockNode) => {
+      if (child.parentNode && child.parentNode !== node) {
+        child.parentNode.children = child.parentNode.children.filter((c) => c !== child);
+      }
+      child.parentNode = node;
+      child.parentElement = node;
+      node.children.push(child);
+      return child;
+    },
+    insertBefore: (child: MockNode) => node.appendChild(child),
+    moveBefore: (child: MockNode) => node.appendChild(child),
+    setAttribute: (k: string, v: string) => {
+      if (k === 'class') node.className = v;
+      else if (k === 'id') node.id = v;
+      else node.attrs.set(k, String(v));
+    },
+    getAttribute: (k: string) => (k === 'id' ? node.id : node.attrs.get(k) ?? null),
+    hasAttribute: (k: string) => node.attrs.has(k),
+    removeAttribute: (k: string) => {
+      node.attrs.delete(k);
+      if (k === 'hidden') node.hidden = false;
+    },
+    toggleAttribute: (k: string, force?: boolean) => {
+      const has = node.attrs.has(k);
+      const next = force === undefined ? !has : Boolean(force);
+      if (next) node.attrs.set(k, '');
+      else node.attrs.delete(k);
+      return next;
+    },
+    addEventListener: (ev: string, fn: (e: unknown) => void) => {
+      const list = node.listeners.get(ev) ?? [];
+      list.push(fn);
+      node.listeners.set(ev, list);
+    },
+    click: () => {
+      for (const fn of node.listeners.get('click') ?? []) {
+        fn({ target: node, currentTarget: node, preventDefault() {}, stopPropagation() {} });
+      }
+    },
+    focus: () => {},
+    scrollIntoView: () => {},
+    scrollTo: () => {},
+    showModal: () => {
+      node.open = true;
+    },
+    close: () => {
+      node.open = false;
+    },
+    showPopover: () => {},
+    hidePopover: () => {},
+    matches: () => false,
+    closest: (sel: string) => {
+      if (sel.includes('button') && node.tagName === 'BUTTON') return node;
+      return null;
+    },
+    getBoundingClientRect: () => ({ width: 800, height: 600, top: 0, left: 0, right: 800, bottom: 600 }),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    findButtons: () => {
+      const out: MockNode[] = [];
+      const walk = (cur: MockNode) => {
+        if (cur.tagName === 'BUTTON') out.push(cur);
+        for (const ch of cur.children) walk(ch);
+      };
+      walk(node);
+      return out;
+    },
+  } as MockNode & { _ownText: string };
+  return node;
+}
+
+describe('JDK tool resolution & macOS /usr/bin stub avoidance', () => {
+  it('prefers JAVA_HOME over /usr/bin stub when PATH only has system directories', () => {
+    const tmpJdk = fs.mkdtempSync(path.join(os.tmpdir(), 'su-fake-jdk-'));
+    const binDir = path.join(tmpJdk, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    const ext = process.platform === 'win32' ? '.exe' : '';
+    for (const tool of ['jcmd', 'java', 'javac', 'jar']) {
+      fs.writeFileSync(path.join(binDir, `${tool}${ext}`), '', 'utf8');
+    }
+
+    const origPath = process.env.PATH;
+    const origJavaHome = process.env.JAVA_HOME;
+    try {
+      process.env.PATH = process.platform === 'win32' ? '' : '/usr/bin:/bin:/usr/sbin:/sbin';
+      process.env.JAVA_HOME = tmpJdk;
+      clearResolvedToolCache();
+
+      for (const tool of ['jcmd', 'java', 'javac', 'jar']) {
+        expect(resolveJdkTool(tool)).toBe(path.join(binDir, `${tool}${ext}`));
+      }
+    } finally {
+      process.env.PATH = origPath;
+      if (origJavaHome === undefined) delete process.env.JAVA_HOME;
+      else process.env.JAVA_HOME = origJavaHome;
+      clearResolvedToolCache();
+      fs.rmSync(tmpJdk, { recursive: true, force: true });
+    }
+  });
+
+  if (process.platform === 'darwin') {
+    it('defers macOS /usr/bin Java stubs even when JAVA_HOME is unset under GUI PATH', () => {
+      const origPath = process.env.PATH;
+      const origJavaHome = process.env.JAVA_HOME;
+      try {
+        process.env.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+        delete process.env.JAVA_HOME;
+        clearResolvedToolCache();
+
+        const resolvedJcmd = resolveJdkTool('jcmd');
+        const resolvedJavac = resolveJdkTool('javac');
+        // On any macOS machine with a real JDK (SDKMAN/Homebrew/Library), /usr/bin stub must NOT be picked
+        if (fs.existsSync(path.join(os.homedir(), '.sdkman', 'candidates', 'java', 'current', 'bin', 'jcmd'))) {
+          expect(resolvedJcmd).not.toBe('/usr/bin/jcmd');
+          expect(resolvedJavac).not.toBe('/usr/bin/javac');
+        }
+        expect(resolveJdkTool('lsof')).toBe('/usr/sbin/lsof');
+      } finally {
+        process.env.PATH = origPath;
+        if (origJavaHome === undefined) delete process.env.JAVA_HOME;
+        else process.env.JAVA_HOME = origJavaHome;
+        clearResolvedToolCache();
+      }
+    });
+  }
+});
+
+describe('Multi-module Actuator workspace verification', () => {
+  it('accepts a module app launched from its parent workspace root while rejecting foreign apps', () => {
+    const identity = {
+      workspaceRoots: ['/repo/order-service'],
+      parentWorkspaceRoots: ['/repo'],
+      appFqns: ['com.acme.order.OrderApplication'],
+      appClassNames: ['OrderApplication'],
+      appNames: ['order-service'],
+      appPackages: ['com.acme.order'],
+    };
+
+    const parentRootLaunch = verifyActuatorMatchesWorkspace(
+      {
+        online: true,
+        env: {
+          propertySources: [
+            {
+              name: 'systemProperties',
+              properties: { 'user.dir': { value: '/repo' } },
+            },
+            {
+              name: 'applicationConfig',
+              properties: { 'spring.application.name': { value: 'order-service' } },
+            },
+          ],
+        },
+        beans: [{ name: 'orderApplication', type: 'com.acme.order.OrderApplication' }],
+      },
+      identity
+    );
+    expect(parentRootLaunch.matches).toBe(true);
+
+    const foreignLaunch = verifyActuatorMatchesWorkspace(
+      {
+        online: true,
+        env: {
+          propertySources: [
+            {
+              name: 'systemProperties',
+              properties: { 'user.dir': { value: '/other-ide/unrelated-app' } },
+            },
+          ],
+        },
+      },
+      identity
+    );
+    expect(foreignLaunch.matches).toBe(false);
+  });
+
+  it('explains remote Actuator targets clearly when local jcmd cannot attach', async () => {
+    const msg = await describeMissingLocalJvmError(
+      {
+        workspaceRoots: ['/repo/app'],
+        actuatorUrl: 'https://staging.example.com/actuator',
+        appFqns: [],
+        appClassNames: [],
+        appNames: [],
+        appPackages: [],
+      },
+      'GC.class_histogram'
+    );
+    expect(msg).toContain('remote host');
+    expect(msg).toContain('GC.class_histogram');
+  });
+});
+
+describe('Workbench webview Live Logs & toolbar click contracts', () => {
+  let compiledWebviewCode = '';
+
+  beforeAll(async () => {
+    const built = await esbuild.build({
+      entryPoints: [path.resolve(process.cwd(), 'src/webview/workbenchClient.ts')],
+      bundle: true,
+      write: false,
+      format: 'iife',
+      platform: 'browser',
+      target: 'chrome114',
+      plugins: [
+        {
+          name: 'stub-interview-ui',
+          setup(build) {
+            build.onResolve({ filter: /^virtual:local-interview-ui$/ }, (args) => ({
+              path: args.path,
+              namespace: 'stub',
+            }));
+            build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+              contents: 'export const HAS_LOCAL_INTERVIEW_UI = false; export function createInterviewController() { return null; }',
+              loader: 'js',
+            }));
+          },
+        },
+      ],
+    });
+    compiledWebviewCode = built.outputFiles[0].text;
+  });
+
+  function bootWorkbench(initialSection: 'logs' | 'arch' = 'logs') {
+    const html = buildWorkbenchHtml(
+      {
+        mode: 'single',
+        method: 'GET',
+        url: 'http://localhost:8080/actuator/health',
+        headers: [],
+        body: '',
+        endpointLabel: 'Health',
+        history: [],
+        envStore: { active: 'local', envs: { local: {} } },
+      },
+      { section: initialSection, sub: initialSection === 'logs' ? 'stream' : 'graph' },
+      { cspSource: 'https://test', styleUri: 'style.css', scriptUri: 'script.js' },
+      false
+    );
+
+    const byId = new Map<string, MockNode>();
+    const idRe = /<([a-z0-9-]+)[^>]*\bid="([^"]+)"/gi;
+    let m: RegExpExecArray | null;
+    while ((m = idRe.exec(html)) !== null) {
+      byId.set(m[2], makeNode(m[1], m[2]));
+    }
+    const bootM = html.match(/<script id="wb-bootstrap"[^>]*>([\s\S]*?)<\/script>/i);
+    if (bootM) {
+      const bootEl = byId.get('wb-bootstrap') ?? makeNode('script', 'wb-bootstrap');
+      bootEl.textContent = bootM[1];
+      byId.set('wb-bootstrap', bootEl);
+    }
+
+    const postedMessages: unknown[] = [];
+    const winListeners = new Map<string, Array<(ev: unknown) => void>>();
+    const shellEl = makeNode('div');
+    shellEl.className = 'wb-shell';
+
+    const ctx: Record<string, unknown> = {
+      console,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      URL,
+      Map,
+      Set,
+      RegExp,
+      JSON,
+      Math,
+      Date,
+      Number,
+      String,
+      Array,
+      Object,
+      Boolean,
+      Error,
+      Promise,
+      CSS: { supports: () => true },
+      Element: { prototype: { moveBefore() {} } },
+      HTMLElement: { prototype: {} },
+      HTMLButtonElement: { prototype: {} },
+      IntersectionObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+      ResizeObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+      requestAnimationFrame: (cb: (t: number) => void) => {
+        cb(0);
+        return 1;
+      },
+      cancelAnimationFrame: () => {},
+      getComputedStyle: () => ({ direction: 'ltr' }),
+      acquireVsCodeApi: () => ({
+        postMessage: (msg: unknown) => postedMessages.push(msg),
+        getState: () => ({}),
+        setState: () => {},
+      }),
+      document: {
+        body: makeNode('body'),
+        visibilityState: 'visible',
+        getElementById: (id: string) => byId.get(id) ?? null,
+        createElement: (tag: string) => makeNode(tag),
+        createElementNS: (_ns: string, tag: string) => makeNode(tag),
+        createTextNode: (txt: string) => {
+          const n = makeNode('#text');
+          n.textContent = txt;
+          return n;
+        },
+        createDocumentFragment: () => makeNode('#frag'),
+        querySelector: (sel: string) => (sel === '.wb-shell' ? shellEl : null),
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+      },
+      window: {
+        innerWidth: 1280,
+        innerHeight: 900,
+        addEventListener: (ev: string, fn: (e: unknown) => void) => {
+          const list = winListeners.get(ev) ?? [];
+          list.push(fn);
+          winListeners.set(ev, list);
+        },
+        matchMedia: () => ({ matches: false }),
+      },
+    };
+    ctx.globalThis = ctx;
+    ctx.self = ctx;
+
+    vm.runInNewContext(compiledWebviewCode, ctx);
+
+    const dispatchHostMessage = (data: unknown) => {
+      for (const fn of winListeners.get('message') ?? []) {
+        fn({ data });
+      }
+    };
+
+    return { byId, postedMessages, dispatchHostMessage };
+  }
+
+  it('wires every Live Logs attach, source, dock, and header action to valid protocol messages', () => {
+    const { byId, postedMessages, dispatchHostMessage } = bootWorkbench('logs');
+    expect(postedMessages).toEqual([{ type: 'ready' }]);
+    postedMessages.length = 0;
+
+    // 1. Static Logs toolbar & source menu buttons
+    const buttonChecks: Array<[string, string]> = [
+      ['log-btn-run-spring', 'startSpringAppLogs'],
+      ['log-btn-attach', 'attachRunningApp'],
+      ['log-btn-actuator-file', 'startActuatorLogfile'],
+      ['log-btn-open-file', 'openLogFile'],
+      ['log-btn-active-editor', 'loadActiveEditorLogs'],
+      ['log-btn-clear', 'logClear'],
+      ['btn-refresh', 'refresh'],
+      ['btn-select-module', 'selectModule'],
+      ['btn-configure-features', 'configureFeatures'],
+      ['btn-pop-out', 'popOut'],
+    ];
+
+    for (const [btnId, expectedType] of buttonChecks) {
+      postedMessages.length = 0;
+      const btn = byId.get(btnId);
+      expect(btn, `Expected button #${btnId} to exist`).toBeTruthy();
+      btn!.click();
+      expect(postedMessages.length).toBeGreaterThan(0);
+      const msg = postedMessages[0] as Record<string, unknown>;
+      expect(msg.type).toBe(expectedType);
+      expect(parseWebviewMessage(msg)).toBeTruthy();
+    }
+
+    // 2. Telemetry-only attached JVM renders Live Log Tap + Restart + File + Actuator buttons
+    dispatchHostMessage({
+      type: 'logSession',
+      session: {
+        attached: true,
+        source: 'external',
+        sourceLabel: 'Workspace JVM (PID 4242)',
+        detail: 'Attached to PID 4242',
+        status: 'running',
+        pid: 4242,
+        telemetryOnly: true,
+        canDetach: true,
+      },
+    });
+
+    const logList = byId.get('log-list')!;
+    const cardButtons = logList.findButtons();
+    expect(cardButtons.map((b) => b.textContent)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('Enable Live Log Tap'),
+        expect.stringContaining('Restart in Attached Terminal'),
+        expect.stringContaining('Tail Log File'),
+        expect.stringContaining('Try Actuator /logfile'),
+      ])
+    );
+
+    postedMessages.length = 0;
+    cardButtons.forEach((b) => b.click());
+    const types = postedMessages.map((m) => (m as { type: string }).type);
+    expect(types).toEqual(
+      expect.arrayContaining([
+        'enableLiveLogTap',
+        'restartInAttachedTerminal',
+        'openLogFile',
+        'startActuatorLogfile',
+      ])
+    );
+    for (const m of postedMessages) {
+      expect(parseWebviewMessage(m)).toBeTruthy();
+    }
+
+    // 3. Copy AI button preserves its SVG icon after click
+    const copyBtn = byId.get('btn-copy-ai')!;
+    copyBtn.click();
+    expect(copyBtn.children.some((c) => c.tagName === 'SVG')).toBe(true);
+  });
+
+  it('handles Capture Histogram loading, class table rendering, and error display in JVM Memory view', () => {
+    const { byId, postedMessages, dispatchHostMessage } = bootWorkbench('arch');
+    byId.get('tab-java')!.click();
+    dispatchHostMessage({
+      type: 'jvmSnapshot',
+      snapshot: {
+        online: true,
+        source: 'jcmd',
+        fetchedAt: '14:10:00',
+        pid: '5150',
+        jdkVersion: '25.0.5',
+        gcAlgorithm: 'G1 GC',
+        heapRegions: [],
+        memoryPools: [],
+        gcCollectors: [],
+        flags: [],
+        systemProperties: [],
+        classLoaders: [],
+        availableJvms: [{ pid: '5150', cmd: 'com.acme.DemoApplication', matchReason: 'workspace cwd' }],
+      },
+    });
+
+    // Click "Heap Histogram" in top JVM actions -> switches to memory subview, posts captureHistogram, shows Capturing…
+    const javaBody = byId.get('java-body')!;
+    const histTrigger = javaBody.findButtons().find((b) => b.textContent.includes('Heap Histogram'));
+    expect(histTrigger).toBeTruthy();
+    postedMessages.length = 0;
+    histTrigger!.click();
+    expect(postedMessages.some((m) => (m as { type: string }).type === 'captureHistogram')).toBe(true);
+    expect(javaBody.textContent).toContain('Capturing live heap class histogram');
+
+    // Deliver histogram payload -> renders class rows & Open Raw Dump button
+    dispatchHostMessage({
+      type: 'classHistogram',
+      report: {
+        ok: true,
+        capturedAt: '14:10:02',
+        pid: '5150',
+        totalMb: 128.5,
+        dumpFilePath: '/tmp/heap-histogram-pid5150.txt',
+        entries: [
+          { rank: 1, instances: 42000, bytesMb: 32.4, className: '[B' },
+          { rank: 2, instances: 18500, bytesMb: 1.45, className: 'com.acme.OrderService' },
+        ],
+      },
+    });
+    expect(javaBody.textContent).toContain('128.5 MB');
+    expect(javaBody.textContent).toContain('com.acme.OrderService');
+
+    const openDumpBtn = javaBody.findButtons().find((b) => b.textContent.includes('Open Raw Dump'));
+    expect(openDumpBtn).toBeTruthy();
+    postedMessages.length = 0;
+    openDumpBtn!.click();
+    expect(postedMessages[0]).toEqual({ type: 'openDumpFile', filePath: '/tmp/heap-histogram-pid5150.txt' });
+    expect(parseWebviewMessage(postedMessages[0])).toBeTruthy();
+
+    // Deliver error payload -> renders error message clearly instead of silent reset
+    dispatchHostMessage({
+      type: 'classHistogram',
+      report: {
+        ok: false,
+        capturedAt: '14:10:05',
+        entries: [],
+        error: 'jcmd GC.class_histogram returned no classes for PID 5150',
+      },
+    });
+    expect(javaBody.textContent).toContain('jcmd GC.class_histogram returned no classes for PID 5150');
+  });
+});
+
+describe('GC.class_histogram parser across JDK 8-25', () => {
+  it('parses JDK 11-25 module-annotated rows, sub-1MB sizes, and indented Total lines', () => {
+    const sample = [
+      '5150:',
+      ' num     #instances         #bytes  class name (module)',
+      '-------------------------------------------------------',
+      '   1:         45123        8388608  [B (java.base@25.0.5.1)',
+      '   2:          1200         524288  com.acme.OrderEntity',
+      '   Total     46323        8912896',
+    ].join('\n');
+    const parsed = parseClassHistogramOutput(sample);
+    expect(parsed.entries).toHaveLength(2);
+    expect(parsed.entries[0]).toEqual({ rank: 1, instances: 45123, bytesMb: 8, className: '[B' });
+    expect(parsed.entries[1]).toEqual({ rank: 2, instances: 1200, bytesMb: 0.5, className: 'com.acme.OrderEntity' });
+    expect(parsed.totalMb).toBe(8.5);
+  });
+
+  it('returns empty entries for jcmd error output so caller surfaces a failure', () => {
+    const errOut = '5150:\njava.io.IOException: Unable to open socket file /tmp/.java_pid5150';
+    const parsed = parseClassHistogramOutput(errOut);
+    expect(parsed.entries).toHaveLength(0);
+    expect(parsed.totalMb).toBeUndefined();
+  });
+});

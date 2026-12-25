@@ -285,7 +285,10 @@ export function buildVisualizerState(index: SpringIndex) {
   const featureStatus = index.getFeatureStatus();
   const activeFeatures = Object.fromEntries(featureStatus.map((f) => [f.key, f.active])) as Record<string, boolean>;
 
-  // Build ordered Spring Security Endpoint Access Matrix from SecurityFilterChain files
+  // Build ordered Spring Security Endpoint Access Matrix from SecurityFilterChain files (preferring unsaved open editor buffers)
+  const openDocsByPath = new Map(
+    vscode.workspace.textDocuments.map((d) => [d.uri.fsPath, d.getText()])
+  );
   const securityFilePaths = new Set<string>();
   for (const s of mm.securityRules) {
     if (s.uri?.fsPath) securityFilePaths.add(s.uri.fsPath);
@@ -293,7 +296,7 @@ export function buildVisualizerState(index: SpringIndex) {
   const parsedSecRules = [];
   for (const fp of securityFilePaths) {
     try {
-      const src = fs.readFileSync(fp, 'utf8');
+      const src = openDocsByPath.get(fp) ?? fs.readFileSync(fp, 'utf8');
       const cls = path.basename(fp).replace(/\.(java|kt)$/, '');
       parsedSecRules.push(...parseSecurityMatcherRules(src, cls, vscode.Uri.file(fp).toString()));
     } catch {
