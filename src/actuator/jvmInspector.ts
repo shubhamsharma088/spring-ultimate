@@ -10,6 +10,7 @@ import {
   verifyLocalPortOwnership,
   WorkspaceJvmIdentity,
 } from '../runtime/workspaceJvmMatcher';
+import { parseJcmdCommandOutput, ParsedJcmdOutput } from './jcmdOutputParser';
 
 export interface JvmFlagEntry {
   raw: string;
@@ -978,6 +979,7 @@ export async function runJvmDiagnosticCommand(
   pid?: string;
   capturedAt: string;
   output?: string;
+  parsed?: ParsedJcmdOutput;
   filePath?: string;
   error?: string;
 }> {
@@ -1002,12 +1004,21 @@ export async function runJvmDiagnosticCommand(
       maxBuffer: 32 * 1024 * 1024,
     });
     const filePath = writeTempArtifact(`jcmd-${commandId.replace(/[^a-zA-Z0-9]+/g, '-')}-pid${pid}`, 'txt', out);
+    const parsed = parseJcmdCommandOutput(commandId, out, {
+      parseHeapInfoOutput,
+      parseClassLoaderStatsOutput,
+      parseCodeCacheOutput,
+      parseNativeMemoryOutput,
+      parseVmFlagsOutput,
+      decodeJvmClassName,
+    });
     return {
       ok: true,
       commandId,
       pid,
       capturedAt,
       output: out.length > 60_000 ? out.slice(0, 60_000) + '\n\n…(truncated — open full file to view all)' : out,
+      parsed,
       filePath,
     };
   } catch (err) {

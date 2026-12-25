@@ -16,8 +16,6 @@ describe('workbenchProtocol', () => {
     expect(parseWebviewMessage({ type: 'refreshStartup' })).toBeDefined();
     expect(parseWebviewMessage({ type: 'exportOpenApi' })).toBeDefined();
     expect(parseWebviewMessage({ type: 'exportHttpCollection' })).toBeDefined();
-    expect(parseWebviewMessage({ type: 'setActiveModule', moduleDir: '/ws/order-service' })).toBeDefined();
-    expect(parseWebviewMessage({ type: 'setActiveModule', moduleDir: '' })).toBeDefined();
     expect(parseWebviewMessage({ type: 'selectJvmPid', pid: '4242' })).toBeDefined();
   });
 
@@ -26,6 +24,7 @@ describe('workbenchProtocol', () => {
     expect(parseWebviewMessage('ready')).toBeUndefined();
     expect(parseWebviewMessage([])).toBeUndefined();
     expect(parseWebviewMessage({ type: 'execArbitraryShell' })).toBeUndefined();
+    expect(parseWebviewMessage({ type: 'setActiveModule', moduleDir: '/ws/order-service' })).toBeUndefined();
     expect(parseWebviewMessage({ type: 'sectionChanged', section: 'invalid' })).toBeUndefined();
     expect(parseWebviewMessage({ type: 'jump', uri: '' })).toBeUndefined();
     expect(parseWebviewMessage({ type: 'setLoggerLevel', logger: 'ROOT' })).toBeUndefined();

@@ -417,7 +417,7 @@ describe('fetchLiveJvmSnapshot orchestration & resolveJdkTool', () => {
 
     expect(snap.online).toBe(false);
     expect(snap.source).toBe('offline');
-    expect(snap.error).toContain('outside this workspace');
+    expect(snap.error).toContain("outside this window's loaded project");
   });
 
   it('never mixes Actuator metrics from a different PID into a workspace JVM jcmd snapshot', async () => {

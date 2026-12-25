@@ -81,7 +81,6 @@ export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExp
   private buildWorkspaceIdentity(): WorkspaceJvmIdentity {
     if (this.runtime) return this.runtime.getWorkspaceIdentity();
     const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
-    const activeMod = this.index.getActiveModuleDir();
     const apps = this.index.getSpringBootApps();
     const appName = this.index.resolveProperty('spring.application.name');
     const pkgs = new Set<string>();
@@ -91,7 +90,8 @@ export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExp
       }
     }
     return {
-      workspaceRoots: activeMod ? [activeMod] : workspaceRoots,
+      workspaceRoots,
+      actuatorUrl: this.index.getActuatorBaseUrl(),
       appFqns: apps.map((a) => a.fqn).filter(Boolean),
       appClassNames: apps.map((a) => a.className).filter(Boolean),
       appNames: appName ? [appName] : [],

@@ -663,36 +663,12 @@ export class SpringWorkbenchPanel {
       return;
     }
 
-    if (type === 'selectModule') {
-      await vscode.commands.executeCommand('springUltimate.selectModule');
-      return;
-    }
-
-    if (type === 'setActiveModule' && typeof msg.moduleDir === 'string') {
-      this.selectedJvmPid = undefined;
-      const rt = SpringWorkbenchPanel.runtimeManager;
-      if (rt) {
-        await rt.switchToService(msg.moduleDir || undefined);
-      } else {
-        this.index.setActiveModuleDir(msg.moduleDir || undefined);
-      }
-      await this.pushWorkspaceData();
-      this.hydrateLogsFromRuntime();
-      await Promise.all([
-        this.pushJvmSnapshot(),
-        this.pushLiveSnapshot(),
-        this.pushMemoryPulse(),
-        ...(this.activeSection === 'concurrency' ? [this.pushThreadRadar()] : []),
-      ]);
-      return;
-    }
-
     if (type === 'selectJvmPid' && typeof msg.pid === 'string') {
       const targetPid = msg.pid.trim() || undefined;
       this.selectedJvmPid = targetPid;
       const rt = SpringWorkbenchPanel.runtimeManager;
       if (rt && targetPid) {
-        await rt.switchToService(this.index.getActiveModuleDir(), targetPid);
+        await rt.selectJvmPid(targetPid);
         await this.pushWorkspaceData();
         this.hydrateLogsFromRuntime();
         await Promise.all([this.pushJvmSnapshot(), this.pushLiveSnapshot(), this.pushMemoryPulse()]);

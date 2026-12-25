@@ -11,8 +11,6 @@ export const ALLOWED_WEBVIEW_MESSAGE_TYPES = new Set([
   'jumpFrame',
   'jumpToFrame',
   'switchProfile',
-  'selectModule',
-  'setActiveModule',
   'selectJvmPid',
   'configureFeatures',
   'evictCache',
@@ -77,10 +75,9 @@ export type WebviewMessageType =
   typeof ALLOWED_WEBVIEW_MESSAGE_TYPES extends Set<infer T> ? T : never;
 
 export type WebviewToHostMessage =
-  | { type: 'ready' | 'refresh' | 'popOut' | 'toggleMaximize' | 'switchProfile' | 'selectModule' | 'configureFeatures' | 'runSpringApp' | 'clearFocus' | 'refreshLive' | 'refreshMemory' | 'refreshJvm' | 'triggerJvmGc' | 'manageTooltips' | 'captureHistogram' | 'refreshThreads' | 'refreshStartup' | 'exportOpenApi' | 'exportHttpCollection' | 'captureThreadDump' | 'openDumpFile' | 'captureJcmdVt' | 'clearHistory' | 'stopSse' | 'logClear' | 'logStop' | 'attachRunningApp' | 'focusSpringTerminal' | 'startSpringAppLogs' | 'restartInAttachedTerminal' | 'enableLiveLogTap' | 'startActuatorLogfile' | 'openLogFile' | 'loadActiveEditorLogs' }
+  | { type: 'ready' | 'refresh' | 'popOut' | 'toggleMaximize' | 'switchProfile' | 'configureFeatures' | 'runSpringApp' | 'clearFocus' | 'refreshLive' | 'refreshMemory' | 'refreshJvm' | 'triggerJvmGc' | 'manageTooltips' | 'captureHistogram' | 'refreshThreads' | 'refreshStartup' | 'exportOpenApi' | 'exportHttpCollection' | 'captureThreadDump' | 'openDumpFile' | 'captureJcmdVt' | 'clearHistory' | 'stopSse' | 'logClear' | 'logStop' | 'attachRunningApp' | 'focusSpringTerminal' | 'startSpringAppLogs' | 'restartInAttachedTerminal' | 'enableLiveLogTap' | 'startActuatorLogfile' | 'openLogFile' | 'loadActiveEditorLogs' }
   | { type: 'diffThreadSnapshots'; delayMs?: number }
   | { type: 'runJvmCommand'; commandId: string }
-  | { type: 'setActiveModule'; moduleDir: string }
   | { type: 'selectJvmPid'; pid: string }
   | { type: 'dismissTooltip'; topicId: string }
   | { type: 'sectionChanged'; section: WorkbenchSection; sub?: string }
@@ -149,9 +146,6 @@ export function parseWebviewMessage(raw: unknown): Record<string, unknown> | und
       break;
     case 'runJvmCommand':
       if (typeof obj.commandId !== 'string' || !obj.commandId.trim()) return undefined;
-      break;
-    case 'setActiveModule':
-      if (typeof obj.moduleDir !== 'string') return undefined;
       break;
     case 'selectJvmPid':
       if (typeof obj.pid !== 'string') return undefined;

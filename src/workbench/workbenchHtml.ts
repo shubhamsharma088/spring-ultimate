@@ -62,7 +62,6 @@ export function buildWorkbenchHtml(
     <header class="wb-header">
       <h1 class="sr-only">Spring Ultimate Workbench</h1>
       <div class="wb-brand">
-        <select id="wb-module-select" class="wb-module-select" aria-label="Select project or service" title="Scope all views (Graph, Endpoints, Magic, Actuator, JVM) to a specific project" hidden></select>
         <button id="wb-profile-btn" class="wb-profile-btn" type="button" title="Switch active Spring profile">
           ${renderWebviewIconSvg('layers')}
           <span id="wb-app-name">Spring Ultimate</span>
@@ -90,7 +89,6 @@ export function buildWorkbenchHtml(
 
       <div id="wb-more-pop" popover="auto" class="wb-menu-pop" role="menu" aria-label="More workbench actions">
         <button id="btn-quick-http" type="button" role="menuitem">${renderWebviewIconSvg('send')}<span>Quick HTTP Drawer</span></button>
-        <button id="btn-select-module" type="button" role="menuitem">${renderWebviewIconSvg('package')}<span>Select Service / Module…</span></button>
         <button id="btn-configure-features" type="button" role="menuitem">${renderWebviewIconSvg('sliders')}<span>Feature Flags (Auto / Disable)…</span></button>
         <button id="btn-refresh" type="button" role="menuitem">${renderWebviewIconSvg('refresh')}<span>Refresh Workspace Index</span></button>
         <button id="btn-pop-out" type="button" role="menuitem">${renderWebviewIconSvg('external')}<span>Pop Out to New Window</span></button>

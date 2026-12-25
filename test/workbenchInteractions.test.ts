@@ -1,3 +1,4 @@
+import * as cp from 'child_process';
 import * as esbuild from 'esbuild';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -10,6 +11,7 @@ import {
   describeMissingLocalJvmError,
   verifyActuatorMatchesWorkspace,
 } from '../src/runtime/workspaceJvmMatcher';
+import { SpringLogStreamParser } from '../src/logs/logParser';
 import { buildWorkbenchHtml } from '../src/workbench/workbenchHtml';
 import { parseWebviewMessage } from '../src/workbench/workbenchProtocol';
 
@@ -267,25 +269,24 @@ describe('JDK tool resolution & macOS /usr/bin stub avoidance', () => {
   }
 });
 
-describe('Multi-module Actuator workspace verification', () => {
-  it('accepts a module app launched from its parent workspace root while rejecting foreign apps', () => {
+describe('Window-isolated Actuator verification & live log tap parsing', () => {
+  it('accepts the application loaded in this window while rejecting apps from other windows/IDEs', () => {
     const identity = {
       workspaceRoots: ['/repo/order-service'],
-      parentWorkspaceRoots: ['/repo'],
       appFqns: ['com.acme.order.OrderApplication'],
       appClassNames: ['OrderApplication'],
       appNames: ['order-service'],
       appPackages: ['com.acme.order'],
     };
 
-    const parentRootLaunch = verifyActuatorMatchesWorkspace(
+    const sameWindow = verifyActuatorMatchesWorkspace(
       {
         online: true,
         env: {
           propertySources: [
             {
               name: 'systemProperties',
-              properties: { 'user.dir': { value: '/repo' } },
+              properties: { 'user.dir': { value: '/repo/order-service' } },
             },
             {
               name: 'applicationConfig',
@@ -297,7 +298,7 @@ describe('Multi-module Actuator workspace verification', () => {
       },
       identity
     );
-    expect(parentRootLaunch.matches).toBe(true);
+    expect(sameWindow.matches).toBe(true);
 
     const foreignLaunch = verifyActuatorMatchesWorkspace(
       {
@@ -314,6 +315,64 @@ describe('Multi-module Actuator workspace verification', () => {
       identity
     );
     expect(foreignLaunch.matches).toBe(false);
+  });
+
+  it('parses both live Logback tap lines (without PID) and classic Spring Boot lines (with PID)', () => {
+    const parser = new SpringLogStreamParser(['com.acme.']);
+    const { added } = parser.parseLines([
+      '2026-12-25T21:30:00.123+05:30  INFO --- [http-nio-8080-exec-1] com.acme.OrderService                    : Order #42 created',
+      '2026-12-25T21:30:00.250Z ERROR --- [main] org.springframework.web.Dispatcher       : Failure',
+      '2026-12-25T21:30:01.000Z  WARN 6718 --- [orders] [http-nio-8080-exec-2] com.acme.OrderController : Slow request',
+    ]);
+    expect(added).toHaveLength(3);
+    expect(added[0]).toMatchObject({
+      level: 'INFO',
+      thread: 'http-nio-8080-exec-1',
+      logger: 'com.acme.OrderService',
+      loggerSimple: 'OrderService',
+      message: 'Order #42 created',
+      isAppLogger: true,
+    });
+    expect(added[1]).toMatchObject({
+      level: 'ERROR',
+      logger: 'org.springframework.web.Dispatcher',
+      isAppLogger: false,
+    });
+    expect(added[2]).toMatchObject({
+      level: 'WARN',
+      thread: 'http-nio-8080-exec-2',
+      logger: 'com.acme.OrderController',
+      message: 'Slow request',
+      isAppLogger: true,
+    });
+  });
+
+  it('guards live Logback tap agent against stale detach races, unstarted appenders, non-additive loggers, and JDK 8-25 compile errors', () => {
+    const tapSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/runtime/jvmLogTap.ts'), 'utf8');
+    const rtSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/runtime/springRuntimeManager.ts'), 'utf8');
+    expect(tapSrc).toContain('activeLogPath');
+    expect(tapSrc).toContain('isStarted');
+    expect(tapSrc).toContain('isAdditive');
+    expect(tapSrc).toContain('findLoadedClasses');
+    expect(tapSrc).not.toContain('true, StandardCharsets.UTF_8)');
+    expect(rtSrc).toContain('await this.detachActiveLogTapAsync()');
+
+    // If a real JDK javac is installed on this host, actually compile the embedded Java agent source
+    const javacBin = resolveJdkTool('javac');
+    if (javacBin && javacBin !== 'javac' && fs.existsSync(javacBin)) {
+      const m = tapSrc.match(/const AGENT_JAVA_SOURCE = String\.raw`([\s\S]*?)`;/);
+      expect(m).toBeTruthy();
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'su-agent-test-'));
+      try {
+        const javaFile = path.join(tmpDir, 'SpringUltimateLogTapAgent.java');
+        fs.writeFileSync(javaFile, m![1], 'utf8');
+        const res = cp.spawnSync(javacBin, ['-d', tmpDir, javaFile], { encoding: 'utf8' });
+        expect(res.status, res.stderr).toBe(0);
+        expect(fs.existsSync(path.join(tmpDir, 'SpringUltimateLogTapAgent.class'))).toBe(true);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
   });
 
   it('explains remote Actuator targets clearly when local jcmd cannot attach', async () => {
@@ -496,7 +555,6 @@ describe('Workbench webview Live Logs & toolbar click contracts', () => {
       ['log-btn-active-editor', 'loadActiveEditorLogs'],
       ['log-btn-clear', 'logClear'],
       ['btn-refresh', 'refresh'],
-      ['btn-select-module', 'selectModule'],
       ['btn-configure-features', 'configureFeatures'],
       ['btn-pop-out', 'popOut'],
     ];

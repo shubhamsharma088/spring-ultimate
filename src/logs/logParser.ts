@@ -388,10 +388,10 @@ export class SpringLogStreamParser {
   }
 
   private parseTextLine(line: string): ParsedLogEntry {
-    // Format A: Standard Spring Boot console
+    // Format A: Standard Spring Boot console (PID optional so live Logback/Log4j2 tap lines also parse cleanly)
     // 2026-12-22T16:45:12.340Z  INFO 12345 --- [app] [nio-8080-exec-1] c.l.r.RetryLabService : message
     const springStd = line.match(
-      /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+(ERROR|WARN|INFO|DEBUG|TRACE|FATAL)\s+\d+\s+---\s+(?:\[([^\]]*)\]\s+)?\[([^\]]*)\]\s+([^\s:]+)\s*:\s*(.*)$/
+      /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+(ERROR|WARN|INFO|DEBUG|TRACE|FATAL)\s+(?:\d+\s+)?---\s+(?:\[([^\]]*)\]\s+)?\[([^\]]*)\]\s+([^\s:]+)\s*:\s*(.*)$/
     );
     if (springStd) {
       const ts = springStd[1];

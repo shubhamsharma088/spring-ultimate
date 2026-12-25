@@ -9,11 +9,6 @@ export { execFileAsync };
 export interface WorkspaceJvmIdentity {
   workspaceRoots: string[];
   /**
-   * Optional parent workspace folders when `workspaceRoots` is narrowed to a single
-   * submodule/service (e.g. `mvn -pl service-a spring-boot:run` launched with `cwd` at repo root).
-   */
-  parentWorkspaceRoots?: string[];
-  /**
    * Optional configured/detected Actuator base URL used as a verified local-port PID fallback
    * when `jcmd -l` omits a running local JVM or lacks Spring keywords on its command line.
    */
@@ -398,17 +393,9 @@ export async function discoverWorkspaceSpringJvms(
     const classOrNameMatches =
       classLower.some((c) => cmdLower.includes(c) || argsNorm.includes(c)) ||
       nameLower.some((n) => n.length >= 3 && (cmdLower.includes(n) || argsNorm.includes(n)));
-    const parentCwdMatches =
-      Boolean(identity.parentWorkspaceRoots?.length) &&
-      isPathWithinWorkspace(effectiveCwd, identity.parentWorkspaceRoots!);
 
-    // If neither cwd nor ps args confirmed it yet, check jcmd VM.system_properties when preferred,
-    // matching app FQN/class, or launched from a parent workspace root (multi-module mvn/gradle run)
-    if (
-      !cwdMatches &&
-      !pathInArgsMatches &&
-      (isPreferred || exactFqnMatches || classOrNameMatches || parentCwdMatches)
-    ) {
+    // If neither cwd nor ps args confirmed it yet, check jcmd VM.system_properties when preferred or matching app FQN/class
+    if (!cwdMatches && !pathInArgsMatches && (isPreferred || exactFqnMatches || classOrNameMatches)) {
       sysProps = await getJvmSystemPropertiesBrief(proc.pid);
       if (sysProps.userDir) {
         effectiveCwd = effectiveCwd || sysProps.userDir;
@@ -422,25 +409,15 @@ export async function discoverWorkspaceSpringJvms(
       }
       if (!pathInArgsMatches && sysProps.javaCommand) {
         const jcLower = sysProps.javaCommand.toLowerCase();
-        if (
-          fqnLower.some((fqn) => jcLower.includes(fqn)) ||
-          ((parentCwdMatches || isPathWithinWorkspace(sysProps.userDir, identity.parentWorkspaceRoots ?? [])) &&
-            classLower.some((c) => jcLower.includes(c)))
-        ) {
+        if (fqnLower.some((fqn) => jcLower.includes(fqn))) {
           pathInArgsMatches = true;
         }
       }
     }
 
-    const parentRootWithModuleMatch =
-      !cwdMatches &&
-      !pathInArgsMatches &&
-      (parentCwdMatches || isPathWithinWorkspace(effectiveCwd, identity.parentWorkspaceRoots ?? [])) &&
-      (exactFqnMatches || classOrNameMatches);
-
     // HARD ISOLATION GATE:
-    // If we know the process's cwd and it is NOT inside this workspace AND its classpath/args are NOT inside this workspace, REJECT!
-    if (!cwdMatches && !pathInArgsMatches && !parentRootWithModuleMatch) {
+    // If we know the process's cwd and it is NOT inside this window's workspace AND its classpath/args are NOT inside this workspace, REJECT!
+    if (!cwdMatches && !pathInArgsMatches) {
       // Only allow an exact FQN match if cwd is completely unknown (e.g. Windows without lsof)
       if (!exactFqnMatches || Boolean(effectiveCwd)) {
         continue;
@@ -702,7 +679,7 @@ export async function verifyLocalPortOwnership(
     };
   }
 
-  // Double-check via jcmd VM.system_properties in case it's a JVM launched from a parent dir with workspace classpath
+  // Double-check via jcmd VM.system_properties in case it's a JVM launched with workspace classpath
   if (/\bjava\b/i.test(fullArgs)) {
     const sp = await getJvmSystemPropertiesBrief(pid);
     const cpNorm = (sp.classPath || '').replace(/\\/g, '/').toLowerCase();
@@ -711,31 +688,10 @@ export async function verifyLocalPortOwnership(
       const lower = fqn.toLowerCase();
       return lower && (jcLower.includes(lower) || argsNorm.includes(lower));
     });
-    const inParentRoot =
-      Boolean(identity.parentWorkspaceRoots?.length) &&
-      (isPathWithinWorkspace(sp.userDir, identity.parentWorkspaceRoots!) ||
-        isPathWithinWorkspace(cwd, identity.parentWorkspaceRoots!));
-    const classOrNameMatch =
-      identity.appClassNames.some((c) => {
-        const lower = c.toLowerCase();
-        return lower && (jcLower.includes(lower) || argsNorm.includes(lower));
-      }) ||
-      identity.appNames.some((n) => {
-        const lower = n.toLowerCase();
-        return lower.length >= 3 && (jcLower.includes(lower) || argsNorm.includes(lower));
-      });
-    const moduleBasenameInCp =
-      inParentRoot &&
-      normRoots.some((root) => {
-        const base = path.basename(root);
-        return base.length >= 2 && (cpNorm.includes('/' + base + '/') || cpNorm.includes(base + '/target/') || cpNorm.includes(base + '/build/'));
-      });
     if (
       isPathWithinWorkspace(sp.userDir, identity.workspaceRoots) ||
       normRoots.some((root) => cpNorm.includes(root + '/')) ||
-      fqnMatch ||
-      moduleBasenameInCp ||
-      (inParentRoot && classOrNameMatch)
+      fqnMatch
     ) {
       return {
         isLocalhost: true,
@@ -810,14 +766,10 @@ export function verifyActuatorMatchesWorkspace(
   if (remoteUserDir && identity.workspaceRoots.length > 0) {
     // Only reject if remoteUserDir is clearly a host path (not a container path like /app or /workspace)
     const looksLikeContainerPath = /^\/(?:app|workspace|usr|opt|srv|code)(?:\/|$)/i.test(remoteUserDir);
-    const inActiveRoots = isPathWithinWorkspace(remoteUserDir, identity.workspaceRoots);
-    const inParentRoots =
-      Boolean(identity.parentWorkspaceRoots?.length) &&
-      isPathWithinWorkspace(remoteUserDir, identity.parentWorkspaceRoots!);
-    if (!looksLikeContainerPath && !inActiveRoots && !inParentRoots) {
+    if (!looksLikeContainerPath && !isPathWithinWorkspace(remoteUserDir, identity.workspaceRoots)) {
       return {
         matches: false,
-        reason: `Actuator reports user.dir='${remoteUserDir}' which is outside this workspace`,
+        reason: `Actuator reports user.dir='${remoteUserDir}' which is outside this window's loaded project`,
       };
     }
   }

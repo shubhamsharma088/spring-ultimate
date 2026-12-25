@@ -591,7 +591,7 @@ function normalizeActuatorThreads(rawThreads: Array<Record<string, unknown>>): N
   });
 }
 
-function parseJcmdThreadPrint(rawText: string): NormalizedRawThread[] {
+export function parseJcmdThreadPrint(rawText: string): NormalizedRawThread[] {
   const blocks = rawText.split(/\r?\n(?=")/);
   const parsed: Array<NormalizedRawThread & { waitingLockAddr?: string; heldLockAddrs: string[] }> = [];
   const lockOwners = new Map<string, string>();

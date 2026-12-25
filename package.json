@@ -205,11 +205,6 @@
         "icon": "$(layers)"
       },
       {
-        "command": "springUltimate.selectModule",
-        "title": "Spring Ultimate: Select Active Service / Module",
-        "icon": "$(package)"
-      },
-      {
         "command": "springUltimate.configureFeatures",
         "title": "Spring Ultimate: Configure Feature Flags (Auto-Detect / Enable / Disable)",
         "icon": "$(settings-gear)"

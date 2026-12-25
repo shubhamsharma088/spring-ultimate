@@ -23,7 +23,6 @@ import {
   verifyLocalPortOwnership,
   WorkspaceJvmIdentity,
 } from './workspaceJvmMatcher';
-import { isPathInModule, matchJvmToModule } from '../index/moduleScopeHelper';
 import { attachJvmLogTap, detachJvmLogTap, JvmLogTapHandle } from './jvmLogTap';
 import { resolveConfiguredLogFilePathAsync } from './logDiscovery';
 import { probeReachableLoki as probeLokiTarget } from './lokiClient';
@@ -260,7 +259,6 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
   private lastLokiNs = 0;
   private sessionLogPath: string | undefined;
   private sessionMetaPath: string | undefined;
-  private sessionModuleDir: string | undefined;
   private preferredJvmPidOverride: string | undefined;
   private readonly savedServiceBuffers = new Map<
     string,
@@ -298,12 +296,8 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     this.sessionMetaPath = paths.metaFile;
   }
 
-  public getWorkspaceIdentity(ignoreActiveModule = false): WorkspaceJvmIdentity {
+  public getWorkspaceIdentity(): WorkspaceJvmIdentity {
     const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
-    const activeMod = ignoreActiveModule ? undefined : this.index.getActiveModuleDir();
-    // When a specific project/service module is selected, scope primary roots to that module
-    // while keeping parentWorkspaceRoots so `mvn -pl <mod> spring-boot:run` from repo root still verifies cleanly.
-    const roots = activeMod ? [activeMod] : workspaceRoots;
     const apps = this.index.getSpringBootApps();
     const appNames = new Set<string>();
     const propName = this.index.resolveProperty('spring.application.name');
@@ -316,8 +310,7 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
       }
     }
     return {
-      workspaceRoots: roots,
-      parentWorkspaceRoots: activeMod ? workspaceRoots : undefined,
+      workspaceRoots,
       actuatorUrl: this.index.getActuatorBaseUrl(),
       appFqns: apps.map((a) => a.fqn).filter(Boolean),
       appClassNames: apps.map((a) => a.className).filter(Boolean),
@@ -399,30 +392,20 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     if (this.preferredJvmPidOverride) return this.preferredJvmPidOverride;
     if (!this.session.pid) return undefined;
     if (this.session.status === 'stopped' || this.session.status === 'failed') return undefined;
-    const activeMod = this.index.getActiveModuleDir();
-    if (activeMod && this.sessionModuleDir && !isPathInModule(this.sessionModuleDir, activeMod)) {
-      return undefined;
-    }
     return String(this.session.pid);
   }
 
   /**
    * Switches active inspection (Logs, Live Actuator, JVM Inspector, Memory, Threads)
-   * to a specific project/module and/or running JVM PID while preserving each service's buffered logs.
+   * to a specific running JVM PID belonging to this window while preserving per-PID log buffers.
    */
-  public async switchToService(moduleDir?: string, targetPid?: string): Promise<void> {
-    const nextMod = moduleDir || undefined;
-    this.preferredJvmPidOverride = targetPid?.trim() || undefined;
+  public async selectJvmPid(targetPid?: string): Promise<void> {
+    const nextPid = targetPid?.trim() || undefined;
+    this.preferredJvmPidOverride = nextPid;
 
-    if (this.index.getActiveModuleDir() !== nextMod) {
-      this.index.setActiveModuleDir(nextMod);
-    }
-
-    const samePid = Boolean(targetPid && this.session.pid && String(this.session.pid) === targetPid);
-    const sameMod = Boolean(!targetPid && nextMod && this.sessionModuleDir && isPathInModule(this.sessionModuleDir, nextMod));
-    if (!samePid && !sameMod) {
-      const prevKey =
-        this.sessionModuleDir || (this.session.pid ? `pid:${this.session.pid}` : undefined);
+    const samePid = Boolean(nextPid && this.session.pid && String(this.session.pid) === nextPid);
+    if (!samePid) {
+      const prevKey = this.session.pid ? `pid:${this.session.pid}` : undefined;
       if (prevKey && this.logEntries.length > 0) {
         this.savedServiceBuffers.set(prevKey, {
           logs: [...this.logEntries],
@@ -430,11 +413,11 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
         });
       }
 
+      await this.detachActiveLogTapAsync();
       this.stopAllStreams();
       this.resetLogsInternal();
-      this.sessionModuleDir = nextMod;
 
-      const nextKey = nextMod || (targetPid ? `pid:${targetPid}` : undefined);
+      const nextKey = nextPid ? `pid:${nextPid}` : undefined;
       const restored = nextKey ? this.savedServiceBuffers.get(nextKey) : undefined;
       if (restored) {
         this.logEntries = [...restored.logs];
@@ -442,7 +425,7 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
           ...restored.session,
           sessionId: ++this.sessionSeq,
           attached: false,
-          pid: targetPid ? Number(targetPid) : restored.session.pid,
+          pid: nextPid ? Number(nextPid) : restored.session.pid,
           logCount: this.logEntries.length,
         };
         if (this.logEntries.length > 0) {
@@ -454,11 +437,9 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
           attached: false,
           source: 'idle',
           sourceLabel: 'Idle',
-          detail: nextMod
-            ? `Scoped to ${this.index.getActiveModuleLabel() || path.basename(nextMod)} — probing running JVM…`
-            : 'Probing workspace JVMs…',
+          detail: 'Probing running JVM in this window…',
           status: 'idle',
-          pid: targetPid ? Number(targetPid) : undefined,
+          pid: nextPid ? Number(nextPid) : undefined,
           canStopProcess: false,
           canDetach: false,
           logCount: 0,
@@ -469,14 +450,14 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
       this.emitSessionChange();
     }
 
-    if (targetPid) {
-      const livePort = await getListeningPortForPid(targetPid);
+    if (nextPid) {
+      const livePort = await getListeningPortForPid(nextPid);
       if (livePort) {
         this.index.setDetectedBaseUrl(`http://localhost:${livePort}`);
       }
     }
 
-    await this.detectAndAttachIfRunning(targetPid);
+    await this.detectAndAttachIfRunning(nextPid);
   }
 
   public isRunningOrStarting(): boolean {
@@ -1287,15 +1268,16 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
           const handle = await fs.promises.open(filePath, 'r');
           try {
             const buf = Buffer.alloc(len);
-            await handle.read(buf, 0, len, this.tailedFileOffset);
-            this.tailedFileOffset = stat.size;
-
-            partial += buf.toString('utf8');
-            const lines = partial.split('\n');
-            partial = lines.pop() ?? '';
-            const cleaned = lines.map(normalizeTerminalLine).filter((l) => l.trim().length > 0);
-            if (cleaned.length > 0 && this.activeStreamToken === token) {
-              this.ingestRawLines(cleaned);
+            const { bytesRead } = await handle.read(buf, 0, len, this.tailedFileOffset);
+            if (bytesRead > 0) {
+              this.tailedFileOffset += bytesRead;
+              partial += buf.subarray(0, bytesRead).toString('utf8');
+              const lines = partial.split('\n');
+              partial = lines.pop() ?? '';
+              const cleaned = lines.map(normalizeTerminalLine).filter((l) => l.trim().length > 0);
+              if (cleaned.length > 0 && this.activeStreamToken === token) {
+                this.ingestRawLines(cleaned);
+              }
             }
           } finally {
             await handle.close();
@@ -1372,10 +1354,7 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     session: RuntimeSessionInfo;
   }> {
     const effectivePid = preferredPid ?? this.getPreferredPid();
-    const activeMod = this.index.getActiveModuleDir();
-    const matchesActiveScope =
-      (!preferredPid || String(this.session.pid ?? '') === preferredPid) &&
-      (!activeMod || !this.sessionModuleDir || isPathInModule(this.sessionModuleDir, activeMod));
+    const matchesActiveScope = !preferredPid || String(this.session.pid ?? '') === preferredPid;
 
     // 1. Already attached to a live terminal, sidebar, or debug session matching this target
     if (
@@ -1468,10 +1447,6 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
       : basePortCheck.portCheck.listeningPid
         ? Number(basePortCheck.portCheck.listeningPid)
         : undefined;
-
-    this.sessionModuleDir =
-      this.index.getActiveModuleDir() ??
-      (matchedJvm ? matchJvmToModule(matchedJvm, this.index.getAvailableModules())?.dir : undefined);
 
     await this.attachBestLogSourceForWorkspaceApp({
       snap,
@@ -1582,11 +1557,21 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     this._onDidAppBecomeReady.fire(this.getSession());
   }
 
+  private async detachActiveLogTapAsync(): Promise<void> {
+    if (!this.activeLogTap) return;
+    const prev = this.activeLogTap;
+    this.activeLogTap = undefined;
+    await detachJvmLogTap(prev);
+  }
+
   /**
    * Dynamically attaches the Loki-free JVM Log Tap agent to a verified workspace PID
    * and tails its live output stream into Log Explorer + workspace session log file.
    */
   public async startLiveJvmLogTap(pid: string, cmd?: string): Promise<boolean> {
+    // CRITICAL: Await detaching any prior log tap BEFORE attaching the new tap so an async
+    // stopNonTerminalResources() detach can never kill the newly attached Logback/Log4j2 appender!
+    await this.detachActiveLogTapAsync();
     const res = await attachJvmLogTap(pid);
     if (!res.ok) {
       return false;
@@ -1603,7 +1588,7 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     if (cmd) {
       this.session.appClass = cmd.split(/\s+/)[0]?.split('.').pop();
     }
-    this.session.detail = `Attached to workspace PID ${pid} via live ${handle.mode} log tap (no Loki required) — streaming new log events in real time`;
+    this.session.detail = `Attached to PID ${pid} via live ${handle.mode} log tap (no Loki required) — streaming new log events in real time`;
     this.emitSessionChange();
     return true;
   }
@@ -1664,17 +1649,12 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
 
     const actuatorUrl = this.index.getActuatorBaseUrl();
 
-    // 1. Discover ONLY THIS workspace's Spring JVMs + verify Actuator ownership + Loki in parallel.
-    // When scoped to a module with no running JVM, also surface other running JVMs from the same workspace so the user can attach & switch.
-    const [scopedJvms, allWorkspaceJvms, portCheck, loki] = await Promise.all([
+    // 1. Discover ONLY THIS window's Spring JVMs + verify Actuator ownership + Loki in parallel.
+    const [jvms, portCheck, loki] = await Promise.all([
       this.discoverLocalSpringJvms(),
-      this.index.getActiveModuleDir()
-        ? discoverWorkspaceSpringJvms(this.getWorkspaceIdentity(true), this.getPreferredPid())
-        : Promise.resolve<DiscoveredWorkspaceJvm[]>([]),
       this.verifyTargetBelongsToWorkspace(actuatorUrl),
       this.probeReachableLoki(),
     ]);
-    const jvms = scopedJvms.length > 0 ? scopedJvms : allWorkspaceJvms;
 
     let snap = portCheck.ok
       ? await fetchActuatorSnapshot(actuatorUrl, this.index.getActuatorAuthHeader())
@@ -1715,12 +1695,6 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
         detail: `${jvm.cmd || `PID ${jvm.pid}`} • matched via ${jvm.matchReason}`,
         action: async () => {
           this.preferredJvmPidOverride = jvm.pid;
-          const matchedMod = matchJvmToModule(jvm, this.index.getAvailableModules());
-          if (matchedMod && this.index.getActiveModuleDir() && !isPathInModule(matchedMod.dir, this.index.getActiveModuleDir())) {
-            this.index.setActiveModuleDir(matchedMod.dir);
-          }
-          this.sessionModuleDir = this.index.getActiveModuleDir() ?? matchedMod?.dir;
-
           const livePort = await getListeningPortForPid(jvm.pid);
           if (livePort) {
             this.index.setDetectedBaseUrl(`http://localhost:${livePort}`);

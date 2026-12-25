@@ -19,47 +19,9 @@ const vscode = acquireVsCodeApi();
 
     const wbShellEl = document.querySelector('.wb-shell');
     const liveStatusEl = document.getElementById('wb-live-status');
-    const wbModuleSelectEl = document.getElementById('wb-module-select');
     const wbAppNameEl = document.getElementById('wb-app-name');
     const wbProfileMetaEl = document.getElementById('wb-profile-meta');
     const wbTablist = document.getElementById('wb-tablist');
-
-    if (wbModuleSelectEl) {
-      wbModuleSelectEl.addEventListener('change', () => {
-        latestJvm = null;
-        latestLive = null;
-        latestMemory = null;
-        latestHistogram = null;
-        histogramLoading = false;
-        latestRadar = null;
-        latestStartup = null;
-        latestThreadDiff = null;
-        vscode.postMessage({ type: 'setActiveModule', moduleDir: wbModuleSelectEl.value || '' });
-      });
-    }
-
-    function syncModuleSelector(summary) {
-      if (!wbModuleSelectEl || !summary) return;
-      const mods = Array.isArray(summary.modules) ? summary.modules : [];
-      if (mods.length <= 1) {
-        wbModuleSelectEl.hidden = true;
-        return;
-      }
-      wbModuleSelectEl.hidden = false;
-      const curVal = summary.activeModuleDir || '';
-      wbModuleSelectEl.textContent = '';
-      const allOpt = document.createElement('option');
-      allOpt.value = '';
-      allOpt.textContent = 'All Projects (' + mods.length + ')';
-      wbModuleSelectEl.appendChild(allOpt);
-      for (const mod of mods) {
-        const opt = document.createElement('option');
-        opt.value = mod.dir;
-        opt.textContent = mod.name + (mod.port ? ' :' + mod.port : '');
-        wbModuleSelectEl.appendChild(opt);
-      }
-      wbModuleSelectEl.value = curVal;
-    }
 
     let vizState = null;
     let latestLive = null;
@@ -1786,8 +1748,11 @@ const vscode = acquireVsCodeApi();
     let jvmPropSearch = '';
     let jvmHistSearch = '';
     let jvmClSearch = '';
-    let jvmCmdOutput = null; // { ok, commandId, pid, capturedAt, output, filePath, error }
+    let jvmCmdOutput = null; // { ok, commandId, pid, capturedAt, output, parsed, filePath, error }
     let jvmCmdRunning = '';
+    let jvmCmdViewMode = 'structured'; // 'structured' | 'raw'
+    let jvmCmdSearch = '';
+    let jvmCmdThreadState = 'ALL';
     let jvmFlagHelpMap = {};
     let threadStateHelpMap = {};
     let jvmMemoryAreaHelpMap = {};
@@ -2548,9 +2513,8 @@ const vscode = acquireVsCodeApi();
         idWrap.appendChild(makeStatusBadge(jvmLoading ? 'PROBING JVM…' : 'JVM OFFLINE', 'warn'));
         const offlineNote = document.createElement('span');
         offlineNote.className = 'muted';
-        const modTag = vizState && vizState.summary && vizState.summary.activeModule ? ' for "' + vizState.summary.activeModule + '"' : '';
         const cfgJava = vizState && vizState.dependencies && vizState.dependencies.javaVersion ? ' (Project Java ' + vizState.dependencies.javaVersion + ')' : '';
-        offlineNote.textContent = 'No running JVM detected' + modTag + cfgJava;
+        offlineNote.textContent = 'No running JVM detected for this window' + cfgJava;
         idWrap.appendChild(offlineNote);
       }
 
@@ -3280,6 +3244,9 @@ const vscode = acquireVsCodeApi();
       card.appendChild(btnRow);
 
       if (jvmCmdOutput) {
+        const hasParsed = Boolean(jvmCmdOutput.ok && jvmCmdOutput.parsed);
+        const activeMode = hasParsed ? jvmCmdViewMode : 'raw';
+
         const outBar = document.createElement('div');
         outBar.className = 'row';
         outBar.style.justifyContent = 'space-between';
@@ -3293,8 +3260,18 @@ const vscode = acquireVsCodeApi();
 
         const outBtns = document.createElement('div');
         outBtns.className = 'row';
+        if (hasParsed) {
+          const modeGroup = document.createElement('div');
+          modeGroup.className = 'jvm-view-toggle';
+          const sBtn = mkPill('Structured', () => { jvmCmdViewMode = 'structured'; renderJavaWorkspace(); }, 'View parsed tables, cards, and collapsible sections', 'layers');
+          if (activeMode === 'structured') sBtn.classList.add('active');
+          const rBtn = mkPill('Raw', () => { jvmCmdViewMode = 'raw'; renderJavaWorkspace(); }, 'View raw jcmd stdout', 'terminal');
+          if (activeMode === 'raw') rBtn.classList.add('active');
+          modeGroup.append(sBtn, rBtn);
+          outBtns.appendChild(modeGroup);
+        }
         if (jvmCmdOutput.output) {
-          outBtns.appendChild(mkPill('Copy Output', () => vscode.postMessage({ type: 'copyText', text: jvmCmdOutput.output })));
+          outBtns.appendChild(mkPill('Copy Output', () => vscode.postMessage({ type: 'copyText', text: jvmCmdOutput.output }), 'Copy raw jcmd output to clipboard', 'copy'));
         }
         if (jvmCmdOutput.filePath) {
           outBtns.appendChild(
@@ -3304,11 +3281,250 @@ const vscode = acquireVsCodeApi();
         outBar.append(status, outBtns);
         card.appendChild(outBar);
 
-        const pre = document.createElement('pre');
-        pre.className = 'mono';
-        pre.style.cssText = 'white-space:pre-wrap;font-size:11.5px;max-height:480px;overflow:auto;padding:10px;border-radius:6px;background:color-mix(in srgb, var(--surface) 60%, var(--card));margin:0;';
-        pre.textContent = jvmCmdOutput.ok ? (jvmCmdOutput.output || '(empty output)') : (jvmCmdOutput.error || 'Command failed');
-        card.appendChild(pre);
+        if (!jvmCmdOutput.ok) {
+          const errBox = document.createElement('div');
+          errBox.className = 'callout warn';
+          errBox.textContent = jvmCmdOutput.error || 'Command failed';
+          card.appendChild(errBox);
+        } else {
+          // Summary pills (in structured mode) + live search bar (both Structured & Raw)
+          const parsed = jvmCmdOutput.parsed;
+          const filterBar = document.createElement('div');
+          filterBar.className = 'row';
+          filterBar.style.justifyContent = 'space-between';
+
+          const sumWrap = document.createElement('div');
+          sumWrap.className = 'row';
+          if (activeMode === 'structured' && parsed && Array.isArray(parsed.summary)) {
+            for (const sp of parsed.summary) {
+              const color = sp.tone === 'err' ? 'var(--red)' : sp.tone === 'warn' ? 'var(--orange)' : sp.tone === 'ok' ? 'var(--green)' : 'var(--blue)';
+              sumWrap.appendChild(mkBadge(sp.label + ': ' + sp.value, color));
+            }
+          }
+
+          const searchIn = document.createElement('input');
+          searchIn.type = 'search';
+          searchIn.placeholder = activeMode === 'raw' ? 'Filter output lines…' : 'Filter parsed results…';
+          searchIn.value = jvmCmdSearch;
+          searchIn.style.maxWidth = '320px';
+          filterBar.append(sumWrap, searchIn);
+          card.appendChild(filterBar);
+
+          const outHost = document.createElement('div');
+          outHost.className = 'stack';
+          card.appendChild(outHost);
+
+          const renderRawPre = (text, q) => {
+            const pre = document.createElement('pre');
+            pre.className = 'mono';
+            pre.style.cssText = 'white-space:pre-wrap;font-size:11.5px;max-height:480px;overflow:auto;padding:10px;border-radius:6px;background:color-mix(in srgb, var(--surface) 60%, var(--card));margin:0;';
+            if (!q) {
+              pre.textContent = text || '(empty output)';
+            } else {
+              const allLines = String(text || '').split(/\r?\n/);
+              const matched = allLines.filter((l) => l.toLowerCase().includes(q));
+              const info = document.createElement('div');
+              info.className = 'muted';
+              info.textContent = 'Matching ' + matched.length + ' of ' + allLines.length + ' lines';
+              outHost.appendChild(info);
+              pre.textContent = matched.length ? matched.join('\n') : '(no matching lines)';
+            }
+            outHost.appendChild(pre);
+          };
+
+          const drawJcmdOutput = () => {
+            outHost.textContent = '';
+            const q = (jvmCmdSearch || '').trim().toLowerCase();
+
+            if (activeMode === 'raw' || !parsed) {
+              renderRawPre(jvmCmdOutput.output || '', q);
+              return;
+            }
+
+            if (parsed.kind === 'table') {
+              if (parsed.note && (!parsed.rows || parsed.rows.length === 0)) {
+                const note = document.createElement('div');
+                note.className = 'callout';
+                note.textContent = parsed.note;
+                outHost.appendChild(note);
+                return;
+              }
+              const rows = (parsed.rows || []).filter((r) => !q || r.some((cell) => String(cell).toLowerCase().includes(q)));
+              const cnt = document.createElement('div');
+              cnt.className = 'muted';
+              cnt.textContent = 'Showing ' + rows.length + ' of ' + (parsed.rows || []).length + ' rows';
+              outHost.appendChild(cnt);
+              if (rows.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'muted';
+                empty.textContent = 'No rows match "' + jvmCmdSearch.trim() + '".';
+                outHost.appendChild(empty);
+                return;
+              }
+              outHost.appendChild(
+                mkResponsiveTable(parsed.title || 'jcmd output table', parsed.columns || [], (tbody, headers) => {
+                  for (const row of rows) {
+                    const tr = document.createElement('tr');
+                    row.forEach((cell, idx) => {
+                      const td = document.createElement('td');
+                      td.dataset.label = headers[idx] || '';
+                      if (idx === 0 || idx === 1) td.className = 'mono';
+                      td.textContent = cell;
+                      tr.appendChild(td);
+                    });
+                    tbody.appendChild(tr);
+                  }
+                })
+              );
+              return;
+            }
+
+            if (parsed.kind === 'codecache') {
+              const pools = (parsed.pools || []).filter((p) => !q || p.name.toLowerCase().includes(q));
+              const grid = document.createElement('div');
+              grid.className = 'metrics-grid';
+              for (const p of pools) {
+                const item = mkJvmKpi(
+                  p.name,
+                  formatKb(p.usedKb) + ' / ' + formatKb(p.sizeKb),
+                  p.usedPct + '% used • max ' + formatKb(p.maxUsedKb) + ' • free ' + formatKb(p.freeKb)
+                );
+                item.appendChild(mkJvmMeterBar(p.usedPct, p.usedPct >= 85 ? 'var(--red)' : 'var(--cyan)'));
+                grid.appendChild(item);
+              }
+              outHost.appendChild(grid);
+              return;
+            }
+
+            if (parsed.kind === 'flags') {
+              const rows = (parsed.flags || []).filter((f) => !q || f.raw.toLowerCase().includes(q) || f.name.toLowerCase().includes(q) || f.category.toLowerCase().includes(q));
+              const cnt = document.createElement('div');
+              cnt.className = 'muted';
+              cnt.textContent = 'Showing ' + Math.min(rows.length, 200) + ' of ' + rows.length + ' matching flags (hover flag names for explanations)';
+              outHost.appendChild(cnt);
+              outHost.appendChild(
+                mkResponsiveTable('Effective JVM flags', ['Flag', 'Value', 'Category', 'Raw'], (tbody, headers) => {
+                  for (const f of rows.slice(0, 200)) {
+                    const tr = document.createElement('tr');
+                    const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono';
+                    const nameSpan = document.createElement('span'); nameSpan.textContent = f.name;
+                    attachJvmFlagTooltip(nameSpan, f.name);
+                    c1.appendChild(nameSpan);
+                    const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.className = 'mono'; c2.textContent = f.value;
+                    const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = f.category;
+                    const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.className = 'mono muted'; c4.textContent = f.raw;
+                    tr.append(c1, c2, c3, c4);
+                    tbody.appendChild(tr);
+                  }
+                })
+              );
+              return;
+            }
+
+            if (parsed.kind === 'threads') {
+              const stRow = document.createElement('div');
+              stRow.className = 'row';
+              const states = ['ALL', 'RUNNABLE', 'BLOCKED', 'WAITING', 'TIMED_WAITING'];
+              for (const st of states) {
+                const count = st === 'ALL' ? (parsed.threads || []).length : ((parsed.stateCounts && parsed.stateCounts[st]) || 0);
+                if (st !== 'ALL' && count === 0) continue;
+                const b = mkPill(st + ' (' + count + ')', () => { jvmCmdThreadState = st; drawJcmdOutput(); });
+                if (jvmCmdThreadState === st) b.classList.add('active');
+                stRow.appendChild(b);
+              }
+              outHost.appendChild(stRow);
+
+              const threads = (parsed.threads || []).filter((t) => {
+                if (jvmCmdThreadState !== 'ALL' && t.state !== jvmCmdThreadState) return false;
+                if (!q) return true;
+                return (
+                  t.name.toLowerCase().includes(q) ||
+                  t.state.toLowerCase().includes(q) ||
+                  (t.lockName && t.lockName.toLowerCase().includes(q)) ||
+                  (t.stackLines || []).some((s) => s.toLowerCase().includes(q))
+                );
+              });
+
+              const cnt = document.createElement('div');
+              cnt.className = 'muted';
+              cnt.textContent = 'Showing ' + Math.min(threads.length, 100) + ' of ' + threads.length + ' threads';
+              outHost.appendChild(cnt);
+
+              for (const t of threads.slice(0, 100)) {
+                const det = document.createElement('details');
+                det.className = 'mwg-details';
+                if (t.state === 'BLOCKED') det.open = true;
+                const sum = document.createElement('summary');
+                const stColor = t.state === 'BLOCKED' ? 'var(--red)' : t.state === 'RUNNABLE' ? 'var(--green)' : 'var(--orange)';
+                const badge = mkBadge(t.state, stColor);
+                const titleSpan = document.createElement('span');
+                titleSpan.className = 'mono';
+                titleSpan.style.marginLeft = '6px';
+                titleSpan.textContent = t.name + (t.daemon ? ' (daemon)' : '') + (t.lockName ? ' • waiting on ' + t.lockName + (t.lockOwnerName ? ' (held by ' + t.lockOwnerName + ')' : '') : '');
+                sum.append(badge, titleSpan);
+                det.appendChild(sum);
+                const pre = document.createElement('pre');
+                pre.className = 'mono';
+                pre.style.cssText = 'white-space:pre-wrap;font-size:11px;margin:6px 0 0;padding:8px;border-radius:5px;background:color-mix(in srgb, var(--surface) 60%, var(--card));';
+                pre.textContent = (t.stackLines && t.stackLines.length) ? t.stackLines.join('\n') : '(no Java stack frames)';
+                det.appendChild(pre);
+                outHost.appendChild(det);
+              }
+              return;
+            }
+
+            if (parsed.kind === 'sections') {
+              const matchedSections = (parsed.sections || []).filter((sec) => {
+                if (!q) return true;
+                return sec.title.toLowerCase().includes(q) || sec.body.toLowerCase().includes(q);
+              });
+              if (matchedSections.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'muted';
+                empty.textContent = 'No sections match "' + jvmCmdSearch.trim() + '".';
+                outHost.appendChild(empty);
+                return;
+              }
+              for (const sec of matchedSections) {
+                const det = document.createElement('details');
+                det.className = 'mwg-details';
+                if (q || sec.defaultOpen) det.open = true;
+                const sum = document.createElement('summary');
+                sum.textContent = sec.title + ' (' + sec.lineCount + ' lines)';
+                det.appendChild(sum);
+
+                if (sec.kvPairs && sec.kvPairs.length >= 2 && !q) {
+                  det.appendChild(
+                    mkResponsiveTable(sec.title + ' key metrics', ['Field', 'Value'], (tbody, headers) => {
+                      for (const kv of sec.kvPairs) {
+                        const tr = document.createElement('tr');
+                        const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.textContent = kv.key;
+                        const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.className = 'mono'; c2.textContent = kv.value;
+                        tr.append(c1, c2);
+                        tbody.appendChild(tr);
+                      }
+                    })
+                  );
+                }
+
+                const pre = document.createElement('pre');
+                pre.className = 'mono';
+                pre.style.cssText = 'white-space:pre-wrap;font-size:11px;max-height:300px;overflow:auto;margin:6px 0 0;padding:8px;border-radius:5px;background:color-mix(in srgb, var(--surface) 60%, var(--card));';
+                pre.textContent = q
+                  ? sec.body.split(/\r?\n/).filter((l) => l.toLowerCase().includes(q)).join('\n') || sec.body
+                  : sec.body;
+                det.appendChild(pre);
+                outHost.appendChild(det);
+              }
+              return;
+            }
+
+            renderRawPre(jvmCmdOutput.output || '', q);
+          };
+
+          searchIn.addEventListener('input', () => { jvmCmdSearch = searchIn.value; drawJcmdOutput(); });
+          drawJcmdOutput();
+        }
       }
 
       body.appendChild(card);
@@ -7131,8 +7347,6 @@ const vscode = acquireVsCodeApi();
     const maxWbBtn = document.getElementById('btn-maximize-wb');
     if (maxWbBtn) maxWbBtn.addEventListener('click', () => vscode.postMessage({ type: 'toggleMaximize' }));
     document.getElementById('btn-quick-http').addEventListener('click', () => { hideMorePop(); void openHttpDrawer(); });
-    const selModBtn = document.getElementById('btn-select-module');
-    if (selModBtn) selModBtn.addEventListener('click', () => { hideMorePop(); vscode.postMessage({ type: 'selectModule' }); });
     const cfgFeatBtn = document.getElementById('btn-configure-features');
     if (cfgFeatBtn) cfgFeatBtn.addEventListener('click', () => { hideMorePop(); vscode.postMessage({ type: 'configureFeatures' }); });
     document.getElementById('btn-refresh').addEventListener('click', () => { hideMorePop(); vscode.postMessage({ type: 'refresh' }); });
@@ -7146,8 +7360,7 @@ const vscode = acquireVsCodeApi();
       if (msg.type === 'visualizerState') {
         vizState = msg;
         const s = msg.summary;
-        syncModuleSelector(s);
-        wbAppNameEl.textContent = s.activeModule || s.appName;
+        wbAppNameEl.textContent = s.appName;
         wbProfileMetaEl.textContent = '• ' + s.activeProfile + ' :' + s.port + (s.virtualThreads ? ' ⚡VT' : '');
         if (msg.concurrency && !simState) simScenario = msg.concurrency.virtualThreadsEnabled ? 'virtual' : 'platform';
         if (typeof renderSampleStackButtons === 'function') renderSampleStackButtons();
@@ -7212,6 +7425,8 @@ const vscode = acquireVsCodeApi();
       } else if (msg.type === 'jvmCommandResult') {
         jvmCmdOutput = msg.result;
         jvmCmdRunning = '';
+        jvmCmdSearch = '';
+        jvmCmdThreadState = 'ALL';
         if (activeSection === 'java' && subView.java === 'jcmd') renderJavaWorkspace();
       } else if (msg.type === 'interviewData') {
         if (interviewController) interviewController.onData(msg);

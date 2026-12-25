@@ -4,7 +4,6 @@ import { ActuatorNode, ActuatorTreeProvider } from '../actuator/actuatorTreeProv
 import { evictActuatorCache, setLiveLogLevel } from '../actuator/actuatorClient';
 import { FEATURE_CATALOG, FeatureFlagMode } from '../config/featureFlags';
 import { SpringDiagnosticsManager } from '../diagnostics/springDiagnostics';
-import { SpringRuntimeSessionManager } from '../runtime/springRuntimeManager';
 import { SpringWorkbenchPanel } from '../workbench/springWorkbenchPanel';
 import { validateHttpUrl } from '../utils/urlSecurity';
 import { confirmMutatingAction, confirmTargetUrlIfRemote } from '../utils/vscodeSecurity';
@@ -12,13 +11,12 @@ import { confirmMutatingAction, confirmTargetUrlIfRemote } from '../utils/vscode
 export interface ActuatorAndConfigDeps {
   context: vscode.ExtensionContext;
   index: SpringIndex;
-  runtime: SpringRuntimeSessionManager;
   actuatorTree: ActuatorTreeProvider;
   diagnosticsManager: SpringDiagnosticsManager;
 }
 
 export function registerActuatorAndConfigCommands(deps: ActuatorAndConfigDeps): vscode.Disposable[] {
-  const { context, index, runtime, actuatorTree, diagnosticsManager } = deps;
+  const { context, index, actuatorTree, diagnosticsManager } = deps;
 
   return [
     vscode.commands.registerCommand('springUltimate.setBaseUrl', async () => {
@@ -94,36 +92,6 @@ export function registerActuatorAndConfigCommands(deps: ActuatorAndConfigDeps): 
       diagnosticsManager.refresh();
       void vscode.window.showInformationMessage(
         `Spring Ultimate active profile set to '${index.getActiveProfile()}'.`
-      );
-    }),
-
-    vscode.commands.registerCommand('springUltimate.selectModule', async () => {
-      const modules = index.getAvailableModules();
-      const current = index.getActiveModuleDir();
-      const picks = [
-        {
-          label: '$(folder) All Modules (Workspace Default)',
-          description: !current ? '(active)' : undefined,
-          dir: undefined as string | undefined,
-        },
-        ...modules.map((m) => ({
-          label: `$(package) ${m.name}`,
-          description: `${m.appClass ? m.appClass + ' ' : ''}${current === m.dir ? '(active)' : ''}`.trim(),
-          dir: m.dir as string | undefined,
-        })),
-      ];
-      const chosen = await vscode.window.showQuickPick(picks, {
-        placeHolder:
-          'Select active Spring Maven/Gradle module (scopes port, Actuator URL, properties & Run)',
-      });
-      if (!chosen) return;
-      await runtime.switchToService(chosen.dir);
-      diagnosticsManager.refresh();
-      await actuatorTree.refresh();
-      void vscode.window.showInformationMessage(
-        chosen.dir
-          ? `Spring Ultimate active module set to '${index.getActiveModuleLabel()}' (${index.getBaseUrl()}).`
-          : `Spring Ultimate scoped to workspace default (${index.getBaseUrl()}).`
       );
     }),
 

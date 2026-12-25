@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 
 public final class SpringUltimateLogTapAgent {
   private static final String APPENDER_NAME = "SPRING_ULTIMATE_LOG_TAP";
+  private static volatile String activeLogPath;
   private static volatile PrintStream origOut;
   private static volatile PrintStream origErr;
   private static volatile FileOutputStream teeFos;
@@ -35,11 +36,18 @@ public final class SpringUltimateLogTapAgent {
     if (logPath.isEmpty()) return;
 
     if ("detach".equalsIgnoreCase(action)) {
+      String cur = activeLogPath;
+      if (cur != null && !cur.equals(logPath)) {
+        // Stale detach from a superseded tap file — never detach the newer active tap!
+        return;
+      }
+      activeLogPath = null;
       detachAll(inst);
       return;
     }
 
     if ("attach".equalsIgnoreCase(action)) {
+      activeLogPath = logPath;
       String mode = "none";
       if (tryAttachLogback(inst, logPath)) {
         mode = "logback";
@@ -67,84 +75,132 @@ public final class SpringUltimateLogTapAgent {
     tryDetachStdoutTee();
   }
 
-  private static Class<?> findLoadedClass(Instrumentation inst, String fqn) {
+  private static java.util.List<Class<?>> findLoadedClasses(Instrumentation inst, String fqn) {
+    java.util.List<Class<?>> found = new java.util.ArrayList<>();
     for (Class<?> c : inst.getAllLoadedClasses()) {
       if (fqn.equals(c.getName())) {
-        return c;
+        found.add(c);
       }
     }
-    return null;
+    return found;
   }
 
-  private static boolean tryAttachLogback(Instrumentation inst, String logPath) {
-    try {
-      Class<?> lfClass = findLoadedClass(inst, "org.slf4j.LoggerFactory");
-      if (lfClass == null) return false;
-      Object factory = lfClass.getMethod("getILoggerFactory").invoke(null);
-      if (factory == null || !"ch.qos.logback.classic.LoggerContext".equals(factory.getClass().getName())) {
-        return false;
-      }
-      ClassLoader cl = factory.getClass().getClassLoader();
-      Class<?> contextIface = Class.forName("ch.qos.logback.core.Context", false, cl);
-      Class<?> encoderIface = Class.forName("ch.qos.logback.core.encoder.Encoder", false, cl);
-      Class<?> appenderIface = Class.forName("ch.qos.logback.core.Appender", false, cl);
-      Class<?> patternEncoderCls = Class.forName("ch.qos.logback.classic.encoder.PatternLayoutEncoder", true, cl);
-      Class<?> fileAppenderCls = Class.forName("ch.qos.logback.core.FileAppender", true, cl);
-
-      Object rootLogger = factory.getClass().getMethod("getLogger", String.class).invoke(factory, "ROOT");
-      if (rootLogger == null) return false;
-
-      // Remove existing tap appender if re-attaching
-      try {
-        Object existing = rootLogger.getClass().getMethod("getAppender", String.class).invoke(rootLogger, APPENDER_NAME);
-        if (existing != null) {
-          rootLogger.getClass().getMethod("detachAppender", String.class).invoke(rootLogger, APPENDER_NAME);
-          existing.getClass().getMethod("stop").invoke(existing);
-        }
-      } catch (Throwable ignored) {
-      }
-
-      Object encoder = patternEncoderCls.getDeclaredConstructor().newInstance();
-      patternEncoderCls.getMethod("setContext", contextIface).invoke(encoder, factory);
-      patternEncoderCls.getMethod("setPattern", String.class).invoke(
-          encoder,
-          "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %5p --- [%t] %-40.40logger{39} : %m%n%ex"
-      );
-      patternEncoderCls.getMethod("start").invoke(encoder);
-
-      Object appender = fileAppenderCls.getDeclaredConstructor().newInstance();
-      fileAppenderCls.getMethod("setContext", contextIface).invoke(appender, factory);
-      fileAppenderCls.getMethod("setName", String.class).invoke(appender, APPENDER_NAME);
-      fileAppenderCls.getMethod("setFile", String.class).invoke(appender, logPath);
-      fileAppenderCls.getMethod("setAppend", boolean.class).invoke(appender, true);
-      try {
-        fileAppenderCls.getMethod("setImmediateFlush", boolean.class).invoke(appender, true);
-      } catch (Throwable ignored) {
-      }
-      fileAppenderCls.getMethod("setEncoder", encoderIface).invoke(appender, encoder);
-      fileAppenderCls.getMethod("start").invoke(appender);
-
-      rootLogger.getClass().getMethod("addAppender", appenderIface).invoke(rootLogger, appender);
-      return true;
-    } catch (Throwable t) {
-      return false;
-    }
+  private static Class<?> findLoadedClass(Instrumentation inst, String fqn) {
+    java.util.List<Class<?>> list = findLoadedClasses(inst, fqn);
+    return list.isEmpty() ? null : list.get(0);
   }
 
-  private static void tryDetachLogback(Instrumentation inst) {
+  private static void detachAppenderFromLogger(Object logger) {
     try {
-      Class<?> lfClass = findLoadedClass(inst, "org.slf4j.LoggerFactory");
-      if (lfClass == null) return;
-      Object factory = lfClass.getMethod("getILoggerFactory").invoke(null);
-      if (factory == null || !"ch.qos.logback.classic.LoggerContext".equals(factory.getClass().getName())) return;
-      Object rootLogger = factory.getClass().getMethod("getLogger", String.class).invoke(factory, "ROOT");
-      if (rootLogger == null) return;
-      Object existing = rootLogger.getClass().getMethod("getAppender", String.class).invoke(rootLogger, APPENDER_NAME);
+      Object existing = logger.getClass().getMethod("getAppender", String.class).invoke(logger, APPENDER_NAME);
       if (existing != null) {
-        rootLogger.getClass().getMethod("detachAppender", String.class).invoke(rootLogger, APPENDER_NAME);
+        logger.getClass().getMethod("detachAppender", String.class).invoke(logger, APPENDER_NAME);
         existing.getClass().getMethod("stop").invoke(existing);
       }
     } catch (Throwable ignored) {
+    }
+  }
+
+  private static boolean tryAttachLogback(Instrumentation inst, String logPath) {
+    boolean attachedAny = false;
+    java.util.Set<Object> seenContexts = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Object, Boolean>());
+    for (Class<?> lfClass : findLoadedClasses(inst, "org.slf4j.LoggerFactory")) {
+      try {
+        Object factory = lfClass.getMethod("getILoggerFactory").invoke(null);
+        if (factory == null || !"ch.qos.logback.classic.LoggerContext".equals(factory.getClass().getName())) {
+          continue;
+        }
+        if (!seenContexts.add(factory)) continue;
+
+        ClassLoader cl = factory.getClass().getClassLoader();
+        Class<?> contextIface = Class.forName("ch.qos.logback.core.Context", false, cl);
+        Class<?> encoderIface = Class.forName("ch.qos.logback.core.encoder.Encoder", false, cl);
+        Class<?> appenderIface = Class.forName("ch.qos.logback.core.Appender", false, cl);
+        Class<?> patternEncoderCls = Class.forName("ch.qos.logback.classic.encoder.PatternLayoutEncoder", true, cl);
+        Class<?> fileAppenderCls = Class.forName("ch.qos.logback.core.FileAppender", true, cl);
+
+        Object rootLogger = factory.getClass().getMethod("getLogger", String.class).invoke(factory, "ROOT");
+        if (rootLogger == null) continue;
+
+        // Clean any previous tap appender across all loggers in this LoggerContext
+        detachAppenderFromLogger(rootLogger);
+        java.util.List<?> allLoggers = null;
+        try {
+          Object listObj = factory.getClass().getMethod("getLoggerList").invoke(factory);
+          if (listObj instanceof java.util.List<?>) {
+            allLoggers = (java.util.List<?>) listObj;
+            for (Object lg : allLoggers) {
+              if (lg != null) detachAppenderFromLogger(lg);
+            }
+          }
+        } catch (Throwable ignored) {
+        }
+
+        Object encoder = patternEncoderCls.getDeclaredConstructor().newInstance();
+        patternEncoderCls.getMethod("setContext", contextIface).invoke(encoder, factory);
+        patternEncoderCls.getMethod("setPattern", String.class).invoke(
+            encoder,
+            "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %5p --- [%t] %-40.40logger{39} : %m%n%ex"
+        );
+        patternEncoderCls.getMethod("start").invoke(encoder);
+        boolean encoderStarted = Boolean.TRUE.equals(patternEncoderCls.getMethod("isStarted").invoke(encoder));
+        if (!encoderStarted) continue;
+
+        Object appender = fileAppenderCls.getDeclaredConstructor().newInstance();
+        fileAppenderCls.getMethod("setContext", contextIface).invoke(appender, factory);
+        fileAppenderCls.getMethod("setName", String.class).invoke(appender, APPENDER_NAME);
+        fileAppenderCls.getMethod("setFile", String.class).invoke(appender, logPath);
+        fileAppenderCls.getMethod("setAppend", boolean.class).invoke(appender, true);
+        try {
+          fileAppenderCls.getMethod("setImmediateFlush", boolean.class).invoke(appender, true);
+        } catch (Throwable ignored) {
+        }
+        fileAppenderCls.getMethod("setEncoder", encoderIface).invoke(appender, encoder);
+        fileAppenderCls.getMethod("start").invoke(appender);
+        boolean appenderStarted = Boolean.TRUE.equals(fileAppenderCls.getMethod("isStarted").invoke(appender));
+        if (!appenderStarted) continue;
+
+        Method addApp = rootLogger.getClass().getMethod("addAppender", appenderIface);
+        addApp.invoke(rootLogger, appender);
+
+        // Also attach to any logger configured with additivity="false" so its logs aren't hidden from ROOT
+        if (allLoggers != null) {
+          for (Object lg : allLoggers) {
+            if (lg == null || lg == rootLogger) continue;
+            try {
+              Object additive = lg.getClass().getMethod("isAdditive").invoke(lg);
+              if (Boolean.FALSE.equals(additive)) {
+                addApp.invoke(lg, appender);
+              }
+            } catch (Throwable ignored) {
+            }
+          }
+        }
+        attachedAny = true;
+      } catch (Throwable ignored) {
+      }
+    }
+    return attachedAny;
+  }
+
+  private static void tryDetachLogback(Instrumentation inst) {
+    for (Class<?> lfClass : findLoadedClasses(inst, "org.slf4j.LoggerFactory")) {
+      try {
+        Object factory = lfClass.getMethod("getILoggerFactory").invoke(null);
+        if (factory == null || !"ch.qos.logback.classic.LoggerContext".equals(factory.getClass().getName())) continue;
+        Object rootLogger = factory.getClass().getMethod("getLogger", String.class).invoke(factory, "ROOT");
+        if (rootLogger != null) detachAppenderFromLogger(rootLogger);
+        try {
+          Object listObj = factory.getClass().getMethod("getLoggerList").invoke(factory);
+          if (listObj instanceof java.util.List<?>) {
+            for (Object lg : (java.util.List<?>) listObj) {
+              if (lg != null) detachAppenderFromLogger(lg);
+            }
+          }
+        } catch (Throwable ignored) {
+        }
+      } catch (Throwable ignored) {
+      }
     }
   }
 
@@ -214,8 +270,8 @@ public final class SpringUltimateLogTapAgent {
       teeFos = fos;
       if (origOut == null) origOut = System.out;
       if (origErr == null) origErr = System.err;
-      System.setOut(new PrintStream(new TeeOutputStream(origOut, fos, target), true, StandardCharsets.UTF_8));
-      System.setErr(new PrintStream(new TeeOutputStream(origErr, fos, target), true, StandardCharsets.UTF_8));
+      System.setOut(new PrintStream(new TeeOutputStream(origOut, fos, target), true, "UTF-8"));
+      System.setErr(new PrintStream(new TeeOutputStream(origErr, fos, target), true, "UTF-8"));
       return true;
     } catch (Throwable t) {
       return false;

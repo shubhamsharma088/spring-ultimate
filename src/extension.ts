@@ -177,8 +177,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   profileStatusBar.command = 'springUltimate.switchProfile';
   profileStatusBar.tooltip = 'Spring Ultimate: Click to switch active Spring profile';
   const updateProfileBar = () => {
-    const modLabel = index.getActiveModuleLabel();
-    profileStatusBar.text = `$(layers) Spring: ${index.getActiveProfile()}${modLabel ? ` • ${modLabel}` : ''}`;
+    profileStatusBar.text = `$(layers) Spring: ${index.getActiveProfile()}`;
     profileStatusBar.show();
   };
   updateProfileBar();
@@ -354,7 +353,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       );
     }),
 
-    ...registerActuatorAndConfigCommands({ context, index, runtime, actuatorTree, diagnosticsManager }),
+    ...registerActuatorAndConfigCommands({ context, index, actuatorTree, diagnosticsManager }),
     ...registerNavigationCommands({ index, beansTree, propertiesTree }),
     ...registerMcpConfigCommands(context),
 

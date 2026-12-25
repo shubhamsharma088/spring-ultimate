@@ -115,12 +115,6 @@ import { normalizeServerRoute, parseUiFlows, UiApiCall } from './uiFlowParser';
 import { ParsedBuildFile, parseGradleBuild, parseMavenPom } from './dependencyParser';
 import { JAVA_SPRING_LIB_CATALOG, matchCatalogForDependency } from './javaLibCatalog';
 import { enrichBeansWithMetaAndInherited, readSourceContentsForUris } from './metaAnnotationResolver';
-import {
-  buildAvailableProjectModules,
-  isPathInModule,
-  selectModuleScopedBuildFiles,
-  WorkspaceProjectModule,
-} from './moduleScopeHelper';
 
 export class SpringIndex implements vscode.Disposable {
   private readonly javaFiles = new Map<string, ParsedJavaFile>();
@@ -154,7 +148,6 @@ export class SpringIndex implements vscode.Disposable {
   private detectedBaseUrl: string | undefined;
   private runtimeActuatorAuth: string | undefined;
   private activeProfile = 'default';
-  private activeModuleDir: string | undefined;
   private featureFlags: FeatureFlagConfig = readFeatureFlagsFromVscode();
   private liveRuntimeBeans: Array<{ name: string; type: string; scope?: string; context: string }> | undefined;
   private refreshTimer: NodeJS.Timeout | undefined;
@@ -964,62 +957,7 @@ export class SpringIndex implements vscode.Disposable {
   }
 
   private getScopedJavaFiles(): ParsedJavaFile[] {
-    if (!this.activeModuleDir) return [...this.javaFiles.values()];
-    return [...this.javaFiles.values()].filter((f) => isPathInModule(f.uri.fsPath, this.activeModuleDir));
-  }
-
-  public getActiveModuleDir(): string | undefined {
-    return this.activeModuleDir;
-  }
-
-  public setActiveModuleDir(moduleDir: string | undefined): void {
-    const next = moduleDir || undefined;
-    if (this.activeModuleDir === next) return;
-    this.activeModuleDir = next;
-    // Clear stale runtime state from the previously selected project/app
-    this.liveRuntimeBeans = undefined;
-    this.detectedBaseUrl = undefined;
-    this.invalidateCache();
-    this.checkEndpointConfigChanged();
-    this._onDidChange.fire();
-  }
-
-  public getAvailableModules(): WorkspaceProjectModule[] {
-    // Always read unscoped raw maps so the user can see and switch between every project in the workspace
-    const rawApps: Array<{ moduleDir?: string; moduleName?: string; className: string }> = [];
-    for (const parsed of this.javaFiles.values()) {
-      for (const app of parsed.springBootApps) {
-        rawApps.push(app);
-      }
-    }
-    const rawBuilds = [...this.buildFiles.values()].map((b) => ({
-      dir: path.dirname(b.uri.fsPath),
-      moduleName: b.moduleName,
-    }));
-
-    const resolveModuleMeta = (dir: string): { appName?: string; port?: string } => {
-      let appName: string | undefined;
-      let port: string | undefined;
-      for (const cfg of this.configFiles.values()) {
-        for (const p of cfg.properties) {
-          if (!p.rawValue || !isPathInModule(p.uri.fsPath, dir)) continue;
-          if (p.key === 'spring.application.name' && (!appName || p.profile === this.activeProfile)) {
-            appName = p.rawValue;
-          } else if (p.key === 'server.port' && (!port || p.profile === this.activeProfile)) {
-            port = p.rawValue;
-          }
-        }
-      }
-      return { appName, port };
-    };
-
-    return buildAvailableProjectModules(rawApps, rawBuilds, resolveModuleMeta);
-  }
-
-  public getActiveModuleLabel(): string | undefined {
-    if (!this.activeModuleDir) return undefined;
-    const found = this.getAvailableModules().find((m) => m.dir === this.activeModuleDir);
-    return found?.name || path.basename(this.activeModuleDir);
+    return [...this.javaFiles.values()];
   }
 
   public getAvailableProfiles(): string[] {
@@ -1420,9 +1358,7 @@ export class SpringIndex implements vscode.Disposable {
     if (this.cachedMigrations) return this.cachedMigrations;
     const all: SchemaMigrationDef[] = [];
     for (const list of this.migrationFiles.values()) {
-      for (const m of list) {
-        if (isPathInModule(m.uri.fsPath, this.activeModuleDir)) all.push(m);
-      }
+      all.push(...list);
     }
     all.sort((a, b) => {
       if (a.tool !== b.tool) return a.tool.localeCompare(b.tool);
@@ -1471,9 +1407,7 @@ export class SpringIndex implements vscode.Disposable {
     }
     const schemaTypes: GraphQlSchemaTypeDef[] = [];
     for (const list of this.graphqlSchemaFiles.values()) {
-      for (const t of list) {
-        if (isPathInModule(t.uri.fsPath, this.activeModuleDir)) schemaTypes.push(t);
-      }
+      schemaTypes.push(...list);
     }
     return { operations, schemaTypes };
   }
@@ -1494,9 +1428,7 @@ export class SpringIndex implements vscode.Disposable {
     }
     const rpcs: GrpcRpcDef[] = [];
     for (const list of this.protoFiles.values()) {
-      for (const r of list) {
-        if (isPathInModule(r.uri.fsPath, this.activeModuleDir)) rpcs.push(r);
-      }
+      rpcs.push(...list);
     }
     return { services, rpcs };
   }
@@ -2274,7 +2206,7 @@ export class SpringIndex implements vscode.Disposable {
   }
 
   public getBuildFiles(): ParsedBuildFile[] {
-    return selectModuleScopedBuildFiles([...this.buildFiles.values()], this.activeModuleDir);
+    return [...this.buildFiles.values()];
   }
 
   public getDependenciesExplorerModel() {
@@ -2425,7 +2357,6 @@ export class SpringIndex implements vscode.Disposable {
     const byCanonical = new Map<string, SpringPropertyDef[]>();
     for (const cfg of this.configFiles.values()) {
       for (const p of cfg.properties) {
-        if (!isPathInModule(p.uri.fsPath, this.activeModuleDir)) continue;
         all.push(p);
         let list = byKey.get(p.key);
         if (!list) {
@@ -2498,17 +2429,12 @@ export class SpringIndex implements vscode.Disposable {
 
   public resolveProperty(key: string, profileOverride?: string): string | undefined {
     const targetProfile = profileOverride ?? this.activeProfile;
-    const modDir = this.activeModuleDir;
     const pickBest = (k: string): string | undefined => {
       const defs = this.getPropertyDefinitions(k).filter((d) => d.rawValue !== '');
       if (defs.length === 0) return undefined;
-      const scoped = modDir
-        ? defs.filter((d) => d.uri.fsPath.startsWith(modDir + path.sep) || d.uri.fsPath === modDir)
-        : [];
-      const pool = scoped.length > 0 ? scoped : defs;
-      const byProfile = pool.find((d) => d.profile === targetProfile);
-      const byDefault = pool.find((d) => d.profile === 'default');
-      return (byProfile ?? byDefault ?? pool[0]).rawValue;
+      const byProfile = defs.find((d) => d.profile === targetProfile);
+      const byDefault = defs.find((d) => d.profile === 'default');
+      return (byProfile ?? byDefault ?? defs[0]).rawValue;
     };
 
     const raw = pickBest(key);

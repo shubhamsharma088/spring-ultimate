@@ -524,8 +524,20 @@ describe('JVM panel webview DOM regressions', () => {
         pid: '4242',
         capturedAt: '11:25:00',
         output: 'garbage-first heap total reserved 1048576K, committed 327680K, used 184320K',
+        parsed: {
+          kind: 'table',
+          title: 'Heap & Metaspace Regions (GC.heap_info)',
+          summary: [{ label: 'Regions', value: '1', tone: 'info' }],
+          columns: ['Region', 'Used', 'Committed', 'Reserved / Max'],
+          rows: [['garbage-first heap', '180.0 MB', '320.0 MB', '1.00 GB']],
+        },
       },
     });
+    expect(javaBody.collectText()).toContain('garbage-first heap');
+    expect(javaBody.collectText()).toContain('180.0 MB');
+    const rawToggle = javaBody.findButtons().find((b) => b.textContent === 'Raw');
+    expect(rawToggle).toBeDefined();
+    rawToggle!.click();
     expect(javaBody.collectText()).toContain('total reserved 1048576K');
   });
 });
