@@ -155,6 +155,26 @@
         "icon": "$(copy)"
       },
       {
+        "command": "springUltimate.exportOpenApi",
+        "title": "Spring Ultimate: Export OpenAPI 3.1 YAML",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "springUltimate.exportHttpCollection",
+        "title": "Spring Ultimate: Export .http Request Collection",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "springUltimate.showProfileDiff",
+        "title": "Spring Ultimate: Compare Spring Profiles & Detect Hardcoded Secrets",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "springUltimate.showStartupBreakdown",
+        "title": "Spring Ultimate: Inspect Spring Boot Startup Bottlenecks (/actuator/startup)",
+        "icon": "$(flame)"
+      },
+      {
         "command": "springUltimate.refreshIndex",
         "title": "Spring Ultimate: Refresh Workspace Index",
         "icon": "$(refresh)"
@@ -1270,6 +1290,26 @@
           ],
           "default": "auto",
           "description": "Spring Modulith @ApplicationModule discovery and cross-module internal package import diagnostics."
+        },
+        "springUltimate.features.resilience4j": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
+          "default": "auto",
+          "description": "Resilience4j live CircuitBreaker, Retry, RateLimiter, Bulkhead, and TimeLimiter telemetry (auto-activates only when Resilience4j is on the classpath)."
+        },
+        "springUltimate.features.security": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
+          "default": "auto",
+          "description": "Spring Security FilterChain access matrix and unreachable matcher diagnostics (auto-activates only when Spring Security is on the classpath or configured)."
         },
         "springUltimate.features.extendedActuator": {
           "type": "string",

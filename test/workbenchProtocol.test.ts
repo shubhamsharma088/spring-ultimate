@@ -12,6 +12,10 @@ describe('workbenchProtocol', () => {
     expect(parseWebviewMessage({ type: 'runJvmCommand', commandId: 'GC.heap_info' })).toBeDefined();
     expect(parseWebviewMessage({ type: 'dismissTooltip', topicId: 'jvmFlag:Xmx' })).toBeDefined();
     expect(parseWebviewMessage({ type: 'manageTooltips' })).toBeDefined();
+    expect(parseWebviewMessage({ type: 'diffThreadSnapshots', delayMs: 5000 })).toBeDefined();
+    expect(parseWebviewMessage({ type: 'refreshStartup' })).toBeDefined();
+    expect(parseWebviewMessage({ type: 'exportOpenApi' })).toBeDefined();
+    expect(parseWebviewMessage({ type: 'exportHttpCollection' })).toBeDefined();
   });
 
   it('rejects malformed, unknown, or invalid payloads', () => {

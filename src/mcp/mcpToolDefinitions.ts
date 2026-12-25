@@ -309,4 +309,50 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       },
     },
   },
+  {
+    name: 'spring_analyze_locks',
+    description:
+      'Run static Java synchronized/monitor lock analysis across workspace Java files: classifies lock targets (this, Class.class, field object, local/parameter) and flags risky targets (boxed primitives, String literals, non-final lock fields, virtual-thread pinning).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filter: {
+          type: 'string',
+          description: 'Optional case-insensitive substring filter on file path, class name, or lock target.',
+        },
+      },
+    },
+  },
+  {
+    name: 'spring_security_access_matrix',
+    description:
+      'Evaluate Spring Security SecurityFilterChain requestMatchers rules in order (first-match-wins) against all indexed HTTP endpoints, returning access policies (PUBLIC, AUTHENTICATED, ROLE, DENY), unreachable shadowed matcher rules, and unintentionally public mutating endpoints.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filter: {
+          type: 'string',
+          description: 'Optional case-insensitive substring filter on endpoint path, controller, or access policy.',
+        },
+      },
+    },
+  },
+  {
+    name: 'spring_profile_diff',
+    description:
+      'Compare Spring configuration keys across all application*.yml / .properties profiles (default, dev, staging, prod), flagging keys missing in specific profiles, differing values, and hardcoded literal secrets.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filter: {
+          type: 'string',
+          description: 'Optional case-insensitive substring filter on property key.',
+        },
+        onlyIssues: {
+          type: 'boolean',
+          description: 'If true, return only rows with missing profiles, differing values, or hardcoded secrets.',
+        },
+      },
+    },
+  },
 ];

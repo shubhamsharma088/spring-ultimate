@@ -55,6 +55,10 @@ import {
 import { registerNavigationCommands } from './commands/navigationCommands';
 import { registerActuatorAndConfigCommands } from './commands/actuatorAndConfigCommands';
 import { LockController } from './locks/lockController';
+import {
+  exportEndpointsToHttpCollection,
+  exportEndpointsToOpenApiYaml,
+} from './endpoints/endpointExporter';
 import { INTERVIEW_ENABLED } from 'virtual:local-interview';
 
 const JVM_LANGUAGES: vscode.DocumentSelector = [
@@ -265,7 +269,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.languages.registerDocumentHighlightProvider(CONFIG_LANGUAGES, configHighlightProvider),
     vscode.languages.registerDocumentHighlightProvider(JVM_LANGUAGES, queryHighlightProvider),
     vscode.languages.registerCodeActionsProvider(
-      { language: 'java', scheme: 'file' },
+      SPRING_LANGUAGES,
       codeActionProvider,
       { providedCodeActionKinds: SpringCodeActionProvider.providedCodeActionKinds }
     ),
@@ -585,6 +589,65 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     vscode.commands.registerCommand('springUltimate.openMemoryVisualizer', () => {
       SpringWorkbenchPanel.openVisualizer(context, index, 'memory');
+    }),
+
+    vscode.commands.registerCommand('springUltimate.exportOpenApi', async () => {
+      const eps = index.getEndpoints();
+      const appName =
+        index.resolveProperty('spring.application.name') ||
+        index.getSpringBootApps()[0]?.className ||
+        'Spring Boot API';
+      const yaml = exportEndpointsToOpenApiYaml(
+        appName,
+        index.getBaseUrl(),
+        eps.map((ep) => ({
+          httpMethod: ep.httpMethod,
+          path: ep.path,
+          controllerClass: ep.controllerClass,
+          methodName: ep.methodName,
+          params: ep.params,
+          requestBodyType: ep.requestBodyType,
+          sampleBody: ep.requestBodyType
+            ? (index.generateSampleJsonForType(ep.requestBodyType) as Record<string, unknown>)
+            : undefined,
+        }))
+      );
+      const doc = await vscode.workspace.openTextDocument({ content: yaml, language: 'yaml' });
+      await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside);
+    }),
+
+    vscode.commands.registerCommand('springUltimate.exportHttpCollection', async () => {
+      const eps = index.getEndpoints();
+      const appName =
+        index.resolveProperty('spring.application.name') ||
+        index.getSpringBootApps()[0]?.className ||
+        'Spring Boot API';
+      const httpText = exportEndpointsToHttpCollection(
+        appName,
+        index.getBaseUrl(),
+        eps.map((ep) => ({
+          httpMethod: ep.httpMethod,
+          path: ep.path,
+          controllerClass: ep.controllerClass,
+          methodName: ep.methodName,
+          params: ep.params,
+          requestBodyType: ep.requestBodyType,
+          sampleBody: ep.requestBodyType
+            ? (index.generateSampleJsonForType(ep.requestBodyType) as Record<string, unknown>)
+            : undefined,
+        }))
+      );
+      const doc = await vscode.workspace.openTextDocument({ content: httpText, language: 'http' });
+      await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside);
+    }),
+
+    vscode.commands.registerCommand('springUltimate.showProfileDiff', () => {
+      SpringWorkbenchPanel.open(context, index, { section: 'magic', sub: 'profileDiff' });
+    }),
+
+    vscode.commands.registerCommand('springUltimate.showStartupBreakdown', () => {
+      const panel = SpringWorkbenchPanel.open(context, index, { section: 'java', sub: 'overview' });
+      void panel.refreshStartupBreakdown();
     }),
 
     vscode.commands.registerCommand(

@@ -220,6 +220,9 @@ function isBuildOrToolingJvm(cmdLower: string): boolean {
     cmdLower.includes('plexus') ||
     cmdLower.includes('gradlewrappermain') ||
     cmdLower.includes('gradledaemon') ||
+    cmdLower.includes('maven.wrapper') ||
+    cmdLower.includes('com.intellij.') ||
+    cmdLower.includes('jetbrains.kotlin.daemon') ||
     cmdLower.includes('language-server') ||
     cmdLower.includes('jdt.ls') ||
     cmdLower.includes('equinox') ||

@@ -4,6 +4,9 @@ import { fetchMetricDetail } from './actuatorClient';
 import { fetchLiveMemoryPulse, LiveMemoryPulse } from './memoryInspector';
 import {
   discoverWorkspaceSpringJvms,
+  LocalPortOwnershipResult,
+  verifyActuatorMatchesWorkspace,
+  verifyLocalPortOwnership,
   WorkspaceJvmIdentity,
 } from '../runtime/workspaceJvmMatcher';
 
@@ -241,28 +244,79 @@ function classifyVmFlag(name: string): JvmFlagEntry['category'] {
   return 'other';
 }
 
-export function parseVmFlagsOutput(raw: string): {
+function parseJvmByteSizeToMb(rawVal: string): number | undefined {
+  const m = rawVal.trim().match(/^(\d+)([kKmMgG]?)$/);
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  const unit = m[2].toLowerCase();
+  if (unit === 'g') return Math.round(n * 1024);
+  if (unit === 'm') return Math.round(n);
+  if (unit === 'k') return Math.max(1, Math.round(n / 1024));
+  return Math.round(n / (1024 * 1024));
+}
+
+function parseJvmStackSizeToKb(rawVal: string): number | undefined {
+  const m = rawVal.trim().match(/^(\d+)([kKmMgG]?)$/);
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  const unit = m[2].toLowerCase();
+  if (unit === 'g') return Math.round(n * 1024 * 1024);
+  if (unit === 'm') return Math.round(n * 1024);
+  if (unit === 'k' || unit === '') return Math.round(n);
+  return undefined;
+}
+
+export function parseVmFlagsOutput(
+  raw: string,
+  extraJvmArgs: string[] = []
+): {
   flags: JvmFlagEntry[];
   gcAlgorithm?: string;
   maxHeapFlagMb?: number;
   initialHeapFlagMb?: number;
   threadStackSizeKb?: number;
 } {
-  const tokens = raw
-    .split(/\r?\n/)
-    .filter((l) => !/^\d+:$/.test(l.trim()))
-    .join(' ')
-    .trim()
-    .split(/\s+/)
-    .filter((tok) => tok.startsWith('-XX:') || tok.startsWith('-Xm') || tok.startsWith('-X'));
-
   const flags: JvmFlagEntry[] = [];
+  const seenNames = new Set<string>();
   let gcAlgorithm: string | undefined;
   let maxHeapFlagMb: number | undefined;
   let initialHeapFlagMb: number | undefined;
   let threadStackSizeKb: number | undefined;
 
-  for (const tok of tokens) {
+  const recordFlag = (rawTok: string, name: string, value: string): void => {
+    const dedupKey = name.toLowerCase();
+    if (seenNames.has(dedupKey)) return;
+    seenNames.add(dedupKey);
+    flags.push({ raw: rawTok, name, value, category: classifyVmFlag(name) });
+
+    if (value === 'true') {
+      if (name === 'UseG1GC') gcAlgorithm = 'G1GC';
+      else if (name === 'UseZGC') gcAlgorithm = 'ZGC';
+      else if (name === 'UseShenandoahGC') gcAlgorithm = 'ShenandoahGC';
+      else if (name === 'UseParallelGC') gcAlgorithm = 'ParallelGC';
+      else if (name === 'UseSerialGC') gcAlgorithm = 'SerialGC';
+    }
+    if (name === 'MaxHeapSize' && /^\d+$/.test(value)) {
+      maxHeapFlagMb = Math.round(Number(value) / (1024 * 1024));
+    } else if (name === 'Xmx') {
+      maxHeapFlagMb = maxHeapFlagMb ?? parseJvmByteSizeToMb(value);
+    }
+    if (name === 'InitialHeapSize' && /^\d+$/.test(value)) {
+      initialHeapFlagMb = Math.round(Number(value) / (1024 * 1024));
+    } else if (name === 'Xms') {
+      initialHeapFlagMb = initialHeapFlagMb ?? parseJvmByteSizeToMb(value);
+    }
+    if (name === 'ThreadStackSize' && /^\d+$/.test(value)) {
+      const parsed = Number(value);
+      if (parsed > 0) threadStackSizeKb = parsed;
+    } else if (name === 'Xss') {
+      threadStackSizeKb = threadStackSizeKb ?? parseJvmStackSizeToKb(value);
+    }
+  };
+
+  const ingestFlagToken = (tok: string): void => {
     if (tok.startsWith('-XX:')) {
       const body = tok.slice(4);
       let name = body;
@@ -278,27 +332,54 @@ export function parseVmFlagsOutput(raw: string): {
         name = body.slice(0, eq);
         value = body.slice(eq + 1);
       }
-      flags.push({ raw: tok, name, value, category: classifyVmFlag(name) });
+      if (name) recordFlag(tok, name, value);
+    } else if (/^-Xm[xs]\d+[kKmMgG]?$/.test(tok)) {
+      recordFlag(tok, tok.slice(1, 4), tok.slice(4));
+    } else if (/^-Xss\d+[kKmMgG]?$/.test(tok)) {
+      recordFlag(tok, 'Xss', tok.slice(4));
+    } else if (tok.startsWith('-X') && tok.length > 2) {
+      recordFlag(tok, tok, '');
+    }
+  };
 
-      if (value === 'true') {
-        if (name === 'UseG1GC') gcAlgorithm = 'G1GC';
-        else if (name === 'UseZGC') gcAlgorithm = 'ZGC';
-        else if (name === 'UseShenandoahGC') gcAlgorithm = 'ShenandoahGC';
-        else if (name === 'UseParallelGC') gcAlgorithm = 'ParallelGC';
-        else if (name === 'UseSerialGC') gcAlgorithm = 'SerialGC';
-      }
-      if (name === 'MaxHeapSize' && /^\d+$/.test(value)) {
-        maxHeapFlagMb = Math.round(Number(value) / (1024 * 1024));
-      }
-      if (name === 'InitialHeapSize' && /^\d+$/.test(value)) {
-        initialHeapFlagMb = Math.round(Number(value) / (1024 * 1024));
-      }
-      if (name === 'ThreadStackSize' && /^\d+$/.test(value)) {
-        const parsed = Number(value);
-        if (parsed > 0) threadStackSizeKb = parsed;
-      }
-    } else {
-      flags.push({ raw: tok, name: tok, value: '', category: classifyVmFlag(tok) });
+  // 1. Parse standard `VM.flags` space-separated tokens (`-XX:...`, `-Xmx...`, `-X...`)
+  const lines = raw.split(/\r?\n/).filter((l) => !/^\d+:$/.test(l.trim()));
+  const tokenStream = lines
+    .join(' ')
+    .trim()
+    .split(/\s+/)
+    .filter((tok) => tok.startsWith('-XX:') || tok.startsWith('-Xm') || tok.startsWith('-X'));
+
+  for (const tok of tokenStream) {
+    ingestFlagToken(tok);
+  }
+
+  // 2. Fallback: parse tabular `VM.flags -all` lines (`bool UseG1GC = true {product} {ergonomic}`)
+  if (flags.length === 0) {
+    const tabularRe =
+      /^\s*(?:bool|int|intx|uint|uintx|uint64_t|size_t|double|ccstr|ccstrlist)\s+([A-Za-z0-9_]+)\s*:?=\s*(.*?)\s+\{[^}]+\}\s+\{([^}]+)\}\s*$/;
+    for (const line of lines) {
+      const m = line.match(tabularRe);
+      if (!m) continue;
+      const [, name, valRaw, origin] = m;
+      const originLower = origin.toLowerCase();
+      // Keep non-default active flags (command line, ergonomic, manageable, attach, environment, config)
+      if (originLower === 'default') continue;
+      const value = valRaw.trim();
+      const rawFlag =
+        value === 'true'
+          ? `-XX:+${name}`
+          : value === 'false'
+            ? `-XX:-${name}`
+            : `-XX:${name}=${value}`;
+      recordFlag(rawFlag, name, value);
+    }
+  }
+
+  // 3. Merge explicit `-XX:` / `-X` flags from `VM.command_line` / process args if missing
+  for (const arg of extraJvmArgs) {
+    if (arg.startsWith('-XX:') || arg.startsWith('-X')) {
+      ingestFlagToken(arg);
     }
   }
 
@@ -313,7 +394,12 @@ export function parseSystemPropertiesOutput(raw: string): JvmSysPropEntry[] {
     const eq = t.indexOf('=');
     if (eq <= 0) continue;
     const key = t.slice(0, eq).trim();
-    const rawVal = t.slice(eq + 1).trim();
+    const rawVal = t
+      .slice(eq + 1)
+      .trim()
+      .replace(/\\:/g, ':')
+      .replace(/\\=/g, '=')
+      .replace(/\\\\/g, '\\');
     const redacted = SENSITIVE_PROP_RE.test(key);
     out.push({
       key,
@@ -340,7 +426,22 @@ export function parseHeapInfoOutput(raw: string): JvmHeapRegionInfo[] {
     const t = line.trim();
     if (!t || /^\d+:$/.test(t)) continue;
 
-    // Example: garbage-first heap total 262144K, used 98432K [0x..., 0x...)
+    // JDK 21–25 G1GC: garbage-first heap total reserved 4194304K, committed 262144K, used 98432K [0x...]
+    const g1Jdk21M = t.match(
+      /^([a-zA-Z0-9 _-]+?)\s+total\s+reserved\s+(\d+)([KMG]B?),?\s+committed\s+(\d+)([KMG]B?),?\s+used\s+(\d+)([KMG]B?)/i
+    );
+    if (g1Jdk21M) {
+      regions.push({
+        name: g1Jdk21M[1].trim(),
+        maxKb: parseSizeToKb(g1Jdk21M[2], g1Jdk21M[3]),
+        committedKb: parseSizeToKb(g1Jdk21M[4], g1Jdk21M[5]),
+        usedKb: parseSizeToKb(g1Jdk21M[6], g1Jdk21M[7]),
+        rawLine: t,
+      });
+      continue;
+    }
+
+    // JDK 8–17 G1GC / Parallel / Serial: garbage-first heap total 262144K, used 98432K [0x..., 0x...)
     const g1M = t.match(/^([a-zA-Z0-9 _-]+?)\s+total\s+(\d+)([KMG]B?),?\s+used\s+(\d+)([KMG]B?)/i);
     if (g1M) {
       regions.push({
@@ -352,9 +453,9 @@ export function parseHeapInfoOutput(raw: string): JvmHeapRegionInfo[] {
       continue;
     }
 
-    // Example: Metaspace used 64120K, committed 65024K, reserved 1114112K
+    // Metaspace / class space across JDK 8–25+ (JDK 8–15 includes `capacity <N>K,` between used and committed)
     const metaM = t.match(
-      /^(Metaspace|class space|compressed class space)\s+used\s+(\d+)([KMG]B?),?\s+committed\s+(\d+)([KMG]B?)(?:,?\s+reserved\s+(\d+)([KMG]B?))?/i
+      /^(Metaspace|class space|compressed class space)\s+used\s+(\d+)([KMG]B?)(?:,?\s+capacity\s+\d+[KMG]B?)?,?\s+committed\s+(\d+)([KMG]B?)(?:,?\s+reserved\s+(\d+)([KMG]B?))?/i
     );
     if (metaM) {
       regions.push({
@@ -367,9 +468,9 @@ export function parseHeapInfoOutput(raw: string): JvmHeapRegionInfo[] {
       continue;
     }
 
-    // Example: ZHeap used 120M, capacity 256M, max capacity 2048M
+    // ZGC / Shenandoah: ZHeap used 120M, capacity 256M, max capacity 2048M
     const zM = t.match(
-      /^(ZHeap|Shenandoah)\s+used\s+(\d+)([KMG]B?),?\s+capacity\s+(\d+)([KMG]B?)(?:,?\s+max capacity\s+(\d+)([KMG]B?))?/i
+      /^(ZHeap|Shenandoah|ZGC[^,]*)\s+used\s+(\d+)([KMG]B?),?\s+capacity\s+(\d+)([KMG]B?)(?:,?\s+max capacity\s+(\d+)([KMG]B?))?/i
     );
     if (zM) {
       regions.push({
@@ -386,17 +487,18 @@ export function parseHeapInfoOutput(raw: string): JvmHeapRegionInfo[] {
 
 export function parseCodeCacheOutput(raw: string): JvmCodeCachePool[] {
   const pools: JvmCodeCachePool[] = [];
-  // Example: CodeHeap 'non-profiled nmethods': size=120032Kb used=6421Kb max_used=6421Kb free=113610Kb
+  // Matches both segmented (`CodeHeap 'non-profiled nmethods':`) and non-segmented (`CodeCache:`)
   const re =
-    /CodeHeap\s+'([^']+)':\s+size=(\d+)Kb\s+used=(\d+)Kb\s+max_used=(\d+)Kb\s+free=(\d+)Kb/gi;
+    /(?:CodeHeap\s+'([^']+)'|(CodeCache)):\s+size=(\d+)([KMG]B?)\s+used=(\d+)([KMG]B?)\s+max_used=(\d+)([KMG]B?)\s+free=(\d+)([KMG]B?)/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(raw)) !== null) {
-    const sizeKb = Number(m[2]);
-    const usedKb = Number(m[3]);
-    const maxUsedKb = Number(m[4]);
-    const freeKb = Number(m[5]);
+    const name = m[1] || m[2];
+    const sizeKb = parseSizeToKb(m[3], m[4]);
+    const usedKb = parseSizeToKb(m[5], m[6]);
+    const maxUsedKb = parseSizeToKb(m[7], m[8]);
+    const freeKb = parseSizeToKb(m[9], m[10]);
     pools.push({
-      name: m[1],
+      name,
       sizeKb,
       usedKb,
       maxUsedKb,
@@ -415,15 +517,17 @@ export function parseClassLoaderStatsOutput(raw: string): {
   let totalClasses: number | undefined;
   for (const line of raw.split(/\r?\n/)) {
     const t = line.trim();
-    if (!t || t.startsWith('ClassLoader') || /^\d+:$/.test(t)) continue;
+    if (!t || t.startsWith('ClassLoader') || t.startsWith('+') || /^\d+:$/.test(t)) continue;
     const totM = t.match(/^Total\s*=\s*\d+\s+(\d+)/i);
     if (totM) {
       totalClasses = Number(totM[1]);
       continue;
     }
-    // Format: 0x0000... 0x0000... 0x0000...  12345  67890123  56789012  org.springframework.boot.loader.launch.LaunchedClassLoader
+    // Supports JDK 8 (6 cols: ClassLoader Parent Classes ChunkSz BlockSz Type)
+    // and JDK 11–25+ (7 cols: ClassLoader Parent CLD* Classes ChunkSz BlockSz Type), with `0x...`, `<none>`, or `-`
+    const ptr = '(?:0x[0-9a-f]+|<[^>]+>|-)';
     const m = t.match(
-      /^0x[0-9a-f]+\s+(0x[0-9a-f]+)\s+0x[0-9a-f]+\s+(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/i
+      new RegExp(`^${ptr}\\s+(${ptr})\\s+(?:${ptr}\\s+)?(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(.+)$`, 'i')
     );
     if (m) {
       loaders.push({
@@ -449,19 +553,19 @@ export function parseNativeMemoryOutput(raw: string): JvmNativeMemorySummary {
   }
   let totalReservedKb: number | undefined;
   let totalCommittedKb: number | undefined;
-  const totM = raw.match(/Total:\s+reserved=(\d+)KB,\s+committed=(\d+)KB/i);
+  const totM = raw.match(/Total:\s+reserved=(\d+)([KMG]B?),\s+committed=(\d+)([KMG]B?)/i);
   if (totM) {
-    totalReservedKb = Number(totM[1]);
-    totalCommittedKb = Number(totM[2]);
+    totalReservedKb = parseSizeToKb(totM[1], totM[2]);
+    totalCommittedKb = parseSizeToKb(totM[3], totM[4]);
   }
   const categories: JvmNativeMemoryCategory[] = [];
-  const catRe = /^-\s+([A-Za-z0-9 _-]+?)\s+\(reserved=(\d+)KB,\s+committed=(\d+)KB\)/gm;
+  const catRe = /^-\s+([A-Za-z0-9 _-]+?)\s+\(reserved=(\d+)([KMG]B?),\s+committed=(\d+)([KMG]B?)/gm;
   let m: RegExpExecArray | null;
   while ((m = catRe.exec(raw)) !== null) {
     categories.push({
       category: m[1].trim(),
-      reservedKb: Number(m[2]),
-      committedKb: Number(m[3]),
+      reservedKb: parseSizeToKb(m[2], m[3]),
+      committedKb: parseSizeToKb(m[4], m[5]),
     });
   }
   categories.sort((a, b) => b.committedKb - a.committedKb);
@@ -600,9 +704,46 @@ async function fetchActuatorJvmExtras(
   };
 }
 
+interface ActuatorEnvPayload {
+  propertySources?: Array<{ name: string; properties?: Record<string, { value?: unknown }> }>;
+}
+
+async function fetchActuatorEnvAndSystemProperties(
+  actuatorBaseUrl: string,
+  authHeader?: string
+): Promise<{ env?: ActuatorEnvPayload; sysProps: JvmSysPropEntry[] }> {
+  if (!actuatorBaseUrl) return { sysProps: [] };
+  const base = actuatorBaseUrl.replace(/\/+$/, '');
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (authHeader) headers.Authorization = authHeader;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const res = await fetch(`${base}/env`, { headers, signal: controller.signal });
+    if (!res.ok) return { sysProps: [] };
+    const data = (await res.json()) as ActuatorEnvPayload;
+    const sysSrc = (data.propertySources ?? []).find((s) => s.name === 'systemProperties');
+    if (!sysSrc?.properties) return { env: data, sysProps: [] };
+    const out: JvmSysPropEntry[] = [];
+    for (const [key, entry] of Object.entries(sysSrc.properties)) {
+      const redacted = SENSITIVE_PROP_RE.test(key);
+      out.push({
+        key,
+        value: redacted ? '•••••••• (redacted)' : String(entry?.value ?? ''),
+        redacted,
+      });
+    }
+    return { env: data, sysProps: out.sort((a, b) => a.key.localeCompare(b.key)) };
+  } catch {
+    return { sysProps: [] };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Fetches a comprehensive live JVM snapshot combining workspace-isolated `jcmd` diagnostics
- * and Spring Boot Actuator JVM metrics.
+ * and workspace-verified Spring Boot Actuator JVM metrics.
  */
 export async function fetchLiveJvmSnapshot(
   actuatorBaseUrl: string,
@@ -612,28 +753,86 @@ export async function fetchLiveJvmSnapshot(
 ): Promise<LiveJvmSnapshot> {
   const fetchedAt = new Date().toLocaleTimeString();
 
-  const [jvms, memoryPulse, actuatorExtras] = await Promise.all([
+  // Strictly verify local port ownership BEFORE touching Actuator so apps running in other IDEs/windows are never scraped
+  const [jvms, portCheck] = await Promise.all([
     discoverWorkspaceSpringJvms(workspaceIdentity, preferredPid).catch(() => []),
-    fetchLiveMemoryPulse(actuatorBaseUrl, authHeader).catch(() => undefined),
-    fetchActuatorJvmExtras(actuatorBaseUrl, authHeader).catch(
-      (): ActuatorJvmExtras => ({ bufferPools: [], memoryPools: [] })
-    ),
+    actuatorBaseUrl
+      ? verifyLocalPortOwnership(actuatorBaseUrl, workspaceIdentity, preferredPid).catch(
+          (): LocalPortOwnershipResult => ({
+            isLocalhost: true,
+            ownedByWorkspace: false,
+            reason: 'Port ownership verification failed',
+          })
+        )
+      : Promise.resolve<LocalPortOwnershipResult>({
+          isLocalhost: false,
+          ownedByWorkspace: false,
+          reason: 'No Actuator URL configured',
+        }),
   ]);
 
   const chosen = jvms[0];
+  // Never mix Actuator metrics from a different PID into a workspace JVM's snapshot
+  const actuatorPidMismatch = Boolean(
+    chosen && portCheck.listeningPid && portCheck.listeningPid !== chosen.pid
+  );
+  const allowActuator = Boolean(actuatorBaseUrl && portCheck.ownedByWorkspace && !actuatorPidMismatch);
+
+  const [memoryPulse, actuatorExtras] = allowActuator
+    ? await Promise.all([
+        fetchLiveMemoryPulse(actuatorBaseUrl, authHeader).catch(() => undefined),
+        fetchActuatorJvmExtras(actuatorBaseUrl, authHeader).catch(
+          (): ActuatorJvmExtras => ({ bufferPools: [], memoryPools: [] })
+        ),
+      ])
+    : [undefined, { bufferPools: [], memoryPools: [] } as ActuatorJvmExtras];
+
   const hasActuator = Boolean(memoryPulse?.online);
 
   if (!chosen) {
     if (hasActuator && memoryPulse) {
+      const { env, sysProps: actSysProps } = await fetchActuatorEnvAndSystemProperties(
+        actuatorBaseUrl,
+        authHeader
+      );
+      // Secondary identity verification via /actuator/env (catches Windows / container / non-lsof foreign apps)
+      if (env) {
+        const matchCheck = verifyActuatorMatchesWorkspace({ online: true, env }, workspaceIdentity);
+        if (!matchCheck.matches) {
+          return {
+            online: false,
+            fetchedAt,
+            source: 'offline',
+            jvmArgs: [],
+            classPathCount: 0,
+            flags: [],
+            systemProperties: [],
+            memoryPools: [],
+            heapRegions: [],
+            codeCache: [],
+            classLoaders: [],
+            bufferPools: [],
+            nativeMemory: { enabled: false, categories: [] },
+            availableJvms: [],
+            error: `Ignored Actuator at ${actuatorBaseUrl}: ${matchCheck.reason}. Start this workspace's Spring Boot app to inspect its JVM.`,
+          };
+        }
+      }
+      const jdkVersion = actSysProps.find((p) => p.key === 'java.version')?.value;
+      const vmName = actSysProps.find((p) => p.key === 'java.vm.name')?.value;
+      const vmVendor = actSysProps.find((p) => p.key === 'java.vm.vendor')?.value;
       return {
         online: true,
         fetchedAt,
         source: 'actuator',
+        jdkVersion,
+        vmName,
+        vmVendor,
         uptimeSec: memoryPulse.uptimeSec,
         jvmArgs: [],
         classPathCount: 0,
         flags: [],
-        systemProperties: [],
+        systemProperties: actSysProps,
         memoryPulse,
         memoryPools: actuatorExtras.memoryPools,
         heapRegions: [],
@@ -665,31 +864,55 @@ export async function fetchLiveJvmSnapshot(
       bufferPools: [],
       nativeMemory: { enabled: false, categories: [] },
       availableJvms: [],
-      error:
-        'No running JVM detected for this workspace window. Start your Spring Boot app to inspect live Heap, GC, VM Flags, ClassLoaders, JIT CodeCache, and System Properties.',
+      error: !portCheck.ownedByWorkspace && portCheck.isLocalhost
+        ? `No running JVM detected for this workspace (${portCheck.reason}). Start this workspace's Spring Boot app to inspect its JVM.`
+        : 'No running JVM detected for this workspace window. Start your Spring Boot app to inspect live Heap, GC, VM Flags, ClassLoaders, JIT CodeCache, and System Properties.',
     };
   }
 
-  const runSafeJcmd = (args: string[], timeoutMs = 3500): Promise<string> =>
-    execFileAsync('jcmd', [chosen.pid, ...args], timeoutMs).catch(() => '');
+  const runSafeJcmd = (args: string[], timeoutMs = 6000): Promise<string> =>
+    execFileAsync('jcmd', [chosen.pid, ...args], {
+      timeoutMs,
+      maxBuffer: 8 * 1024 * 1024,
+    }).catch(() => '');
 
-  const [verOut, uptimeOut, cmdLineOut, flagsOut, propsOut, heapOut, codeCacheOut, clOut, nmtOut] =
-    await Promise.all([
-      runSafeJcmd(['VM.version']),
-      runSafeJcmd(['VM.uptime']),
-      runSafeJcmd(['VM.command_line']),
-      runSafeJcmd(['VM.flags']),
-      runSafeJcmd(['VM.system_properties']),
-      runSafeJcmd(['GC.heap_info']),
-      runSafeJcmd(['Compiler.codecache']),
-      runSafeJcmd(['VM.classloader_stats'], 4500),
-      runSafeJcmd(['VM.native_memory', 'summary']),
-    ]);
+  // Run jcmd in small batches of 3 (instead of 9 concurrent attaches) to avoid HotSpot Attach Listener contention/timeouts
+  const [verOut, uptimeOut, cmdLineOut] = await Promise.all([
+    runSafeJcmd(['VM.version']),
+    runSafeJcmd(['VM.uptime']),
+    runSafeJcmd(['VM.command_line']),
+  ]);
+  const [flagsOutPrimary, propsOut, heapOut] = await Promise.all([
+    runSafeJcmd(['VM.flags']),
+    runSafeJcmd(['VM.system_properties']),
+    runSafeJcmd(['GC.heap_info']),
+  ]);
+  const [codeCacheOut, clOut, nmtOut] = await Promise.all([
+    runSafeJcmd(['Compiler.codecache']),
+    runSafeJcmd(['VM.classloader_stats'], 6500),
+    runSafeJcmd(['VM.native_memory', 'summary']),
+  ]);
 
   const ver = parseVmVersionOutput(verOut);
   const uptimeSec = parseVmUptimeOutput(uptimeOut) ?? memoryPulse?.uptimeSec;
   const cmdLine = parseVmCommandLineOutput(cmdLineOut);
-  const parsedFlags = parseVmFlagsOutput(flagsOut);
+
+  // If VM.flags returned nothing (e.g. transient attach timeout), retry with `VM.flags -all` and also merge `ps` args
+  let flagsOut = flagsOutPrimary;
+  if (!flagsOut.trim() || parseVmFlagsOutput(flagsOut).flags.length === 0) {
+    const allFlagsOut = await runSafeJcmd(['VM.flags', '-all'], 7000);
+    if (allFlagsOut.trim()) flagsOut = allFlagsOut;
+  }
+  const extraArgs = [...cmdLine.jvmArgs];
+  if (extraArgs.length === 0 && process.platform !== 'win32') {
+    const psLine = await execFileAsync('ps', ['-p', chosen.pid, '-o', 'args='], 2000).catch(() => '');
+    if (psLine.trim()) {
+      for (const tok of psLine.trim().split(/\s+/)) {
+        if (tok.startsWith('-XX:') || tok.startsWith('-X')) extraArgs.push(tok);
+      }
+    }
+  }
+  const parsedFlags = parseVmFlagsOutput(flagsOut, extraArgs);
   const systemProperties = parseSystemPropertiesOutput(propsOut);
   const heapRegions = parseHeapInfoOutput(heapOut);
   const codeCache = parseCodeCacheOutput(codeCacheOut);

@@ -28,6 +28,9 @@ import { parseGraphQlSchemaFile } from '../index/graphqlParser';
 import { parseProtoFile } from '../index/grpcParser';
 import { computeTestContextAudit } from '../index/testParser';
 import { inferAutoCreatedBeans } from '../index/autoBeansCatalog';
+import { analyzeJavaLocks } from '../locks/javaLockAnalyzer';
+import { buildSecurityAccessMatrix, parseSecurityMatcherRules } from '../navigation/securityMatrixHelper';
+import { buildProfileConfigDiff } from '../navigation/profileDiffHelper';
 import {
   getWorkspaceSessionPaths,
   verifyActuatorMatchesWorkspace,
@@ -1341,6 +1344,148 @@ export async function handleToolCall(
       violationCount: violations.length,
       modules: filteredModules,
       violations,
+    };
+  }
+
+  if (name === 'spring_analyze_locks') {
+    const filter = typeof args.filter === 'string' ? args.filter.toLowerCase() : '';
+    const javaPaths = walkFiles(WORKSPACE, (p) => p.endsWith('.java'));
+    const sites: Array<{
+      file: string;
+      line: number;
+      owner: string;
+      kind: string;
+      targetKind: string;
+      targetExpression: string;
+      warnings: Array<{ code: string; severity: string; message: string }>;
+    }> = [];
+    let warningCount = 0;
+
+    for (const jp of javaPaths) {
+      let src: string;
+      try {
+        src = fs.readFileSync(jp, 'utf8');
+      } catch {
+        continue;
+      }
+      if (!/\b(?:synchronized|ReentrantLock|ReadWriteLock|StampedLock|Semaphore)\b/.test(src)) continue;
+      const rel = path.relative(WORKSPACE, jp);
+      const analysis = analyzeJavaLocks(jp, src);
+      for (const s of analysis.sites) {
+        const hay = `${rel} ${s.enclosingType ?? ''} ${s.targetLabel ?? ''} ${s.scope}`.toLowerCase();
+        if (filter && !hay.includes(filter)) continue;
+        warningCount += s.warnings.length;
+        sites.push({
+          file: rel,
+          line: s.range.start.line + 1,
+          owner: s.enclosingMethod ? `${s.enclosingType}.${s.enclosingMethod}()` : s.enclosingType || rel,
+          kind: s.kind,
+          targetKind: s.scope,
+          targetExpression: s.targetLabel,
+          warnings: s.warnings.map((w) => ({ code: w.code, severity: w.severity, message: w.message })),
+        });
+      }
+    }
+
+    const aiSummary = [
+      `JavaMonitorLocks=${sites.length} | Warnings=${warningCount}`,
+      ...sites.slice(0, 25).map(
+        (s) =>
+          `- ${s.file}:${s.line} ${s.owner} [${s.kind}/${s.targetKind}] target=${s.targetExpression}${s.warnings.length ? ` ⚠ ${s.warnings.map((w) => w.code).join(',')}` : ''}`
+      ),
+    ].join('\n');
+    return { aiSummary, count: sites.length, warningCount, sites };
+  }
+
+  if (name === 'spring_security_access_matrix') {
+    const filter = typeof args.filter === 'string' ? args.filter.toLowerCase() : '';
+    const { javaFiles } = scanWorkspace(WORKSPACE);
+    const rules = [];
+    for (const jf of javaFiles) {
+      if (jf.magic.securityRules.length === 0) continue;
+      try {
+        const src = fs.readFileSync(jf.uri.fsPath, 'utf8');
+        const cls = path.basename(jf.uri.fsPath).replace(/\.(java|kt)$/, '');
+        rules.push(...parseSecurityMatcherRules(src, cls, path.relative(WORKSPACE, jf.uri.fsPath)));
+      } catch {
+        // ignore unreadable file
+      }
+    }
+    const endpoints = javaFiles.flatMap((f) =>
+      f.endpoints.map((ep) => ({
+        httpMethod: ep.httpMethod,
+        path: ep.path,
+        controllerClass: ep.controllerClass,
+        methodName: ep.methodName,
+        uri: path.relative(WORKSPACE, ep.uri.fsPath),
+        line: ep.line,
+      }))
+    );
+    const matrix = buildSecurityAccessMatrix(rules, endpoints);
+    const filteredRows = filter
+      ? matrix.endpoints.filter((r) =>
+          `${r.httpMethod} ${r.path} ${r.controllerClass} ${r.access} ${r.accessDetail}`.toLowerCase().includes(filter)
+        )
+      : matrix.endpoints;
+
+    const aiSummary = [
+      `SecurityRules=${matrix.rules.length} | Endpoints=${filteredRows.length} | UnreachableRules=${matrix.unreachableRules.length} | PublicMutatingWarnings=${matrix.publicMutatingCount}`,
+      ...matrix.unreachableRules.map(
+        (u) => `- UNREACHABLE RULE: ${u.rule.sourceClass}:L${u.rule.line + 1} (${u.rule.patterns.join(', ')}) shadowed by anyRequest() at L${u.shadowedBy.line + 1}`
+      ),
+      ...filteredRows.slice(0, 30).map(
+        (r) =>
+          `- [${r.access}] ${r.httpMethod} ${r.path} (${r.accessDetail})${r.riskWarning ? ` ⚠ ${r.riskWarning}` : ''}`
+      ),
+    ].join('\n');
+
+    return {
+      aiSummary,
+      ruleCount: matrix.rules.length,
+      endpointCount: filteredRows.length,
+      publicMutatingCount: matrix.publicMutatingCount,
+      unreachableRules: matrix.unreachableRules,
+      endpoints: filteredRows,
+    };
+  }
+
+  if (name === 'spring_profile_diff') {
+    const filter = typeof args.filter === 'string' ? args.filter.toLowerCase() : '';
+    const onlyIssues = Boolean(args.onlyIssues);
+    const { properties } = scanWorkspace(WORKSPACE);
+    const diff = buildProfileConfigDiff(
+      properties.map((p) => ({
+        key: p.key,
+        rawValue: p.rawValue,
+        profile: p.profile,
+        fileName: p.fileName,
+        uri: path.relative(WORKSPACE, p.uri.fsPath),
+        line: p.line,
+      }))
+    );
+    const rows = diff.rows.filter((r) => {
+      if (filter && !r.key.toLowerCase().includes(filter)) return false;
+      if (onlyIssues && r.status === 'same' && r.hardcodedSecretProfiles.length === 0) return false;
+      return true;
+    });
+    const aiSummary = [
+      `Profiles=[${diff.profiles.join(', ')}] | Keys=${rows.length} | MissingInProfile=${diff.missingCount} | Differs=${diff.differsCount} | HardcodedSecrets=${diff.hardcodedSecretCount}`,
+      ...rows
+        .filter((r) => r.hardcodedSecretProfiles.length > 0 || r.status !== 'same')
+        .slice(0, 30)
+        .map(
+          (r) =>
+            `- ${r.key} [${r.status}${r.hardcodedSecretProfiles.length ? ', SECRET!' : ''}]${r.missingProfiles.length ? ` missing=[${r.missingProfiles.join(',')}]` : ''}`
+        ),
+    ].join('\n');
+
+    return {
+      aiSummary,
+      profiles: diff.profiles,
+      missingCount: diff.missingCount,
+      differsCount: diff.differsCount,
+      hardcodedSecretCount: diff.hardcodedSecretCount,
+      rows: rows.slice(0, 150),
     };
   }
 

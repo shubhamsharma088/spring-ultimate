@@ -97,14 +97,52 @@ async function fetchJson(url: string, timeoutMs = 2500, authHeader?: string): Pr
   }
 }
 
+/**
+ * Normalizes Resilience4j Actuator payloads across both object-map responses
+ * (e.g. `{ circuitBreakers: { backendA: { state: 'CLOSED' } } }`) and
+ * name-array responses (e.g. `{ retries: ['backendA'] }` returned by Resilience4j
+ * `/retries`, `/ratelimiters`, `/bulkheads`, `/timelimiters`).
+ * Returns `undefined` when empty (`{}` or `[]`) so callers never render blank panels.
+ */
+export function normalizeResilienceMap(
+  raw: unknown
+): Record<string, Record<string, unknown>> | undefined {
+  if (!raw) return undefined;
+  if (Array.isArray(raw)) {
+    const out: Record<string, Record<string, unknown>> = {};
+    for (const item of raw) {
+      if (typeof item === 'string' && item.trim()) {
+        out[item.trim()] = { name: item.trim(), registered: true };
+      } else if (item && typeof item === 'object' && typeof (item as { name?: unknown }).name === 'string') {
+        const rec = item as Record<string, unknown>;
+        out[String(rec.name)] = rec;
+      }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }
+  if (typeof raw === 'object') {
+    const entries = Object.entries(raw as Record<string, unknown>).filter(
+      ([k, v]) => Boolean(k) && v !== null && v !== undefined
+    );
+    if (entries.length === 0) return undefined;
+    const out: Record<string, Record<string, unknown>> = {};
+    for (const [k, v] of entries) {
+      out[k] = typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : { value: v };
+    }
+    return out;
+  }
+  return undefined;
+}
+
 export async function fetchActuatorSnapshot(
   actuatorBaseUrl: string,
   authHeader?: string,
-  options?: { includeExtended?: boolean }
+  options?: { includeExtended?: boolean; includeResilience4j?: boolean }
 ): Promise<ActuatorSnapshot> {
   const baseUrl = actuatorBaseUrl.replace(/\/+$/, '');
   const fetchedAt = new Date().toLocaleTimeString();
   const includeExtended = options?.includeExtended !== false;
+  const includeResilience4j = options?.includeResilience4j !== false;
 
   const root = await fetchJson(baseUrl, 2500, authHeader);
   if (!root.ok) {
@@ -124,8 +162,9 @@ export async function fetchActuatorSnapshot(
   const availableEndpoints = Object.keys(links).filter((k) => k !== 'self');
 
   const has = (name: string) => availableEndpoints.length === 0 || availableEndpoints.includes(name);
-  // Extended endpoints are ONLY probed when explicitly advertised in Actuator _links AND not disabled by feature flag
+  // Extended and Resilience4j endpoints are ONLY probed when explicitly advertised in Actuator _links AND enabled by feature/classpath detection
   const hasExt = (name: string) => includeExtended && availableEndpoints.includes(name);
+  const hasRes = (name: string) => includeResilience4j && availableEndpoints.includes(name);
   const skip = (): Promise<FetchResult> => Promise.resolve({ ok: false });
 
   const [
@@ -150,11 +189,11 @@ export async function fetchActuatorSnapshot(
   ] = await Promise.all([
     has('health') ? fetchJson(`${baseUrl}/health`, 2500, authHeader) : skip(),
     has('info') ? fetchJson(`${baseUrl}/info`, 2500, authHeader) : skip(),
-    has('circuitbreakers') ? fetchJson(`${baseUrl}/circuitbreakers`, 2500, authHeader) : skip(),
-    has('retries') ? fetchJson(`${baseUrl}/retries`, 2500, authHeader) : skip(),
-    has('ratelimiters') ? fetchJson(`${baseUrl}/ratelimiters`, 2500, authHeader) : skip(),
-    has('bulkheads') ? fetchJson(`${baseUrl}/bulkheads`, 2500, authHeader) : skip(),
-    has('timelimiters') ? fetchJson(`${baseUrl}/timelimiters`, 2500, authHeader) : skip(),
+    hasRes('circuitbreakers') ? fetchJson(`${baseUrl}/circuitbreakers`, 2500, authHeader) : skip(),
+    hasRes('retries') ? fetchJson(`${baseUrl}/retries`, 2500, authHeader) : skip(),
+    hasRes('ratelimiters') ? fetchJson(`${baseUrl}/ratelimiters`, 2500, authHeader) : skip(),
+    hasRes('bulkheads') ? fetchJson(`${baseUrl}/bulkheads`, 2500, authHeader) : skip(),
+    hasRes('timelimiters') ? fetchJson(`${baseUrl}/timelimiters`, 2500, authHeader) : skip(),
     has('metrics') ? fetchJson(`${baseUrl}/metrics`, 2500, authHeader) : skip(),
     has('beans') ? fetchJson(`${baseUrl}/beans`, 2500, authHeader) : skip(),
     has('env') ? fetchJson(`${baseUrl}/env`, 2500, authHeader) : skip(),
@@ -358,6 +397,11 @@ export async function fetchActuatorSnapshot(
     }
   }
 
+  const parsedMetricNames =
+    metrics.ok && Array.isArray(metrics.data?.names) && metrics.data.names.length > 0
+      ? (metrics.data.names as string[])
+      : undefined;
+
   return {
     online: true,
     baseUrl,
@@ -365,12 +409,12 @@ export async function fetchActuatorSnapshot(
     availableEndpoints,
     health: health.ok ? health.data : undefined,
     info: info.ok ? info.data : undefined,
-    circuitBreakers: cb.ok ? (cb.data?.circuitBreakers as Record<string, Record<string, unknown>> | undefined) : undefined,
-    retries: retries.ok ? (retries.data?.retries as Record<string, Record<string, unknown>> | undefined) : undefined,
-    rateLimiters: rl.ok ? (rl.data?.rateLimiters as Record<string, Record<string, unknown>> | undefined) : undefined,
-    bulkheads: bh.ok ? (bh.data?.bulkheads as Record<string, Record<string, unknown>> | undefined) : undefined,
-    timeLimiters: tl.ok ? (tl.data?.timeLimiters as Record<string, Record<string, unknown>> | undefined) : undefined,
-    metricNames: metrics.ok ? (metrics.data?.names as string[] | undefined) : undefined,
+    circuitBreakers: cb.ok ? normalizeResilienceMap(cb.data?.circuitBreakers) : undefined,
+    retries: retries.ok ? normalizeResilienceMap(retries.data?.retries) : undefined,
+    rateLimiters: rl.ok ? normalizeResilienceMap(rl.data?.rateLimiters) : undefined,
+    bulkheads: bh.ok ? normalizeResilienceMap(bh.data?.bulkheads) : undefined,
+    timeLimiters: tl.ok ? normalizeResilienceMap(tl.data?.timeLimiters) : undefined,
+    metricNames: parsedMetricNames,
     beans: parsedBeans.length > 0 ? parsedBeans : undefined,
     env: env.ok ? (env.data as ActuatorSnapshot['env']) : undefined,
     mappings: mappings.ok ? mappings.data : undefined,
@@ -408,24 +452,32 @@ export async function fetchResilienceBrief(
   ]);
 
   const out: Record<string, string> = {};
-  if (cb.ok && cb.data?.circuitBreakers) {
-    for (const [name, v] of Object.entries(cb.data.circuitBreakers as Record<string, Record<string, unknown>>)) {
-      out[`CB:${name}`] = `${v.state ?? '?'}(fail:${v.failureRate ?? '?'})`;
+  const cbMap = cb.ok ? normalizeResilienceMap(cb.data?.circuitBreakers) : undefined;
+  if (cbMap) {
+    for (const [name, v] of Object.entries(cbMap)) {
+      out[`CB:${name}`] = v.registered ? 'registered' : `${v.state ?? '?'}(fail:${v.failureRate ?? '?'})`;
     }
   }
-  if (retries.ok && retries.data?.retries) {
-    for (const [name, v] of Object.entries(retries.data.retries as Record<string, Record<string, unknown>>)) {
-      out[`Retry:${name}`] = `ok:${v.numberOfSuccessfulCallsWithoutRetryAttempt ?? 0}/retried:${v.numberOfSuccessfulCallsWithRetryAttempt ?? 0}/fail:${v.numberOfFailedCallsWithRetryAttempt ?? 0}`;
+  const retryMap = retries.ok ? normalizeResilienceMap(retries.data?.retries) : undefined;
+  if (retryMap) {
+    for (const [name, v] of Object.entries(retryMap)) {
+      out[`Retry:${name}`] = v.registered
+        ? 'registered'
+        : `ok:${v.numberOfSuccessfulCallsWithoutRetryAttempt ?? 0}/retried:${v.numberOfSuccessfulCallsWithRetryAttempt ?? 0}/fail:${v.numberOfFailedCallsWithRetryAttempt ?? 0}`;
     }
   }
-  if (rl.ok && rl.data?.rateLimiters) {
-    for (const [name, v] of Object.entries(rl.data.rateLimiters as Record<string, Record<string, unknown>>)) {
-      out[`RL:${name}`] = `avail:${v.availablePermissions ?? '?'}`;
+  const rlMap = rl.ok ? normalizeResilienceMap(rl.data?.rateLimiters) : undefined;
+  if (rlMap) {
+    for (const [name, v] of Object.entries(rlMap)) {
+      out[`RL:${name}`] = v.registered ? 'registered' : `avail:${v.availablePermissions ?? '?'}`;
     }
   }
-  if (bh.ok && bh.data?.bulkheads) {
-    for (const [name, v] of Object.entries(bh.data.bulkheads as Record<string, Record<string, unknown>>)) {
-      out[`BH:${name}`] = `avail:${v.availableConcurrentCalls ?? '?'}/${v.maxAllowedConcurrentCalls ?? '?'}`;
+  const bhMap = bh.ok ? normalizeResilienceMap(bh.data?.bulkheads) : undefined;
+  if (bhMap) {
+    for (const [name, v] of Object.entries(bhMap)) {
+      out[`BH:${name}`] = v.registered
+        ? 'registered'
+        : `avail:${v.availableConcurrentCalls ?? '?'}/${v.maxAllowedConcurrentCalls ?? '?'}`;
     }
   }
   return out;

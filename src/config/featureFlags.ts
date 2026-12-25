@@ -14,6 +14,8 @@ export type SpringFeatureKey =
   | 'springAi'
   | 'testIntelligence'
   | 'modulith'
+  | 'resilience4j'
+  | 'security'
   | 'extendedActuator';
 
 export type FeatureFlagConfig = Record<SpringFeatureKey, FeatureFlagMode>;
@@ -105,6 +107,18 @@ export const FEATURE_CATALOG: FeatureMeta[] = [
     description: '@ApplicationModule discovery & cross-module internal package import diagnostics',
   },
   {
+    key: 'resilience4j',
+    settingKey: 'features.resilience4j',
+    label: 'Resilience4j Live State & Correlation',
+    description: 'Live CircuitBreaker, Retry, RateLimiter, Bulkhead & TimeLimiter telemetry (active only when Resilience4j is on classpath)',
+  },
+  {
+    key: 'security',
+    settingKey: 'features.security',
+    label: 'Spring Security Access Matrix',
+    description: 'SecurityFilterChain / SecurityWebFilterChain endpoint access matrix & unreachable matcher detection',
+  },
+  {
     key: 'extendedActuator',
     settingKey: 'features.extendedActuator',
     label: 'Extended Live Actuator',
@@ -126,6 +140,8 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagConfig = {
   springAi: 'auto',
   testIntelligence: 'auto',
   modulith: 'auto',
+  resilience4j: 'auto',
+  security: 'auto',
   extendedActuator: 'auto',
 };
 

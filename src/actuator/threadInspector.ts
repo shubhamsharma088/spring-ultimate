@@ -940,7 +940,7 @@ async function findLocalSpringPid(
   } catch (err) {
     return {
       ok: false,
-      error: `jcmd not found or unavailable (${err instanceof Error ? err.message : String(err)}). Ensure a JDK 21+ bin directory is on PATH.`,
+      error: `jcmd not found or unavailable (${err instanceof Error ? err.message : String(err)}). Ensure a JDK bin directory (with jcmd) is on PATH.`,
     };
   }
 
@@ -1212,7 +1212,7 @@ export async function captureJfrPinningTrace(
       pinnedCount: 0,
       monitorContentionCount: 0,
       events: [],
-      error: `JFR capture failed on PID ${found.pid} (${err instanceof Error ? err.message : String(err)}). Ensure JDK 21+ 'jcmd' and 'jfr' are on PATH.`,
+      error: `JFR capture failed on PID ${found.pid} (${err instanceof Error ? err.message : String(err)}). Ensure JDK 'jcmd' and 'jfr' are on PATH (JDK 11+ for monitor contention, JDK 21+ for virtual thread pinning).`,
     };
   } finally {
     try {

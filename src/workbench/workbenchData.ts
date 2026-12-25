@@ -1,7 +1,11 @@
 import * as vscode from 'vscode';
+import * as fs from 'fs';
+import * as path from 'path';
 import { SpringIndex } from '../index/springIndex';
 import { SpringEndpoint } from '../index/javaParser';
 import { LIB_CATEGORY_META, SAMPLE_STACK_TRACES } from '../index/javaLibCatalog';
+import { buildSecurityAccessMatrix, parseSecurityMatcherRules } from '../navigation/securityMatrixHelper';
+import { buildProfileConfigDiff } from '../navigation/profileDiffHelper';
 import {
   ENV_KEY,
   EnvStore,
@@ -280,6 +284,44 @@ export function buildVisualizerState(index: SpringIndex) {
 
   const featureStatus = index.getFeatureStatus();
   const activeFeatures = Object.fromEntries(featureStatus.map((f) => [f.key, f.active])) as Record<string, boolean>;
+
+  // Build ordered Spring Security Endpoint Access Matrix from SecurityFilterChain files
+  const securityFilePaths = new Set<string>();
+  for (const s of mm.securityRules) {
+    if (s.uri?.fsPath) securityFilePaths.add(s.uri.fsPath);
+  }
+  const parsedSecRules = [];
+  for (const fp of securityFilePaths) {
+    try {
+      const src = fs.readFileSync(fp, 'utf8');
+      const cls = path.basename(fp).replace(/\.(java|kt)$/, '');
+      parsedSecRules.push(...parseSecurityMatcherRules(src, cls, vscode.Uri.file(fp).toString()));
+    } catch {
+      // ignore unreadable file
+    }
+  }
+  const securityAccessMatrix = buildSecurityAccessMatrix(
+    parsedSecRules,
+    endpoints.map((ep) => ({
+      httpMethod: ep.httpMethod,
+      path: ep.path,
+      controllerClass: ep.controllerClass,
+      methodName: ep.methodName,
+      uri: ep.uri.toString(),
+      line: ep.line,
+    }))
+  );
+
+  const profileDiff = buildProfileConfigDiff(
+    index.getLeafProperties().map((p) => ({
+      key: p.key,
+      rawValue: p.rawValue,
+      profile: p.profile,
+      fileName: p.fileName,
+      uri: p.uri.toString(),
+      line: p.line,
+    }))
+  );
   const autoBeans = index.getAutoCreatedBeans();
   const autoBeanRows = autoBeans.map((ab) => {
     const consumers = index.getConsumersOfAutoBean(ab);
@@ -391,6 +433,8 @@ export function buildVisualizerState(index: SpringIndex) {
         uri: s.uri.toString(),
         line: s.line,
       })),
+      securityAccessMatrix,
+      profileDiff,
       entities: mm.entities.map((e) => ({
         entityName: e.entityName,
         storeKind: e.storeKind,

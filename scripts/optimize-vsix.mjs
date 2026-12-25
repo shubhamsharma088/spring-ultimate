@@ -108,6 +108,14 @@ function optimizeEntryData(name, data) {
   if (lower.endsWith('.json')) {
     try {
       const parsed = JSON.parse(data.toString('utf8'));
+      if (lower === 'extension/package.json' && parsed && typeof parsed === 'object') {
+        // Strip dev-only metadata inside the VSIX archive (workspace package.json stays untouched)
+        delete parsed.devDependencies;
+        delete parsed.scripts;
+        delete parsed.overrides;
+        delete parsed.prettier;
+        delete parsed.eslintConfig;
+      }
       const minified = Buffer.from(JSON.stringify(parsed), 'utf8');
       return minified.length < data.length ? minified : data;
     } catch {
@@ -149,9 +157,16 @@ function writeZipEntries(entries) {
   for (const entry of entries) {
     const nameBuf = Buffer.from(entry.name, 'utf8');
     const uncompressed = entry.data;
-    const deflated = zlib.deflateRawSync(uncompressed, { level: 9, memLevel: 9 });
-    const useDeflate = deflated.length < uncompressed.length;
-    const payload = useDeflate ? deflated : uncompressed;
+    const isPrecompressed = /\.(?:br|woff2)$/i.test(entry.name);
+    let useDeflate = false;
+    let payload = uncompressed;
+    if (!isPrecompressed) {
+      const deflated = zlib.deflateRawSync(uncompressed, { level: 9, memLevel: 9 });
+      if (deflated.length < uncompressed.length) {
+        useDeflate = true;
+        payload = deflated;
+      }
+    }
     const method = useDeflate ? 8 : 0;
     const crc = crc32(uncompressed);
     const flags = (entry.generalFlags & ~0x0008) | 0x0800; // UTF-8, no data descriptor

@@ -10,6 +10,16 @@ import {
   findLiteConfigInterBeanCalls,
   ScopeBeanMeta,
 } from '../navigation/springInternalsHelper';
+import { findScheduledCronSites } from '../navigation/springCronHelper';
+import { analyzeJpaQueries } from '../navigation/jpaQueryValidator';
+import {
+  addRollbackForToTransactional,
+  convertSynchronizedBlockToReentrantLock,
+  disableOpenInViewOnLine,
+  fixFiveFieldSpringCron,
+  rewriteAnnotationToLazyFetch,
+  wrapInjectionWithObjectProvider,
+} from '../navigation/springQuickFixHelper';
 
 export const CODE_UNRESOLVED_PROP = 'spring-unresolved-property';
 export const CODE_DUPLICATE_ROUTE = 'spring-duplicate-route';
@@ -34,6 +44,10 @@ export const CODE_EQUALS_HASHCODE = 'java-equals-hashcode-contract';
 export const CODE_JPA_EAGER_FETCH = 'jpa-eager-fetch-trap';
 export const CODE_CONFIG_LITE_INTERBEAN = 'spring-config-lite-interbean';
 export const CODE_JPA_OSIV = 'jpa-osiv-enabled';
+export const CODE_INVALID_CRON = 'spring-invalid-cron';
+export const CODE_JPA_QUERY_PARAM = 'jpa-query-unknown-param';
+export const CODE_JPA_QUERY_JOIN_FETCH_PAGEABLE = 'jpa-query-join-fetch-pageable';
+export const CODE_JPA_QUERY_MISSING_MODIFYING = 'jpa-query-missing-modifying';
 
 function normalizeRoutePath(routePath: string): string {
   return routePath.replace(/\{[^}]+\}/g, '{*}').replace(/\/+$/, '') || '/';
@@ -389,6 +403,38 @@ export class SpringDiagnosticsManager implements vscode.Disposable {
         diag.code = sw.code;
         pushDiag(jf.uri, diag);
       }
+
+      // @Scheduled(cron = "...") 5-field Unix cron & invalid cron syntax validation
+      for (const cronSite of findScheduledCronSites(content)) {
+        if (!cronSite.analysis.valid && cronSite.analysis.error) {
+          const range = new vscode.Range(cronSite.line, cronSite.startCol, cronSite.line, cronSite.endCol);
+          const diag = new vscode.Diagnostic(
+            range,
+            cronSite.analysis.error,
+            vscode.DiagnosticSeverity.Error
+          );
+          diag.source = 'Spring Ultimate';
+          diag.code = CODE_INVALID_CRON;
+          pushDiag(jf.uri, diag);
+        }
+      }
+
+      // @Query JPQL/SQL param validation, JOIN FETCH + Pageable, and missing @Modifying
+      for (const qSum of analyzeJpaQueries(content)) {
+        for (const qf of qSum.findings) {
+          const range = new vscode.Range(qf.line, 0, qf.line, 120);
+          const diag = new vscode.Diagnostic(
+            range,
+            qf.message,
+            qf.severity === 'error'
+              ? vscode.DiagnosticSeverity.Error
+              : vscode.DiagnosticSeverity.Warning
+          );
+          diag.source = 'Spring Ultimate';
+          diag.code = qf.code;
+          pushDiag(jf.uri, diag);
+        }
+      }
     }
 
     // Bean scope mismatch detection (singleton injecting prototype/request/session bean directly)
@@ -431,13 +477,16 @@ export class SpringDiagnosticsManager implements vscode.Disposable {
 }
 
 export class SpringCodeActionProvider implements vscode.CodeActionProvider {
-  public static readonly providedCodeActionKinds = [vscode.CodeActionKind.QuickFix];
+  public static readonly providedCodeActionKinds = [
+    vscode.CodeActionKind.QuickFix,
+    vscode.CodeActionKind.RefactorRewrite,
+  ];
 
   constructor(private readonly index: SpringIndex) {}
 
   public provideCodeActions(
     document: vscode.TextDocument,
-    _range: vscode.Range,
+    range: vscode.Range,
     context: vscode.CodeActionContext
   ): vscode.CodeAction[] {
     const actions: vscode.CodeAction[] = [];
@@ -481,9 +530,145 @@ export class SpringCodeActionProvider implements vscode.CodeActionProvider {
           if (action) actions.push(action);
         }
       }
+
+      if (diag.code === CODE_JPA_EAGER_FETCH) {
+        const lineObj = document.lineAt(diag.range.start.line);
+        const rewritten = rewriteAnnotationToLazyFetch(lineObj.text);
+        if (rewritten && rewritten !== lineObj.text) {
+          const act = new vscode.CodeAction(
+            'Spring Ultimate: Switch JPA relation to fetch = FetchType.LAZY',
+            vscode.CodeActionKind.QuickFix
+          );
+          act.diagnostics = [diag];
+          act.isPreferred = true;
+          act.edit = new vscode.WorkspaceEdit();
+          act.edit.replace(document.uri, lineObj.range, rewritten);
+          actions.push(act);
+        }
+      }
+
+      if (diag.code === CODE_TX_CHECKED_EXCEPTION) {
+        const isKotlin = document.languageId === 'kotlin';
+        for (let ln = Math.max(0, diag.range.start.line - 3); ln <= diag.range.start.line; ln++) {
+          const lineObj = document.lineAt(ln);
+          const rewritten = addRollbackForToTransactional(lineObj.text, isKotlin);
+          if (rewritten) {
+            const act = new vscode.CodeAction(
+              isKotlin
+                ? 'Spring Ultimate: Add rollbackFor = [Exception::class] to @Transactional'
+                : 'Spring Ultimate: Add rollbackFor = Exception.class to @Transactional',
+              vscode.CodeActionKind.QuickFix
+            );
+            act.diagnostics = [diag];
+            act.isPreferred = true;
+            act.edit = new vscode.WorkspaceEdit();
+            act.edit.replace(document.uri, lineObj.range, rewritten);
+            actions.push(act);
+            break;
+          }
+        }
+      }
+
+      if (diag.code === CODE_BEAN_SCOPE_MISMATCH) {
+        const lineObj = document.lineAt(diag.range.start.line);
+        const targetM = diag.message.match(/bean '([A-Za-z0-9_]+)' \(/);
+        if (targetM) {
+          const rewritten = wrapInjectionWithObjectProvider(lineObj.text, targetM[1]);
+          if (rewritten) {
+            const act = new vscode.CodeAction(
+              `Spring Ultimate: Wrap '${targetM[1]}' in ObjectProvider<${targetM[1]}>`,
+              vscode.CodeActionKind.QuickFix
+            );
+            act.diagnostics = [diag];
+            act.isPreferred = true;
+            act.edit = new vscode.WorkspaceEdit();
+            act.edit.replace(document.uri, lineObj.range, rewritten);
+            actions.push(act);
+          }
+        }
+      }
+
+      if (diag.code === CODE_JPA_OSIV) {
+        const lineObj = document.lineAt(diag.range.start.line);
+        const rewritten = disableOpenInViewOnLine(lineObj.text);
+        if (rewritten) {
+          const act = new vscode.CodeAction(
+            'Spring Ultimate: Disable OSIV (set open-in-view to false)',
+            vscode.CodeActionKind.QuickFix
+          );
+          act.diagnostics = [diag];
+          act.isPreferred = true;
+          act.edit = new vscode.WorkspaceEdit();
+          act.edit.replace(document.uri, lineObj.range, rewritten);
+          actions.push(act);
+        }
+      }
+
+      if (diag.code === CODE_INVALID_CRON) {
+        const lineObj = document.lineAt(diag.range.start.line);
+        const rewritten = fixFiveFieldSpringCron(lineObj.text);
+        if (rewritten) {
+          const act = new vscode.CodeAction(
+            "Spring Ultimate: Prepend '0 ' to convert 5-field Unix cron to 6-field Spring cron",
+            vscode.CodeActionKind.QuickFix
+          );
+          act.diagnostics = [diag];
+          act.isPreferred = true;
+          act.edit = new vscode.WorkspaceEdit();
+          act.edit.replace(document.uri, lineObj.range, rewritten);
+          actions.push(act);
+        }
+      }
+    }
+
+    // Refactor Code Action: convert `synchronized (lock) { ... }` block to `ReentrantLock` try/finally
+    if (document.languageId === 'java') {
+      const syncLine = document.lineAt(range.start.line);
+      if (/\bsynchronized\s*\([^)]+\)\s*\{/.test(syncLine.text)) {
+        const endLine = this.findMatchingBraceLine(document, range.start.line);
+        if (endLine !== undefined && endLine - range.start.line <= 60) {
+          const blockRange = new vscode.Range(
+            range.start.line,
+            0,
+            endLine,
+            document.lineAt(endLine).text.length
+          );
+          const converted = convertSynchronizedBlockToReentrantLock(document.getText(blockRange));
+          if (converted) {
+            const act = new vscode.CodeAction(
+              'Spring Ultimate: Refactor synchronized block to ReentrantLock (Virtual Thread safe)',
+              vscode.CodeActionKind.RefactorRewrite
+            );
+            act.edit = new vscode.WorkspaceEdit();
+            act.edit.replace(document.uri, blockRange, converted);
+            actions.push(act);
+          }
+        }
+      }
     }
 
     return actions;
+  }
+
+  private findMatchingBraceLine(
+    document: vscode.TextDocument,
+    startLine: number
+  ): number | undefined {
+    let depth = 0;
+    let sawOpen = false;
+    for (let ln = startLine; ln < Math.min(document.lineCount, startLine + 80); ln++) {
+      const txt = document.lineAt(ln).text;
+      for (const ch of txt) {
+        if (ch === '{') {
+          depth++;
+          sawOpen = true;
+        } else if (ch === '}' && sawOpen) {
+          depth--;
+          if (depth === 0) return ln;
+        }
+      }
+    }
+    return undefined;
   }
 
   private buildConstructorInjectionFix(

@@ -31,6 +31,10 @@ export const ALLOWED_WEBVIEW_MESSAGE_TYPES = new Set([
   'manageTooltips',
   'captureHistogram',
   'refreshThreads',
+  'diffThreadSnapshots',
+  'refreshStartup',
+  'exportOpenApi',
+  'exportHttpCollection',
   'captureThreadDump',
   'openDumpFile',
   'captureJcmdVt',
@@ -71,7 +75,8 @@ export type WebviewMessageType =
   typeof ALLOWED_WEBVIEW_MESSAGE_TYPES extends Set<infer T> ? T : never;
 
 export type WebviewToHostMessage =
-  | { type: 'ready' | 'refresh' | 'popOut' | 'toggleMaximize' | 'switchProfile' | 'selectModule' | 'configureFeatures' | 'runSpringApp' | 'clearFocus' | 'refreshLive' | 'refreshMemory' | 'refreshJvm' | 'triggerJvmGc' | 'manageTooltips' | 'captureHistogram' | 'refreshThreads' | 'captureThreadDump' | 'openDumpFile' | 'captureJcmdVt' | 'clearHistory' | 'stopSse' | 'logClear' | 'logStop' | 'attachRunningApp' | 'focusSpringTerminal' | 'startSpringAppLogs' | 'restartInAttachedTerminal' | 'enableLiveLogTap' | 'startActuatorLogfile' | 'openLogFile' | 'loadActiveEditorLogs' }
+  | { type: 'ready' | 'refresh' | 'popOut' | 'toggleMaximize' | 'switchProfile' | 'selectModule' | 'configureFeatures' | 'runSpringApp' | 'clearFocus' | 'refreshLive' | 'refreshMemory' | 'refreshJvm' | 'triggerJvmGc' | 'manageTooltips' | 'captureHistogram' | 'refreshThreads' | 'refreshStartup' | 'exportOpenApi' | 'exportHttpCollection' | 'captureThreadDump' | 'openDumpFile' | 'captureJcmdVt' | 'clearHistory' | 'stopSse' | 'logClear' | 'logStop' | 'attachRunningApp' | 'focusSpringTerminal' | 'startSpringAppLogs' | 'restartInAttachedTerminal' | 'enableLiveLogTap' | 'startActuatorLogfile' | 'openLogFile' | 'loadActiveEditorLogs' }
+  | { type: 'diffThreadSnapshots'; delayMs?: number }
   | { type: 'runJvmCommand'; commandId: string }
   | { type: 'dismissTooltip'; topicId: string }
   | { type: 'sectionChanged'; section: WorkbenchSection; sub?: string }

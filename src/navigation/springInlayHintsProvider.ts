@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { SpringIndex } from '../index/springIndex';
+import { findScheduledCronSites } from './springCronHelper';
 
 function makeActionPart(
   value: string,
@@ -92,6 +93,28 @@ export class SpringInlayHintsProvider implements vscode.InlayHintsProvider, vsco
       }
 
       // 2. Concurrency & thread-hop inlay hints (@Async, CompletableFuture, @Scheduled)
+      for (let ln = range.start.line; ln <= Math.min(range.end.line, document.lineCount - 1); ln++) {
+        const lineText = document.lineAt(ln).text;
+        if (!lineText.includes('@Scheduled')) continue;
+        for (const site of findScheduledCronSites(lineText)) {
+          const label = site.analysis.valid
+            ? ` ⏱ ${site.analysis.summary}`
+            : site.analysis.isFiveFieldMistake
+              ? ' ⚠ 5-field Unix cron (needs 6 fields!)'
+              : ' ⚠ invalid cron';
+          const hint = new vscode.InlayHint(
+            new vscode.Position(ln, Math.min(site.endCol, lineText.length)),
+            label,
+            vscode.InlayHintKind.Parameter
+          );
+          hint.tooltip = site.analysis.nextRuns.length > 0
+            ? `${site.analysis.summary}\nNext runs (UTC):\n${site.analysis.nextRuns.join('\n')}`
+            : site.analysis.error ?? site.analysis.summary;
+          hint.paddingLeft = true;
+          hints.push(hint);
+        }
+      }
+
       const vtEnabled = this.index.resolveProperty('spring.threads.virtual.enabled') === 'true';
       const schedSize = this.index.resolveProperty('spring.task.scheduling.pool.size') || '1';
       const conc = this.index.getConcurrencyForFile(document.uri);

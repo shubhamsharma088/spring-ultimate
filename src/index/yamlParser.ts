@@ -178,13 +178,20 @@ export function parsePropertiesConfig(uri: vscode.Uri, content: string): ParsedC
   const lines = content.split(/\r?\n/);
   const properties: SpringPropertyDef[] = [];
   const placeholders: PropertyPlaceholderRef[] = [];
-  const profile = detectFileProfile(uri.fsPath);
+  const baseProfile = detectFileProfile(uri.fsPath);
+  let currentDocProfile = baseProfile;
   const fileName = path.basename(uri.fsPath);
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
     const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('!')) {
+    if (!trimmed) continue;
+    // Support Spring Boot 2.4+ multi-document .properties files (`#---` or `!---`)
+    if (trimmed === '#---' || trimmed === '!---') {
+      currentDocProfile = baseProfile;
+      continue;
+    }
+    if (trimmed.startsWith('#') || trimmed.startsWith('!')) {
       continue;
     }
 
@@ -203,6 +210,10 @@ export function parsePropertiesConfig(uri: vscode.Uri, content: string): ParsedC
     const endCol = startCol + key.length;
     const rawValue = rawLine.slice(sepIdx + 1).trim();
 
+    if (key === 'spring.config.activate.on-profile' || key === 'spring.profiles') {
+      currentDocProfile = rawValue || baseProfile;
+    }
+
     properties.push({
       key,
       rawValue,
@@ -210,7 +221,7 @@ export function parsePropertiesConfig(uri: vscode.Uri, content: string): ParsedC
       line: i,
       startCol,
       endCol,
-      profile,
+      profile: currentDocProfile,
       fileName,
     });
 

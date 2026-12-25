@@ -372,13 +372,23 @@ export function parseSpringMagicFacts(uri: vscode.Uri, content: string): FileSpr
       });
     }
 
-    // ---- 2. Spring Security: SecurityFilterChain, SecurityWebFilterChain, requestMatchers/pathMatchers, @PreAuthorize ----
-    if (/\b(SecurityWebFilterChain|SecurityFilterChain)\b/.test(trimmed) && /\b\w+\s*\(/.test(trimmed) && !trimmed.startsWith('import ')) {
+    // ---- 2. Spring Security (4.x–7.x Servlet & WebFlux): SecurityFilterChain, SecurityWebFilterChain, WebSecurityConfigurerAdapter, matchers, @PreAuthorize ----
+    if (
+      (/\b(SecurityWebFilterChain|SecurityFilterChain)\b/.test(trimmed) && /\b\w+\s*\(/.test(trimmed) && !trimmed.startsWith('import ')) ||
+      (/\bextends\s+WebSecurityConfigurerAdapter\b/.test(trimmed))
+    ) {
       const m = trimmed.match(/(SecurityWebFilterChain|SecurityFilterChain)\s+(\w+)\s*\(/);
       const isReactive = Boolean(m?.[1] === 'SecurityWebFilterChain' || /SecurityWebFilterChain/.test(trimmed));
+      const isLegacyAdapter = /\bextends\s+WebSecurityConfigurerAdapter\b/.test(trimmed);
       securityRules.push({
         kind: 'filterChain',
-        pattern: m ? `Bean: ${m[2]}()` : isReactive ? 'SecurityWebFilterChain' : 'SecurityFilterChain',
+        pattern: isLegacyAdapter
+          ? `Adapter: ${currentClass}`
+          : m
+            ? `Bean: ${m[2]}()`
+            : isReactive
+              ? 'SecurityWebFilterChain'
+              : 'SecurityFilterChain',
         access: isReactive ? 'Reactive WebFlux Security Filter Chain' : 'HTTP Security Filter Chain',
         enclosingClass: currentClass,
         isReactive: isReactive || undefined,
@@ -387,7 +397,7 @@ export function parseSpringMagicFacts(uri: vscode.Uri, content: string): FileSpr
       });
     }
 
-    const reqMatchM = trimmed.match(/\.(?:requestMatchers|pathMatchers|antMatchers|mvcMatchers)\s*\(([^)]*)\)/);
+    const reqMatchM = trimmed.match(/\.(?:requestMatchers|pathMatchers|antMatchers|mvcMatchers|regexMatchers)\s*\(([^)]*)\)/);
     if (reqMatchM) {
       const snippet = lines.slice(i, Math.min(lines.length, i + 4)).join(' ');
       const paths = extractStrings(reqMatchM[1]);

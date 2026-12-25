@@ -213,12 +213,71 @@ function createOptionalLocalInterviewPlugin() {
 }
 
 /**
+ * Production Brotli JSON Externalizer:
+ * Compresses large static JSON catalogs (`>= 2 KB`) under `src/` with Brotli quality 11
+ * into `dist/data/<name>.br` and emits a tiny synchronous `zlib.brotliDecompressSync` loader.
+ * Reduces both unpacked disk size and VSIX archive size with zero runtime dependencies.
+ */
+function createBrotliJsonPlugin() {
+  const emitted = new Map();
+  const usedNames = new Set();
+
+  return {
+    name: 'brotli-external-json',
+    setup(build) {
+      build.onLoad({ filter: /\.json$/ }, async (loadArgs) => {
+        if (!loadArgs.path.startsWith(path.join(ROOT_DIR, 'src'))) return null;
+        const raw = await fs.promises.readFile(loadArgs.path, 'utf8');
+        let minJson;
+        try {
+          minJson = JSON.stringify(JSON.parse(raw));
+        } catch {
+          return null;
+        }
+        if (Buffer.byteLength(minJson, 'utf8') < 2048) return null;
+
+        let outName = emitted.get(loadArgs.path);
+        if (!outName) {
+          const base = path.basename(loadArgs.path, '.json');
+          let candidate = `${base}.br`;
+          let suffix = 2;
+          while (usedNames.has(candidate)) {
+            candidate = `${base}-${suffix++}.br`;
+          }
+          usedNames.add(candidate);
+          outName = candidate;
+          emitted.set(loadArgs.path, outName);
+
+          const dataDir = path.join(DIST_DIR, 'data');
+          fs.mkdirSync(dataDir, { recursive: true });
+          const compressed = zlib.brotliCompressSync(Buffer.from(minJson, 'utf8'), {
+            params: {
+              [zlib.constants.BROTLI_PARAM_QUALITY]: 11,
+              [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+            },
+          });
+          fs.writeFileSync(path.join(dataDir, outName), compressed);
+        }
+
+        return {
+          contents:
+            `const _fs=require('fs'),_p=require('path'),_z=require('zlib');` +
+            `module.exports=JSON.parse(_z.brotliDecompressSync(_fs.readFileSync(_p.join(__dirname,'data',${JSON.stringify(outName)}))).toString('utf8'));`,
+          loader: 'js',
+          resolveDir: DIST_DIR,
+        };
+      });
+    },
+  };
+}
+
+/**
  * Discovers every module & JSON catalog imported by BOTH `extension.ts` and
  * `springMcpServer.ts`, bundles them once into `dist/shared.js`, and redirects
  * boundary imports in both bundles to `require('./shared.js')`.
  * Any future shared parsers or catalogs are automatically deduplicated.
  */
-async function buildNodeBundlesWithSharedChunk(baseNodeOptions, htmlPlugin, localInterviewPlugin) {
+async function buildNodeBundlesWithSharedChunk(baseNodeOptions, htmlPlugin, localInterviewPlugin, brotliJsonPlugin) {
   const probeCommon = {
     bundle: true,
     write: false,
@@ -272,12 +331,13 @@ async function buildNodeBundlesWithSharedChunk(baseNodeOptions, htmlPlugin, loca
         entryPoints: ['src/extension.ts'],
         outfile: 'dist/extension.js',
         external: ['vscode'],
-        plugins: [localInterviewPlugin, htmlPlugin],
+        plugins: [localInterviewPlugin, htmlPlugin, brotliJsonPlugin],
       }),
       esbuild.build({
         ...baseNodeOptions,
         entryPoints: ['src/mcp/springMcpServer.ts'],
         outfile: 'dist/mcp-server.js',
+        plugins: [brotliJsonPlugin],
       }),
     ]);
     return;
@@ -307,6 +367,7 @@ async function buildNodeBundlesWithSharedChunk(baseNodeOptions, htmlPlugin, loca
       loader: 'ts',
     },
     outfile: 'dist/shared.js',
+    plugins: [brotliJsonPlugin],
   });
 
   // Redirect boundary imports in `extension.js` and `mcp-server.js` to `./shared.js`
@@ -358,14 +419,14 @@ async function buildNodeBundlesWithSharedChunk(baseNodeOptions, htmlPlugin, loca
       entryPoints: ['src/extension.ts'],
       outfile: 'dist/extension.js',
       external: ['vscode', './shared.js'],
-      plugins: [localInterviewPlugin, htmlPlugin, sharedRedirectPlugin],
+      plugins: [localInterviewPlugin, htmlPlugin, sharedRedirectPlugin, brotliJsonPlugin],
     }),
     esbuild.build({
       ...baseNodeOptions,
       entryPoints: ['src/mcp/springMcpServer.ts'],
       outfile: 'dist/mcp-server.js',
       external: ['./shared.js'],
-      plugins: [sharedRedirectPlugin],
+      plugins: [sharedRedirectPlugin, brotliJsonPlugin],
     }),
   ]);
 }
@@ -379,20 +440,28 @@ function printDistReport() {
   const files = fs
     .readdirSync(DIST_DIR)
     .filter((f) => /\.(js|css)$/.test(f))
-    .sort();
+    .sort()
+    .map((f) => ({ rel: f, abs: path.join(DIST_DIR, f), precompressed: false }));
+  const dataDir = path.join(DIST_DIR, 'data');
+  if (fs.existsSync(dataDir)) {
+    for (const f of fs.readdirSync(dataDir).filter((x) => x.endsWith('.br')).sort()) {
+      files.push({ rel: `data/${f}`, abs: path.join(dataDir, f), precompressed: true });
+    }
+  }
   let totalRaw = 0;
-  let totalGz = 0;
+  let totalPacked = 0;
   const rows = [];
   for (const f of files) {
-    const buf = fs.readFileSync(path.join(DIST_DIR, f));
-    const gz = zlib.gzipSync(buf, { level: 9 }).length;
+    const buf = fs.readFileSync(f.abs);
+    const packed = f.precompressed ? buf.length : zlib.gzipSync(buf, { level: 9 }).length;
     totalRaw += buf.length;
-    totalGz += gz;
-    rows.push(`  dist/${f.padEnd(16)} ${formatKb(buf.length).padStart(9)} raw  (${formatKb(gz).padStart(8)} gz)`);
+    totalPacked += packed;
+    const tag = f.precompressed ? 'br' : 'gz';
+    rows.push(`  dist/${f.rel.padEnd(28)} ${formatKb(buf.length).padStart(9)} raw  (${formatKb(packed).padStart(8)} ${tag})`);
   }
-  console.log(`[spring-ultimate] Built ${files.length} production bundles:`);
+  console.log(`[spring-ultimate] Built ${files.length} production artifacts:`);
   for (const row of rows) console.log(row);
-  console.log(`  ${'TOTAL'.padEnd(21)} ${formatKb(totalRaw).padStart(9)} raw  (${formatKb(totalGz).padStart(8)} gz)`);
+  console.log(`  ${'TOTAL'.padEnd(33)} ${formatKb(totalRaw).padStart(9)} raw  (${formatKb(totalPacked).padStart(8)} packed)`);
 }
 
 async function run() {
@@ -401,6 +470,7 @@ async function run() {
     minify,
     sourcemap,
     treeShaking: true,
+    charset: 'utf8',
     legalComments: minify ? 'none' : 'inline',
     drop: minify ? ['debugger'] : [],
   };
@@ -456,8 +526,9 @@ async function run() {
 
   if (minify) {
     const htmlPlugin = createHtmlTemplateMinifyPlugin();
+    const brotliJsonPlugin = createBrotliJsonPlugin();
     await Promise.all([
-      buildNodeBundlesWithSharedChunk(baseNodeOptions, htmlPlugin, localInterviewPlugin),
+      buildNodeBundlesWithSharedChunk(baseNodeOptions, htmlPlugin, localInterviewPlugin, brotliJsonPlugin),
       ...webviewTargets.map((opts) => esbuild.build(opts)),
     ]);
     printDistReport();

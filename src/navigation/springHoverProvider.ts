@@ -7,6 +7,8 @@ import {
   explainTransactionalAnnotation,
   explainWebPipelineSymbol,
 } from './springInternalsHelper';
+import { findScheduledCronSites } from './springCronHelper';
+import { analyzeJpaQueries } from './jpaQueryValidator';
 import { INTERVIEW_ENABLED } from 'virtual:local-interview';
 
 function jumpCmdUri(uri: vscode.Uri, line: number, col = 0): string {
@@ -252,6 +254,63 @@ export class SpringHoverProvider implements vscode.HoverProvider {
       );
       return new vscode.Hover(md);
     }
+
+      // 4a. @Scheduled(cron = "...") human-readable explainer + next 5 fire times
+      const cronSites = findScheduledCronSites(document.lineAt(position.line).text);
+      const cronHit = cronSites.find(
+        (s) => position.character >= s.startCol && position.character <= s.endCol
+      );
+      if (cronHit) {
+        const a = cronHit.analysis;
+        const md = new vscode.MarkdownString(undefined, true);
+        md.isTrusted = true;
+        md.supportThemeIcons = true;
+        md.appendMarkdown(
+          `${a.valid ? '$(clock)' : '$(error)'} **Spring \`@Scheduled\` Cron:** \`${a.raw}\`\n\n`
+        );
+        md.appendMarkdown(`**Schedule:** ${a.summary}\n\n`);
+        if (a.error) {
+          md.appendMarkdown(`$(warning) ${a.error}\n\n`);
+        }
+        if (a.nextRuns.length > 0) {
+          md.appendMarkdown(`**Next ${a.nextRuns.length} runs (UTC):**\n`);
+          for (const run of a.nextRuns) {
+            md.appendMarkdown(`- \`${run}\`\n`);
+          }
+        }
+        return new vscode.Hover(
+          md,
+          new vscode.Range(position.line, cronHit.startCol, position.line, cronHit.endCol)
+        );
+      }
+
+      // 4a2. @Query JPQL/SQL parameter & pagination trap explainer
+      if (/@Query\b/.test(document.lineAt(position.line).text)) {
+        const qHit = analyzeJpaQueries(document.getText()).find(
+          (q) => position.line >= q.line && position.line <= q.endLine
+        );
+        if (qHit) {
+          const md = new vscode.MarkdownString(undefined, true);
+          md.isTrusted = true;
+          md.supportThemeIcons = true;
+          md.appendMarkdown(
+            `$(database) **Spring Data \`@Query\` (${qHit.isNative ? 'Native SQL' : 'JPQL'})**\n\n`
+          );
+          if (qHit.namedParams.length > 0) {
+            md.appendMarkdown(`- **Named params:** ${qHit.namedParams.map((p) => `\`:${p}\``).join(', ')}\n`);
+          }
+          if (qHit.positionalParams.length > 0) {
+            md.appendMarkdown(`- **Positional params:** ${qHit.positionalParams.map((p) => `\`?${p}\``).join(', ')}\n`);
+          }
+          if (qHit.methodParams.length > 0) {
+            md.appendMarkdown(`- **Method args:** ${qHit.methodParams.map((p) => `\`${p}\``).join(', ')}\n`);
+          }
+          for (const f of qHit.findings) {
+            md.appendMarkdown(`\n$(warning) ${f.message}\n`);
+          }
+          return new vscode.Hover(md);
+        }
+      }
 
     // 4b. Derived Spring Data Repository method hover (query breakdown!)
     const parsedFile = this.index.getAllJavaFiles().find((f) => f.uri.toString() === document.uri.toString());

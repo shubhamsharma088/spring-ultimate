@@ -122,7 +122,10 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
       const snap = await fetchActuatorSnapshot(
         actuatorUrl,
         this.index.getActuatorAuthHeader(),
-        { includeExtended: this.index.getFeatureFlags().extendedActuator !== 'off' }
+        {
+          includeExtended: this.index.getFeatureFlags().extendedActuator !== 'off',
+          includeResilience4j: this.index.isFeatureActive('resilience4j'),
+        }
       );
 
       // Secondary check: verify Actuator /env & /beans belong to this workspace
@@ -245,14 +248,15 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
       nodes.push(healthNode);
     }
 
-    // Resilience4j Section
-    const hasResilience =
-      snap.circuitBreakers || snap.retries || snap.rateLimiters || snap.bulkheads || snap.timeLimiters;
-    if (hasResilience) {
+    // Resilience4j Section — only show when Resilience4j is on the classpath AND has live instances
+    const resilienceChildren = this.index.isFeatureActive('resilience4j')
+      ? this.buildResilienceChildren(snap)
+      : [];
+    if (resilienceChildren.length > 0) {
       const r4jNode = new ActuatorNode(
         'Resilience4j Live State',
         vscode.TreeItemCollapsibleState.Expanded,
-        () => this.buildResilienceChildren(snap)
+        () => resilienceChildren
       );
       r4jNode.id = 'act:r4j';
       r4jNode.iconPath = new vscode.ThemeIcon('shield', new vscode.ThemeColor('charts.blue'));
@@ -661,12 +665,15 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
     ) => {
       if (!entries) return;
       const items = Object.entries(entries);
+      if (items.length === 0) return;
       const group = new ActuatorNode(
         `${title} (${items.length})`,
-        items.length > 0 ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None,
+        vscode.TreeItemCollapsibleState.Expanded,
         () =>
           items.map(([name, val]) => {
-            const { desc, color } = formatter(val);
+            const { desc, color } = val.registered
+              ? { desc: 'registered', color: 'charts.blue' }
+              : formatter(val);
             const node = new ActuatorNode(name, vscode.TreeItemCollapsibleState.None, undefined, {
               title: `r4j-${name}.json`,
               data: val,

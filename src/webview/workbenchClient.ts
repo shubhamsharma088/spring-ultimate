@@ -29,6 +29,13 @@ const vscode = acquireVsCodeApi();
     let latestRadar = null;
     let latestJcmd = null;
     let latestJfr = null;
+    let latestThreadDiff = null;
+    let latestThreadDiffError = '';
+    let threadDiffRunning = false;
+    let latestStartup = null;
+    let startupLoading = false;
+    let profileDiffFilter = '';
+    let profileDiffOnlyIssues = false;
     let latestActuatorInspect = null;
 
     let interviewController = null;
@@ -2700,6 +2707,80 @@ const vscode = acquireVsCodeApi();
         argCard.appendChild(argWrap);
       }
       body.appendChild(argCard);
+
+      // Spring Boot Startup Bottleneck Breakdown (/actuator/startup) — only shown when Actuator is on classpath (and startup is advertised or explicitly requested)
+      const afJvm = (vizState && vizState.activeFeatures) || {};
+      const startupExposed =
+        !latestLive ||
+        !latestLive.online ||
+        !Array.isArray(latestLive.availableEndpoints) ||
+        latestLive.availableEndpoints.length === 0 ||
+        latestLive.availableEndpoints.includes('startup');
+      if (latestStartup || (afJvm.extendedActuator && startupExposed)) {
+        const stCard = document.createElement('div');
+        stCard.className = 'card';
+        const sth = document.createElement('div');
+        sth.className = 'row';
+        sth.style.justifyContent = 'space-between';
+        const stt = document.createElement('h3');
+        stt.textContent = 'Spring Boot Startup Bottlenecks (/actuator/startup)';
+        const stBtn = mkPill(
+          startupLoading ? 'Loading…' : '🔥 Load /actuator/startup',
+          () => {
+            startupLoading = true;
+            vscode.postMessage({ type: 'refreshStartup' });
+            renderJavaWorkspace();
+          },
+          'Query /actuator/startup to rank slowest bean instantiations and context phases'
+        );
+        sth.append(stt, stBtn);
+        stCard.appendChild(sth);
+
+        if (!latestStartup) {
+          const note = document.createElement('div');
+          note.className = 'muted';
+          note.style.marginTop = '6px';
+          note.textContent =
+            'Click "Load /actuator/startup" to break down bean instantiation and auto-configuration startup latency (requires BufferingApplicationStartup).';
+          stCard.appendChild(note);
+        } else if (!latestStartup.online) {
+          const err = document.createElement('div');
+          err.className = 'muted';
+          err.style.marginTop = '6px';
+          err.textContent = latestStartup.error || 'Startup timeline unavailable.';
+          stCard.appendChild(err);
+        } else {
+          const sum = document.createElement('div');
+          sum.className = 'muted';
+          sum.style.margin = '6px 0';
+          sum.textContent =
+            'Total captured startup window: ' + latestStartup.totalDurationMs + ' ms • ' + latestStartup.eventCount + ' events';
+          stCard.appendChild(sum);
+          const rows = (latestStartup.slowestBeans && latestStartup.slowestBeans.length
+            ? latestStartup.slowestBeans
+            : latestStartup.slowestAll || []
+          ).slice(0, 12);
+          if (rows.length > 0) {
+            stCard.appendChild(
+              mkResponsiveTable('Slowest Spring startup steps', ['Target / Bean', 'Step', 'Duration', '% of Startup'], (tb, headers) => {
+                for (const ev of rows) {
+                  const tr = document.createElement('tr');
+                  const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.textContent = ev.target;
+                  const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.className = 'mono muted'; c2.textContent = ev.name;
+                  const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = ev.durationMs + ' ms';
+                  const c4 = document.createElement('td'); c4.dataset.label = headers[3];
+                  c4.appendChild(mkJvmMeterBar(ev.pctOfTotal, ev.pctOfTotal >= 25 ? 'var(--red)' : ev.pctOfTotal >= 10 ? 'var(--orange)' : 'var(--blue)'));
+                  const pctTxt = document.createElement('span'); pctTxt.className = 'muted mono'; pctTxt.style.fontSize = '11px'; pctTxt.textContent = ' ' + ev.pctOfTotal + '%';
+                  c4.appendChild(pctTxt);
+                  tr.append(c1, c2, c3, c4);
+                  tb.appendChild(tr);
+                }
+              })
+            );
+          }
+        }
+        body.appendChild(stCard);
+      }
     }
 
     function renderJvmMemory(body, j) {
@@ -2899,8 +2980,32 @@ const vscode = acquireVsCodeApi();
           return (f.name + ' ' + f.value + ' ' + f.raw).toLowerCase().includes(q);
         });
         if (filtered.length === 0) {
-          const em = document.createElement('div'); em.className = 'muted'; em.textContent = 'No matching JVM flags.';
-          flagHost.appendChild(em);
+          const em = document.createElement('div');
+          em.className = 'muted';
+          if ((j.flags || []).length === 0) {
+            em.textContent =
+              j.source === 'actuator'
+                ? 'Connected via Spring Actuator only (no local jcmd PID attached — e.g. Docker/remote JVM). VM.flags requires local jcmd attach.'
+                : 'No active JVM flags were returned by jcmd VM.flags (ensure jcmd is accessible for PID ' + (j.pid || '?') + ' and click Refresh or run VM.flags -all).';
+            flagHost.appendChild(em);
+            if (j.pid) {
+              const btnRow = document.createElement('div');
+              btnRow.className = 'row';
+              btnRow.style.marginTop = '8px';
+              btnRow.appendChild(
+                mkPill('Run jcmd VM.flags -all →', () => {
+                  subView.java = 'jcmd';
+                  jvmCmdRunning = 'VM.flags';
+                  renderJavaWorkspace();
+                  vscode.postMessage({ type: 'runJvmCommand', commandId: 'VM.flags' });
+                })
+              );
+              flagHost.appendChild(btnRow);
+            }
+          } else {
+            em.textContent = 'No matching JVM flags.';
+            flagHost.appendChild(em);
+          }
           return;
         }
         flagHost.appendChild(
@@ -2980,7 +3085,7 @@ const vscode = acquireVsCodeApi();
       const ch = document.createElement('h3');
       ch.textContent = 'JIT Compiler CodeCache (Compiler.codecache)';
       ccCard.appendChild(ch);
-      if (jvmViewMode === 'widgets' && j.codeCache && j.codeCache.length > 0) {
+      if (j.codeCache && j.codeCache.length > 0) {
         ccCard.appendChild(
           mkResponsiveTable('JIT CodeCache pools', ['CodeHeap Pool', 'Used', 'Max Used', 'Free', 'Total Size', 'Usage'], (tbody, headers) => {
             for (const p of j.codeCache) {
@@ -2997,7 +3102,12 @@ const vscode = acquireVsCodeApi();
           })
         );
       } else {
-        const em = document.createElement('div'); em.className = 'muted'; em.textContent = 'CodeCache telemetry unavailable for this JVM.';
+        const em = document.createElement('div');
+        em.className = 'muted';
+        em.textContent =
+          j.source === 'actuator'
+            ? 'CodeCache details require local jcmd attach (Compiler.codecache) — currently connected via Actuator only.'
+            : 'CodeCache telemetry unavailable for this JVM.';
         ccCard.appendChild(em);
       }
       body.appendChild(ccCard);
@@ -3025,7 +3135,12 @@ const vscode = acquireVsCodeApi();
         const q = (jvmClSearch || '').trim().toLowerCase();
         const rows = (j.classLoaders || []).filter((c) => !q || c.classLoader.toLowerCase().includes(q));
         if (rows.length === 0) {
-          const em = document.createElement('div'); em.className = 'muted'; em.textContent = 'No ClassLoader entries matched.';
+          const em = document.createElement('div');
+          em.className = 'muted';
+          em.textContent =
+            (j.classLoaders || []).length === 0 && j.source === 'actuator'
+              ? 'ClassLoader hierarchy requires local jcmd attach (VM.classloader_stats) — currently connected via Actuator only.'
+              : 'No ClassLoader entries matched.';
           clHost.appendChild(em);
           return;
         }
@@ -3255,12 +3370,32 @@ const vscode = acquireVsCodeApi();
       const showMessagingTab = Boolean(af.outboundClients || af.messaging);
       const showEcoTab = Boolean(af.batch || af.graphql || af.grpc || af.springAi || af.testIntelligence || af.modulith);
 
+      const pd = m.profileDiff || { profiles: [], rows: [], missingCount: 0, differsCount: 0, hardcodedSecretCount: 0 };
+      const pdAlertCnt = (pd.missingCount || 0) + (pd.hardcodedSecretCount || 0);
+      const showConditionsTab = Boolean(
+        m.conditions.length > 0 ||
+        (vizState.summary.profiles && vizState.summary.profiles.length > 1) ||
+        (latestLive && latestLive.conditions && latestLive.conditions.length > 0)
+      );
+      const showProfileDiffTab = Boolean(
+        subView.magic === 'profileDiff' ||
+        (pd.profiles && pd.profiles.length > 1) ||
+        (pd.hardcodedSecretCount && pd.hardcodedSecretCount > 0)
+      );
+      const showSecurityTab = Boolean(subView.magic === 'security' || af.security || m.securityRules.length > 0);
       const magicTabs = [
         { key: 'ioc', label: 'IoC & Annotations' },
         { key: 'deps', label: '📦 Deps (' + depModel.projectDeps.length + ')' },
-        { key: 'conditions', label: 'Profiles & Conditions (' + m.conditions.length + ')' },
-        { key: 'security', label: 'Security (' + m.securityRules.length + ')' },
       ];
+      if (showConditionsTab) {
+        magicTabs.push({ key: 'conditions', label: 'Profiles & Conditions (' + m.conditions.length + ')' });
+      }
+      if (showProfileDiffTab) {
+        magicTabs.push({ key: 'profileDiff', label: 'Profile Diff' + (pdAlertCnt > 0 ? ' (' + pdAlertCnt + '!)' : ' (' + pd.profiles.length + ')') });
+      }
+      if (showSecurityTab) {
+        magicTabs.push({ key: 'security', label: 'Security (' + m.securityRules.length + ')' });
+      }
       if (showDataTab) {
         const hasCacheOrMig = (m.cacheOps && m.cacheOps.length > 0) || migs.length > 0 || af.migrations;
         magicTabs.push({ key: 'jpa', label: (hasCacheOrMig ? 'Data, Cache & Migrations' : 'Data & SQL') + ' (' + dataCount + ')' });
@@ -3463,7 +3598,147 @@ const vscode = acquireVsCodeApi();
           liveCard.append(lh, searchIn, host);
           body.appendChild(liveCard);
         }
+      } else if (subView.magic === 'profileDiff') {
+        const card = document.createElement('div'); card.className = 'card';
+        const head = document.createElement('div'); head.className = 'row'; head.style.justifyContent = 'space-between'; head.style.marginBottom = '8px';
+        const h2 = document.createElement('h2'); h2.style.margin = '0';
+        h2.textContent = 'Cross-Profile Config Diff & Secret Scanner (' + (pd.profiles.join(', ') || 'none') + ')';
+        const badges = document.createElement('div'); badges.className = 'row';
+        badges.append(
+          mkBadge((pd.hardcodedSecretCount || 0) + ' secrets', pd.hardcodedSecretCount > 0 ? 'var(--red)' : 'var(--green)'),
+          mkBadge((pd.missingCount || 0) + ' missing', pd.missingCount > 0 ? 'var(--orange)' : 'var(--muted)'),
+          mkBadge((pd.differsCount || 0) + ' differs', 'var(--blue)')
+        );
+        head.append(h2, badges);
+        card.appendChild(head);
+
+        if (!pd.rows || pd.rows.length === 0) {
+          const p = document.createElement('div'); p.className = 'muted';
+          p.textContent = 'No application*.yml or application*.properties keys indexed yet.';
+          card.appendChild(p);
+        } else {
+          const ctrlRow = document.createElement('div'); ctrlRow.className = 'row'; ctrlRow.style.marginBottom = '8px';
+          const searchIn = document.createElement('input'); searchIn.type = 'search'; searchIn.style.flex = '1';
+          searchIn.placeholder = 'Filter property keys (e.g. spring.datasource, jwt, server.port)...';
+          searchIn.value = profileDiffFilter;
+          const issuesBtn = document.createElement('button'); issuesBtn.type = 'button';
+          issuesBtn.textContent = profileDiffOnlyIssues ? 'Showing: Issues Only' : 'Showing: All Keys';
+          if (profileDiffOnlyIssues) issuesBtn.className = 'active';
+          issuesBtn.addEventListener('click', () => {
+            profileDiffOnlyIssues = !profileDiffOnlyIssues;
+            renderMagicWorkspace();
+          });
+          ctrlRow.append(searchIn, issuesBtn);
+          card.appendChild(ctrlRow);
+
+          const tblHost = document.createElement('div');
+          card.appendChild(tblHost);
+          const drawProfileTable = () => {
+            tblHost.textContent = '';
+            const q = profileDiffFilter.trim().toLowerCase();
+            const filtered = pd.rows.filter((r) => {
+              if (q && !r.key.toLowerCase().includes(q)) return false;
+              if (profileDiffOnlyIssues && r.status === 'same' && (!r.hardcodedSecretProfiles || !r.hardcodedSecretProfiles.length)) return false;
+              return true;
+            });
+            if (!filtered.length) {
+              const em = document.createElement('div'); em.className = 'muted'; em.textContent = 'No matching configuration keys.';
+              tblHost.appendChild(em);
+              return;
+            }
+            const cols = ['Property Key', 'Status', ...pd.profiles];
+            tblHost.appendChild(mkResponsiveTable('Cross-profile configuration diff', cols, (tb, headers) => {
+              filtered.slice(0, 150).forEach((r, idx) => {
+                const tr = document.createElement('tr');
+                if (idx >= 15) tr.className = 'defer-row';
+                const cKey = document.createElement('td'); cKey.dataset.label = headers[0]; cKey.className = 'mono'; cKey.textContent = r.key;
+                const cSt = document.createElement('td'); cSt.dataset.label = headers[1];
+                if (r.hardcodedSecretProfiles && r.hardcodedSecretProfiles.length) {
+                  cSt.appendChild(mkBadge('HARDCODED SECRET', 'var(--red)'));
+                } else if (r.status === 'missing-in-profile') {
+                  cSt.appendChild(mkBadge('MISSING', 'var(--orange)'));
+                } else if (r.status === 'differs') {
+                  cSt.appendChild(mkBadge('DIFFERS', 'var(--blue)'));
+                } else {
+                  cSt.appendChild(mkBadge('SAME', 'var(--muted)'));
+                }
+                tr.append(cKey, cSt);
+                pd.profiles.forEach((prof, pIdx) => {
+                  const td = document.createElement('td'); td.dataset.label = headers[pIdx + 2]; td.className = 'mono';
+                  const val = r.valuesByProfile ? r.valuesByProfile[prof] : undefined;
+                  if (val === undefined) {
+                    td.className = 'muted';
+                    td.textContent = r.missingProfiles && r.missingProfiles.includes(prof) ? '⚠ missing' : '—';
+                  } else {
+                    td.textContent = val;
+                    if (r.hardcodedSecretProfiles && r.hardcodedSecretProfiles.includes(prof)) td.style.color = 'var(--red)';
+                  }
+                  tr.appendChild(td);
+                });
+                tb.appendChild(tr);
+              });
+            }));
+          };
+          searchIn.addEventListener('input', () => { profileDiffFilter = searchIn.value; drawProfileTable(); });
+          drawProfileTable();
+        }
+        body.appendChild(card);
       } else if (subView.magic === 'security') {
+        const secMat = m.securityAccessMatrix || { rules: [], endpoints: [], unreachableRules: [], publicMutatingCount: 0 };
+        const matCard = document.createElement('div'); matCard.className = 'card';
+        const mh = document.createElement('div'); mh.className = 'row'; mh.style.justifyContent = 'space-between'; mh.style.marginBottom = '8px';
+        const mt = document.createElement('h2'); mt.style.margin = '0';
+        mt.textContent = 'Endpoint Access Matrix (' + secMat.endpoints.length + ' endpoints evaluated)';
+        const expRow = document.createElement('div'); expRow.className = 'row';
+        expRow.append(
+          mkPill('Export OpenAPI YAML', () => vscode.postMessage({ type: 'exportOpenApi' }), 'Generate OpenAPI 3.1 YAML for all indexed endpoints'),
+          mkPill('Export .http Collection', () => vscode.postMessage({ type: 'exportHttpCollection' }), 'Generate a runnable .http file for all indexed endpoints')
+        );
+        mh.append(mt, expRow);
+        matCard.appendChild(mh);
+
+        for (const ur of secMat.unreachableRules || []) {
+          const box = document.createElement('div'); box.className = 'callout warn';
+          const t = document.createElement('strong');
+          t.textContent = '⚠ Unreachable Security Rule in ' + ur.rule.sourceClass + ':' + (ur.rule.line + 1);
+          const d = document.createElement('div'); d.className = 'muted';
+          d.textContent = 'Rule for ' + ur.rule.patterns.join(', ') + ' is placed after anyRequest() on line ' + (ur.shadowedBy.line + 1) + ' and will never match.';
+          box.append(t, d);
+          matCard.appendChild(box);
+        }
+        if (secMat.publicMutatingCount > 0) {
+          const box = document.createElement('div'); box.className = 'callout warn';
+          const t = document.createElement('strong');
+          t.textContent = '⚠ ' + secMat.publicMutatingCount + ' Public Mutating Endpoint' + (secMat.publicMutatingCount === 1 ? '' : 's') + ' Detected';
+          const d = document.createElement('div'); d.className = 'muted';
+          d.textContent = 'A POST/PUT/PATCH/DELETE route matches a permitAll() rule — verify this endpoint is intentionally public.';
+          box.append(t, d);
+          matCard.appendChild(box);
+        }
+        if (secMat.endpoints && secMat.endpoints.length > 0) {
+          matCard.appendChild(mkResponsiveTable('Spring Security endpoint access matrix', ['Method', 'Endpoint Path', 'Access', 'Matched Rule', 'Controller'], (tb, headers) => {
+            secMat.endpoints.forEach((row, idx) => {
+              const tr = document.createElement('tr'); tr.style.cursor = 'pointer';
+              if (idx >= 15) tr.className = 'defer-row';
+              tr.addEventListener('click', () => vscode.postMessage({ type: 'jump', uri: row.uri, line: row.line }));
+              const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.textContent = row.httpMethod;
+              const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.className = 'mono'; c2.textContent = row.path + (row.riskWarning ? ' ⚠' : '');
+              if (row.riskWarning) c2.title = row.riskWarning;
+              const c3 = document.createElement('td'); c3.dataset.label = headers[2];
+              const col = row.access === 'PUBLIC' ? (row.riskWarning ? 'var(--orange)' : 'var(--green)') : row.access === 'DENY' ? 'var(--red)' : row.access === 'UNMATCHED' ? 'var(--muted)' : 'var(--blue)';
+              c3.appendChild(mkBadge(row.access, col));
+              const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.className = 'mono muted'; c4.textContent = row.accessDetail;
+              const c5 = document.createElement('td'); c5.dataset.label = headers[4]; c5.className = 'mono muted'; c5.textContent = row.controllerClass + '.' + row.methodName + '()';
+              tr.append(c1, c2, c3, c4, c5); tb.appendChild(tr);
+            });
+          }));
+        } else {
+          const p = document.createElement('div'); p.className = 'muted';
+          p.textContent = 'No HTTP endpoints indexed yet.';
+          matCard.appendChild(p);
+        }
+        body.appendChild(matCard);
+
         const card = document.createElement('div'); card.className = 'card';
         const h2 = document.createElement('h2'); h2.textContent = 'Spring Security Filter Chain & Access Rules';
         card.appendChild(h2);
@@ -4419,12 +4694,24 @@ const vscode = acquireVsCodeApi();
         jBtn.addEventListener('click', () => { jBtn.textContent = 'Capturing…'; vscode.postMessage({ type: 'captureJcmdVt' }); });
         const fBtn = document.createElement('button'); fBtn.id = 'btn-jfr-pin'; fBtn.type = 'button'; fBtn.textContent = '🔥 6s VT Pinning (JFR)';
         fBtn.addEventListener('click', () => { fBtn.textContent = 'Recording 6s…'; fBtn.disabled = true; vscode.postMessage({ type: 'captureJfrPinning', durationSec: 6 }); });
-        bar.append(capBtn, openBtn, jBtn, fBtn); card.appendChild(bar);
+        const diffBtn = document.createElement('button'); diffBtn.id = 'btn-thread-diff'; diffBtn.type = 'button';
+        diffBtn.textContent = threadDiffRunning ? 'Sampling 5s…' : '🔍 Diff 2 Snapshots (5s)';
+        diffBtn.disabled = threadDiffRunning;
+        diffBtn.title = 'Capture two thread snapshots 5 seconds apart to detect genuinely stuck threads vs transient activity';
+        diffBtn.addEventListener('click', () => {
+          threadDiffRunning = true;
+          latestThreadDiffError = '';
+          diffBtn.textContent = 'Sampling 5s…';
+          diffBtn.disabled = true;
+          vscode.postMessage({ type: 'diffThreadSnapshots', delayMs: 5000 });
+        });
+        bar.append(capBtn, openBtn, jBtn, fBtn, diffBtn); card.appendChild(bar);
+        const dHost = document.createElement('div'); dHost.id = 'thread-diff-host'; dHost.style.marginBottom = '10px';
         const rHost = document.createElement('div'); rHost.id = 'live-radar-host';
         const jHost = document.createElement('div'); jHost.id = 'jcmd-vt-host'; jHost.style.marginTop = '10px';
         const fHost = document.createElement('div'); fHost.id = 'jfr-pin-host'; fHost.style.marginTop = '10px';
-        card.append(rHost, jHost, fHost); body.appendChild(card);
-        renderThreadRadarInto(rHost); renderJcmdInto(jHost); renderJfrInto(fHost);
+        card.append(dHost, rHost, jHost, fHost); body.appendChild(card);
+        renderThreadDiffInto(dHost); renderThreadRadarInto(rHost); renderJcmdInto(jHost); renderJfrInto(fHost);
       } else if (subView.concurrency === 'health' || subView.concurrency === 'memory') {
         const bar = document.createElement('div'); bar.className = 'row';
         const rBtn = document.createElement('button'); rBtn.type = 'button'; rBtn.className = 'primary'; rBtn.textContent = 'Refresh Live';
@@ -4464,15 +4751,33 @@ const vscode = acquireVsCodeApi();
           info.textContent = latestLive.fetchedAt + ' • ' + (latestLive.metricNames ? latestLive.metricNames.length : 0) + ' metrics' + (latestLive.beans ? ' • ' + latestLive.beans.length + ' runtime beans' : '');
           head.appendChild(info); card.appendChild(head); body.appendChild(card);
 
-          if (latestLive.circuitBreakers) {
+          const afLive = (vizState && vizState.activeFeatures) || {};
+          const r4jGroups = [
+            ['Circuit Breakers', latestLive.circuitBreakers],
+            ['Retries', latestLive.retries],
+            ['Rate Limiters', latestLive.rateLimiters],
+            ['Bulkheads', latestLive.bulkheads],
+            ['Time Limiters', latestLive.timeLimiters],
+          ].filter(([, map]) => map && typeof map === 'object' && Object.keys(map).length > 0);
+          if (afLive.resilience4j && r4jGroups.length > 0) {
             const cbCard = document.createElement('div'); cbCard.className = 'card';
-            const ch = document.createElement('h2'); ch.textContent = 'Resilience4j Circuit Breakers';
-            const wrap = document.createElement('div'); wrap.className = 'pill-wrap';
-            for (const [n, v] of Object.entries(latestLive.circuitBreakers)) {
-              const s2 = String(v.state || 'UNKNOWN');
-              wrap.appendChild(mkBadge(n + ': ' + s2 + (v.failureRate !== undefined ? ' (' + v.failureRate + ')' : ''), s2 === 'CLOSED' ? 'var(--green)' : s2 === 'HALF_OPEN' ? 'var(--orange)' : 'var(--red)'));
+            const ch = document.createElement('h2'); ch.textContent = 'Resilience4j Live State';
+            cbCard.appendChild(ch);
+            for (const [grpLabel, grpMap] of r4jGroups) {
+              const subLbl = document.createElement('div'); subLbl.className = 'muted'; subLbl.style.margin = '6px 0 4px';
+              subLbl.textContent = grpLabel + ' (' + Object.keys(grpMap).length + ')';
+              const wrap = document.createElement('div'); wrap.className = 'pill-wrap';
+              for (const [n, v] of Object.entries(grpMap)) {
+                if (grpLabel === 'Circuit Breakers' && !v.registered) {
+                  const s2 = String(v.state || 'UNKNOWN');
+                  wrap.appendChild(mkBadge(n + ': ' + s2 + (v.failureRate !== undefined ? ' (' + v.failureRate + ')' : ''), s2 === 'CLOSED' ? 'var(--green)' : s2 === 'HALF_OPEN' ? 'var(--orange)' : 'var(--red)'));
+                } else {
+                  wrap.appendChild(mkBadge(n + (v.registered ? ' (registered)' : ''), 'var(--blue)'));
+                }
+              }
+              cbCard.append(subLbl, wrap);
             }
-            cbCard.append(ch, wrap); body.appendChild(cbCard);
+            body.appendChild(cbCard);
           }
 
           if (latestLive.caches && latestLive.caches.length) {
@@ -5148,6 +5453,55 @@ const vscode = acquireVsCodeApi();
       };
 
       renderPoolsList();
+    }
+
+    function renderThreadDiffInto(host) {
+      if (!host) return;
+      host.textContent = '';
+      if (latestThreadDiffError) {
+        const box = document.createElement('div'); box.className = 'callout warn';
+        const t = document.createElement('strong'); t.textContent = '2-Snapshot Thread Diff Unavailable';
+        const m = document.createElement('div'); m.className = 'muted'; m.textContent = latestThreadDiffError;
+        box.append(t, m); host.appendChild(box);
+        return;
+      }
+      if (!latestThreadDiff) return;
+      const d = latestThreadDiff;
+      const stuck = d.stuckThreads || [];
+      const box = document.createElement('div');
+      box.className = 'callout' + (stuck.length > 0 ? ' warn' : '');
+      const t = document.createElement('strong');
+      t.textContent =
+        '🔍 2-Snapshot Diff (' + d.capturedAtA + ' → ' + d.capturedAtB + ', ' + d.intervalSec + 's): ' +
+        stuck.length + ' stuck thread' + (stuck.length === 1 ? '' : 's') +
+        ' • ' + (d.newlyBlocked ? d.newlyBlocked.length : 0) + ' newly blocked' +
+        ' • ' + (d.resolvedBlocked ? d.resolvedBlocked.length : 0) + ' resolved' +
+        ' • ' + (d.transitions ? d.transitions.length : 0) + ' state transitions';
+      box.appendChild(t);
+      if (stuck.length === 0) {
+        const ok = document.createElement('div'); ok.className = 'muted'; ok.style.marginTop = '4px';
+        ok.textContent = 'No threads remained stuck on the same non-idle frame across both snapshots.';
+        box.appendChild(ok);
+      } else {
+        const tblWrap = mkResponsiveTable('Stuck threads across 2 snapshots', ['Severity', 'Thread', 'State', 'Reason & Frame'], (tb, headers) => {
+          for (const st of stuck.slice(0, 20)) {
+            const tr = document.createElement('tr');
+            const c1 = document.createElement('td'); c1.dataset.label = headers[0];
+            c1.appendChild(mkBadge(st.severity.toUpperCase(), st.severity === 'critical' ? 'var(--red)' : 'var(--orange)'));
+            const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.className = 'mono'; c2.textContent = st.name;
+            const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.className = 'mono'; c3.textContent = st.state;
+            const c4 = document.createElement('td'); c4.dataset.label = headers[3];
+            const rDiv = document.createElement('div'); rDiv.textContent = st.reason;
+            const fDiv = document.createElement('div'); fDiv.className = 'mono muted'; fDiv.style.fontSize = '11px'; fDiv.textContent = st.topFrame;
+            c4.append(rDiv, fDiv);
+            tr.append(c1, c2, c3, c4);
+            tb.appendChild(tr);
+          }
+        });
+        tblWrap.style.marginTop = '6px';
+        box.appendChild(tblWrap);
+      }
+      host.appendChild(box);
     }
 
     function renderJcmdInto(host) {
@@ -6777,6 +7131,17 @@ const vscode = acquireVsCodeApi();
       } else if (msg.type === 'jfrPinningReport') {
         latestJfr = msg.report;
         if (activeSection === 'concurrency' && subView.concurrency === 'live') renderJfrInto(document.getElementById('jfr-pin-host'));
+      } else if (msg.type === 'threadDiffResult') {
+        threadDiffRunning = false;
+        latestThreadDiff = msg.diff || null;
+        latestThreadDiffError = msg.error || '';
+        const btn = document.getElementById('btn-thread-diff');
+        if (btn) { btn.textContent = '🔍 Diff 2 Snapshots (5s)'; btn.disabled = false; }
+        if (activeSection === 'concurrency' && subView.concurrency === 'live') renderThreadDiffInto(document.getElementById('thread-diff-host'));
+      } else if (msg.type === 'startupBreakdown') {
+        startupLoading = false;
+        latestStartup = msg.report || null;
+        if (activeSection === 'java') renderJavaWorkspace();
       } else if (msg.type === 'historyUpdated') {
         historyList = msg.history || [];
         renderHistory();

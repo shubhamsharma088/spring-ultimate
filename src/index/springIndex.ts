@@ -305,6 +305,13 @@ export class SpringIndex implements vscode.Disposable {
       modulith:
         depHay.includes('spring-modulith') ||
         files.some((f) => f.magic.applicationModules.length > 0),
+      resilience4j:
+        depHay.includes('resilience4j') ||
+        this.getLeafProperties().some((p) => p.key.toLowerCase().startsWith('resilience4j.')),
+      security:
+        /(?:spring-security|spring-boot-starter-security|spring-boot-starter-oauth2)/.test(depHay) ||
+        this.getLeafProperties().some((p) => p.key.toLowerCase().startsWith('spring.security.')) ||
+        files.some((f) => f.magic.securityRules.length > 0),
       extendedActuator:
         depHay.includes('spring-boot-starter-actuator') ||
         this.getLeafProperties().some((p) => p.key.startsWith('management.endpoints')),

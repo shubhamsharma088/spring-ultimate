@@ -15,6 +15,8 @@ import {
   parseThreadDumpFile,
 } from '../actuator/threadInspector';
 import { captureClassHistogram, fetchLiveMemoryPulse } from '../actuator/memoryInspector';
+import { diffThreadDumpSnapshots, DiffableThread } from '../actuator/threadDiff';
+import { fetchActuatorStartupBreakdown } from '../actuator/startupInspector';
 import {
   fetchLiveJvmSnapshot,
   runJvmDiagnosticCommand,
@@ -845,6 +847,23 @@ export class SpringWorkbenchPanel {
       await this.pushThreadRadar();
       return;
     }
+    if (type === 'diffThreadSnapshots') {
+      const delayMs = Math.max(500, Math.min(5000, Math.floor(Number(msg.delayMs) || 5000)));
+      await this.runThreadSnapshotDiff(delayMs);
+      return;
+    }
+    if (type === 'refreshStartup') {
+      await this.refreshStartupBreakdown();
+      return;
+    }
+    if (type === 'exportOpenApi') {
+      await vscode.commands.executeCommand('springUltimate.exportOpenApi');
+      return;
+    }
+    if (type === 'exportHttpCollection') {
+      await vscode.commands.executeCommand('springUltimate.exportHttpCollection');
+      return;
+    }
     if (type === 'captureThreadDump') {
       await this.captureThreadDump(true);
       return;
@@ -1172,6 +1191,76 @@ export class SpringWorkbenchPanel {
     void this.panel.webview.postMessage({ type: 'jvmSnapshot', snapshot });
   }
 
+  public async refreshStartupBreakdown(): Promise<void> {
+    const actuatorUrl = this.index.getActuatorBaseUrl();
+    const rt = SpringWorkbenchPanel.runtimeManager;
+    if (rt) {
+      const portCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl);
+      if (!portCheck.ok) {
+        void this.panel.webview.postMessage({
+          type: 'startupBreakdown',
+          report: {
+            online: false,
+            totalDurationMs: 0,
+            eventCount: 0,
+            slowestBeans: [],
+            slowestAll: [],
+            error: portCheck.reason,
+          },
+        });
+        return;
+      }
+    }
+    const report = await fetchActuatorStartupBreakdown(
+      actuatorUrl,
+      this.index.getActuatorAuthHeader()
+    );
+    void this.panel.webview.postMessage({ type: 'startupBreakdown', report });
+  }
+
+  private async runThreadSnapshotDiff(delayMs: number): Promise<void> {
+    const actuatorUrl = this.index.getActuatorBaseUrl();
+    const auth = this.index.getActuatorAuthHeader();
+    const appPkgs = this.getAppPackagePrefixes();
+    const toDiffable = (radar: LiveThreadRadar): DiffableThread[] =>
+      radar.pools.flatMap((pool) =>
+        pool.threads.map((t) => ({
+          id: t.id,
+          name: t.name,
+          state: t.state,
+          lockName: t.lockName,
+          lockOwnerName: t.lockOwnerName,
+          topFrame: t.topFrame,
+          stackPreview: t.stackLines,
+        }))
+      );
+
+    const snapA = await fetchLiveThreadRadar(actuatorUrl, auth, appPkgs);
+    if (!snapA.online) {
+      void this.panel.webview.postMessage({
+        type: 'threadDiffResult',
+        error: snapA.error || 'Actuator /threaddump is offline — start the Spring Boot app first.',
+      });
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    const snapB = await fetchLiveThreadRadar(actuatorUrl, auth, appPkgs);
+    if (!snapB.online) {
+      void this.panel.webview.postMessage({
+        type: 'threadDiffResult',
+        error: snapB.error || 'Lost connection to Actuator /threaddump on snapshot B.',
+      });
+      return;
+    }
+
+    const diff = diffThreadDumpSnapshots(
+      { capturedAt: snapA.fetchedAt, threads: toDiffable(snapA) },
+      { capturedAt: snapB.fetchedAt, threads: toDiffable(snapB) },
+      Math.max(1, Math.round(delayMs / 1000))
+    );
+    void this.panel.webview.postMessage({ type: 'threadDiffResult', diff });
+  }
+
   private async pushLiveSnapshot(): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
     const actuatorUrl = this.index.getActuatorBaseUrl();
@@ -1204,7 +1293,10 @@ export class SpringWorkbenchPanel {
     const snap = await fetchActuatorSnapshot(
       actuatorUrl,
       this.index.getActuatorAuthHeader(),
-      { includeExtended: this.index.getFeatureFlags().extendedActuator !== 'off' }
+      {
+        includeExtended: this.index.getFeatureFlags().extendedActuator !== 'off',
+        includeResilience4j: this.index.isFeatureActive('resilience4j'),
+      }
     );
     if (snap.online && rt) {
       const actCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl, snap);
@@ -1445,7 +1537,7 @@ export class SpringWorkbenchPanel {
     const total = Math.max(1, Math.min(500, Math.floor(Number(msg.totalRequests || 20))));
     const concurrency = Math.max(1, Math.min(50, Math.floor(Number(msg.concurrency || 5))));
     const delayMs = Math.max(0, Math.min(5000, Math.floor(Number(msg.delayMs || 0))));
-    const correlateActuator = Boolean(msg.correlateActuator);
+    const correlateActuator = Boolean(msg.correlateActuator) && this.index.isFeatureActive('resilience4j');
     const captureThreads = Boolean(msg.captureThreads);
 
     const actuatorBase = this.index.getActuatorBaseUrl();
