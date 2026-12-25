@@ -74,7 +74,11 @@ function buildStaticHoverSection(site: StaticLockSite): string {
             ? 'Synchronizer (Semaphore / Latch / Barrier)'
             : site.mechanism === 'condition'
               ? 'Condition (requires owning lock)'
-              : 'Intrinsic monitor (synchronized)';
+              : site.kind === 'block' && site.scope === 'object'
+                ? `Object monitor lock (synchronized on \`${site.targetLabel}\`)`
+                : site.scope === 'class'
+                  ? `Class monitor lock (synchronized on \`${site.targetLabel}\`)`
+                  : `Instance monitor lock (synchronized on \`${site.targetLabel}\`)`;
 
   const lines: string[] = [
     `### 🔒 Static Analysis *(compile-time inference)*`,

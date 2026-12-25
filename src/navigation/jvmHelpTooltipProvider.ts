@@ -5,9 +5,10 @@ import {
   HELP_CATEGORY_LABELS,
   HelpTopicCategory,
   HelpTopicEntry,
+  isPositionInsideCommentOrString,
   matchHelpTopicAtPosition,
 } from './jvmHelpCatalog';
-import { explainGenericAtPosition } from './javaGenericsExplainer';
+import { explainGenericInDocument } from './javaGenericsExplainer';
 
 const DISMISSED_TOPICS_KEY = 'springUltimate.dismissedHelpTopics';
 const DISMISSED_CATEGORIES_KEY = 'springUltimate.dismissedHelpCategories';
@@ -111,19 +112,24 @@ export class JvmHelpTooltipProvider implements vscode.HoverProvider {
     if (!this.store.isGloballyEnabled()) return undefined;
 
     const lineText = document.lineAt(position.line).text;
+    const isJavaOrKotlin = document.languageId === 'java' || document.languageId === 'kotlin';
+    const documentLines = isJavaOrKotlin ? document.getText().split(/\r?\n/) : undefined;
 
-    // 1. Complex Java generics explainer (nested types, wildcards, bounds, PECS, multi-arg types)
+    // 1. Java generics explainer (single-arg, nested, wildcards, bounds, PECS, diamond, type params, multi-line)
     if (
       document.languageId === 'java' &&
-      !this.store.getDismissedCategories().has('javaGenerics')
+      documentLines &&
+      !this.store.getDismissedCategories().has('javaGenerics') &&
+      !isPositionInsideCommentOrString(documentLines, position.line, position.character)
     ) {
-      const gen = explainGenericAtPosition(lineText, position.character);
+      const gen = explainGenericInDocument(documentLines, position.line, position.character);
       if (gen) {
         const md = new vscode.MarkdownString(undefined, true);
         md.isTrusted = true;
         md.supportThemeIcons = true;
 
-        md.appendMarkdown(`$(symbol-type-parameter) **${gen.title}**  \`Java Generics\`\n\n`);
+        const safeRaw = gen.rawDisplay.replace(/`/g, '\\`');
+        md.appendMarkdown(`$(symbol-type-parameter) **Java Generics:** \`${safeRaw}\`\n\n`);
         md.appendMarkdown(`${gen.summary}\n\n`);
         md.appendMarkdown(`\`\`\`text\n${gen.treeLines.join('\n')}\n\`\`\`\n\n`);
         if (gen.pecsNotes.length > 0) {
@@ -136,12 +142,17 @@ export class JvmHelpTooltipProvider implements vscode.HoverProvider {
         md.appendMarkdown(
           `---\n[$(eye-closed) Hide all Java Generics](${dismissCat} "Hide Java Generics tooltips") &nbsp;·&nbsp; [$(settings-gear) Manage](${manageCmd} "Re-enable hidden tooltips")`
         );
-        const range = new vscode.Range(position.line, gen.startCol, position.line, gen.endCol);
+        const range = new vscode.Range(gen.startLine, gen.startCol, gen.endLine, gen.endCol);
         return new vscode.Hover(md, range);
       }
     }
 
-    const matched = matchHelpTopicAtPosition(lineText, position.character, document.languageId);
+    const matched = matchHelpTopicAtPosition(
+      lineText,
+      position.character,
+      document.languageId,
+      documentLines ? { documentLines, lineIndex: position.line } : undefined
+    );
     if (!matched) return undefined;
 
     const { topic, startCol, endCol } = matched;
@@ -257,7 +268,7 @@ export function registerTooltipCommands(store: TooltipDismissStore): vscode.Disp
       }
 
       const activeTopics = ALL_HELP_TOPICS.filter((t) => !store.isTopicHidden(t));
-      for (const t of activeTopics.slice(0, 40)) {
+      for (const t of activeTopics) {
         picks.push({
           label: `$(check) Hide: ${t.token}`,
           description: `${HELP_CATEGORY_LABELS[t.category]} • ${t.title}`,

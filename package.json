@@ -1060,7 +1060,7 @@
         "springUltimate.showLearningTooltips": {
           "type": "boolean",
           "default": true,
-          "description": "Show hover help tooltips for JVM flags and Java/Kotlin reserved keywords, with one-click per-item dismiss directly on each tooltip."
+          "description": "Show hover help tooltips for JVM flags, Java/Kotlin reserved keywords, and Java generics, with one-click per-item dismiss directly on each tooltip."
         },
         "springUltimate.enableDiagnostics": {
           "type": "boolean",

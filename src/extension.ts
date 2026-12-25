@@ -74,16 +74,16 @@ const CONFIG_LANGUAGES: vscode.DocumentSelector = [
 ];
 
 const JVM_HELP_LANGUAGES: vscode.DocumentSelector = [
-  { language: 'java', scheme: 'file' },
-  { language: 'kotlin', scheme: 'file' },
-  { language: 'xml', scheme: 'file' },
-  { language: 'groovy', scheme: 'file' },
-  { language: 'dockerfile', scheme: 'file' },
-  { language: 'yaml', scheme: 'file' },
-  { language: 'properties', scheme: 'file' },
-  { language: 'shellscript', scheme: 'file' },
-  { language: 'plaintext', scheme: 'file' },
-  { language: 'log', scheme: 'file' },
+  { language: 'java' },
+  { language: 'kotlin' },
+  { language: 'xml' },
+  { language: 'groovy' },
+  { language: 'dockerfile' },
+  { language: 'yaml' },
+  { language: 'properties' },
+  { language: 'shellscript' },
+  { language: 'plaintext' },
+  { language: 'log' },
 ];
 
 function extractEndpoint(arg: unknown): SpringEndpoint | undefined {
