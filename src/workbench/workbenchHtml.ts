@@ -24,7 +24,9 @@ export function buildWorkbenchHtml(
           ? 'ioc'
           : startSection === 'concurrency'
             ? 'topology'
-            : initialHttp.mode || 'single');
+            : startSection === 'interview'
+              ? 'workspace'
+              : initialHttp.mode || 'single');
   const serializedBootstrap = JSON.stringify({
     initialHttp,
     initialRoute: { section: startSection, sub: startSub },
@@ -67,6 +69,7 @@ export function buildWorkbenchHtml(
         <button type="button" role="tab" id="tab-java" ${tabAttrs('java')}>JVM</button>
         <button type="button" role="tab" id="tab-magic" ${tabAttrs('magic')}>Spring Magic</button>
         <button type="button" role="tab" id="tab-concurrency" ${tabAttrs('concurrency')}>Concurrency &amp; Runtime</button>
+        <button type="button" role="tab" id="tab-interview" ${tabAttrs('interview')}>Interview Lab</button>
         <button type="button" role="tab" id="tab-http" ${tabAttrs('http')}>HTTP &amp; Burst</button>
         <button type="button" role="tab" id="tab-logs" ${tabAttrs('logs')}>Logs</button>
       </div>
@@ -426,6 +429,18 @@ export function buildWorkbenchHtml(
               </details>
             </div>
             <div id="st-report-body" class="stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. JAVA & SPRING INTERVIEW MASTERY LAB -->
+      <section id="ws-interview" ${untilFoundAttrs('interview')} role="tabpanel" aria-labelledby="tab-interview">
+        <div class="ws-scroll-inner ws-reading-scroll">
+          <div class="ws-max stack">
+            <div class="sticky-sub-bar">
+              <div id="interview-sub-bar" class="sub-pills"></div>
+            </div>
+            <div id="interview-body" class="stack vt-scope"></div>
           </div>
         </div>
       </section>

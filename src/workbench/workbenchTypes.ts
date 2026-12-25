@@ -1,6 +1,6 @@
 import { HttpMethod, SpringEndpoint } from '../index/javaParser';
 
-export type WorkbenchSection = 'arch' | 'java' | 'magic' | 'concurrency' | 'http' | 'logs';
+export type WorkbenchSection = 'arch' | 'java' | 'magic' | 'concurrency' | 'interview' | 'http' | 'logs';
 export type RunnerMode = 'single' | 'burst' | 'sse' | 'history';
 export type VisualizerTab =
   | 'architecture'
@@ -12,7 +12,8 @@ export type VisualizerTab =
   | 'magic'
   | 'memory'
   | 'dependencies'
-  | 'stack';
+  | 'stack'
+  | 'interview';
 
 export interface RequestHeader {
   key: string;
@@ -62,3 +63,4 @@ export interface WorkbenchRoute {
 
 export const HISTORY_KEY = 'springUltimate.httpHistory';
 export const ENV_KEY = 'springUltimate.httpEnvs';
+export const INTERVIEW_MASTERED_KEY = 'springUltimate.interviewMasteredIds';

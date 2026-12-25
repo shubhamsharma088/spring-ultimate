@@ -3,6 +3,16 @@ import { SpringIndex } from '../index/springIndex';
 import { SpringEndpoint } from '../index/javaParser';
 import { LIB_CATEGORY_META, SAMPLE_STACK_TRACES } from '../index/javaLibCatalog';
 import {
+  buildBeanLifecycleSummaries,
+  buildRequestPipelineModel,
+  CURATED_INTERVIEW_QUESTIONS,
+  generateWorkspaceInterviewQuestions,
+  INTERVIEW_CATEGORIES,
+  JVM_INTERNALS_LABS,
+  SPRING_BEAN_LIFECYCLE_STAGES,
+  WorkspaceInterviewSnapshot,
+} from './interviewPrepCatalog';
+import {
   ENV_KEY,
   EnvStore,
   HISTORY_KEY,
@@ -1179,5 +1189,116 @@ export function buildLogInitMeta(index: SpringIndex) {
     lokiBase,
     appName,
     composeServices,
+  };
+}
+
+export function buildInterviewPrepPayload(index: SpringIndex, masteredIds: string[]) {
+  const beans = index.getBeans();
+  const endpoints = index.getEndpoints();
+  const graph = index.getBeanDependencyGraph();
+  const cm = index.getConcurrencyModel();
+  const mm = index.getSpringMagicModel();
+  const wp = index.getWebPipelineModel();
+  const allJavaFiles = index.getAllJavaFiles();
+
+  const selfCallClasses = new Set(allJavaFiles.flatMap((f) => f.aopSelfCalls.map((s) => s.enclosingClass)));
+  const txClasses = new Set(
+    cm.contextBoundaries
+      .filter((b) => b.kind === 'transactional' || b.kind === 'transactionalThreadHop')
+      .map((b) => b.enclosingClass)
+  );
+  const asyncClasses = new Set(cm.threadHops.map((h) => h.enclosingClass));
+  const syncClasses = new Set(
+    cm.locks
+      .filter((l) => l.kind === 'synchronizedMethod' || l.kind === 'synchronizedBlock')
+      .map((l) => l.enclosingClass)
+  );
+
+  const controllerEndpoints = new Map<string, number>();
+  for (const ep of endpoints) {
+    controllerEndpoints.set(ep.controllerClass, (controllerEndpoints.get(ep.controllerClass) ?? 0) + 1);
+  }
+
+  const snapshot: WorkspaceInterviewSnapshot = {
+    beans: beans.map((b) => ({
+      typeName: b.typeName,
+      beanName: b.beanName,
+      stereotype: b.stereotype,
+      uri: b.uri.toString(),
+      line: b.line,
+      hasTransactional: txClasses.has(b.typeName),
+      hasAsync: asyncClasses.has(b.typeName),
+      hasSynchronized: syncClasses.has(b.typeName),
+      hasSelfInvocation: selfCallClasses.has(b.typeName),
+      isConfiguration: b.stereotype === 'Configuration',
+    })),
+    cycles: graph.cycles,
+    entities: mm.entities.map((e) => ({
+      name: e.entityName,
+      uri: e.uri.toString(),
+      line: e.line,
+      relationsCount: e.relations.length,
+    })),
+    filters: wp.middlewares
+      .filter((m) => m.kind !== 'HandlerInterceptor')
+      .map((m) => ({
+        name: m.className,
+        kind: m.kind,
+        uri: m.uri.toString(),
+        line: m.line,
+      })),
+    interceptors: wp.middlewares
+      .filter((m) => m.kind === 'HandlerInterceptor')
+      .map((m) => ({
+        name: m.className,
+        uri: m.uri.toString(),
+        line: m.line,
+      })),
+    advices: Array.from(
+      new Map(
+        wp.exceptionHandlers.map((eh) => [
+          eh.adviceClass,
+          { name: eh.adviceClass, uri: eh.uri.toString(), line: eh.line },
+        ])
+      ).values()
+    ),
+    controllers: beans
+      .filter((b) => b.stereotype === 'RestController' || b.stereotype === 'Controller')
+      .map((b) => ({
+        name: b.typeName,
+        endpointsCount: controllerEndpoints.get(b.typeName) ?? 0,
+        uri: b.uri.toString(),
+        line: b.line,
+      })),
+    locks: cm.locks
+      .filter((l) => l.kind === 'synchronizedMethod' || l.kind === 'synchronizedBlock')
+      .map((l) => ({
+        enclosingClass: l.enclosingClass,
+        target: l.target,
+        hasBlockingNearby: Boolean(l.hasBlockingNearby),
+        uri: l.uri.toString(),
+        line: l.line,
+      })),
+    txWarnings: mm.deepTxWarnings.map((w) => ({
+      enclosingClass: w.enclosingClass,
+      methodName: w.methodName,
+      detail: w.detail,
+      uri: w.uri.toString(),
+      line: w.line,
+    })),
+    virtualThreadsEnabled: cm.virtualThreadsEnabled,
+    isWebFlux: wp.isWebFlux,
+  };
+
+  return {
+    type: 'interviewData',
+    workspaceQuestions: generateWorkspaceInterviewQuestions(snapshot),
+    curatedQuestions: CURATED_INTERVIEW_QUESTIONS,
+    categories: INTERVIEW_CATEGORIES,
+    jvmLabs: JVM_INTERNALS_LABS,
+    lifecycleStages: SPRING_BEAN_LIFECYCLE_STAGES,
+    beanLifecycles: buildBeanLifecycleSummaries(snapshot),
+    requestPipeline: buildRequestPipelineModel(snapshot),
+    masteredIds,
   };
 }

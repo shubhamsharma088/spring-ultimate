@@ -26,6 +26,7 @@ import { writeTempArtifact } from '../utils/tempFileStore';
 import {
   buildGraphData,
   buildHttpPayload,
+  buildInterviewPrepPayload,
   buildLogInitMeta,
   buildVisualizerState,
   defaultEnvStore,
@@ -38,6 +39,7 @@ import {
   HISTORY_KEY,
   HistoryEntry,
   HttpPayload,
+  INTERVIEW_MASTERED_KEY,
   RequestHeader,
   RunnerMode,
   VisualizerTab,
@@ -266,6 +268,17 @@ export class SpringWorkbenchPanel {
     });
   }
 
+  public static openInterviewPrep(
+    context: vscode.ExtensionContext,
+    index: SpringIndex,
+    sub: 'workspace' | 'bank' | 'lifecycle' | 'jvmlab' = 'workspace'
+  ): void {
+    SpringWorkbenchPanel.open(context, index, {
+      section: 'interview',
+      sub,
+    });
+  }
+
   public static async popOut(
     context: vscode.ExtensionContext,
     index: SpringIndex,
@@ -289,6 +302,7 @@ export class SpringWorkbenchPanel {
     if (tab === 'concurrency') return { section: 'concurrency', sub: 'topology' };
     if (tab === 'live') return { section: 'concurrency', sub: 'health' };
     if (tab === 'memory') return { section: 'concurrency', sub: 'memory' };
+    if (tab === 'interview') return { section: 'interview', sub: 'workspace' };
     return { section: 'arch', sub: 'map' };
   }
 
@@ -474,9 +488,11 @@ export class SpringWorkbenchPanel {
   }
 
   private async pushWorkspaceData(): Promise<void> {
+    const masteredIds = this.context.globalState.get<string[]>(INTERVIEW_MASTERED_KEY, []);
     void this.panel.webview.postMessage(buildVisualizerState(this.index));
     void this.panel.webview.postMessage(buildGraphData(this.index, this.focusBean));
     void this.panel.webview.postMessage(buildLogInitMeta(this.index));
+    void this.panel.webview.postMessage(buildInterviewPrepPayload(this.index, masteredIds));
   }
 
   private getAppPackagePrefixes(): string[] {
@@ -641,6 +657,22 @@ export class SpringWorkbenchPanel {
 
     if (type === 'configureFeatures') {
       await vscode.commands.executeCommand('springUltimate.configureFeatures');
+      return;
+    }
+
+    if (type === 'toggleInterviewMastered' && typeof msg.questionId === 'string') {
+      const current = new Set(this.context.globalState.get<string[]>(INTERVIEW_MASTERED_KEY, []));
+      if (current.has(msg.questionId)) current.delete(msg.questionId);
+      else current.add(msg.questionId);
+      const next = [...current];
+      await this.context.globalState.update(INTERVIEW_MASTERED_KEY, next);
+      void this.panel.webview.postMessage({ type: 'interviewMasteredUpdate', masteredIds: next });
+      return;
+    }
+
+    if (type === 'resetInterviewProgress') {
+      await this.context.globalState.update(INTERVIEW_MASTERED_KEY, []);
+      void this.panel.webview.postMessage({ type: 'interviewMasteredUpdate', masteredIds: [] });
       return;
     }
 

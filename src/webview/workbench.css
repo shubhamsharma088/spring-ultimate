@@ -2116,3 +2116,166 @@
     @media (hover: hover) {
       .modulith-node:hover rect { stroke-width: 2.4; }
     }
+
+    /* ==================== INTERVIEW MASTERY LAB ==================== */
+    .iv-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .iv-progress-wrap {
+      width: 120px;
+      height: 8px;
+      border-radius: 999px;
+      background: color-mix(in oklab, var(--border) 65%, transparent);
+      overflow: hidden;
+    }
+    .iv-progress-bar {
+      height: 100%;
+      background: var(--green);
+      border-radius: 999px;
+      transition: width 160ms ease;
+    }
+    .iv-card {
+      border-left: 3px solid var(--border);
+    }
+    .iv-card.iv-mastered {
+      border-left-color: var(--green);
+    }
+    .iv-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .iv-head-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .iv-title {
+      font-size: 0.96em;
+    }
+    .iv-badge {
+      font-size: 0.72em;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+    }
+    .iv-badge-staff {
+      color: var(--rose);
+      border-color: color-mix(in oklab, var(--rose) 55%, transparent);
+    }
+    .iv-badge-senior {
+      color: var(--gold);
+      border-color: color-mix(in oklab, var(--gold) 55%, transparent);
+    }
+    .iv-badge-cat {
+      color: var(--muted);
+    }
+    .iv-btn-done {
+      color: var(--green);
+      border-color: color-mix(in oklab, var(--green) 55%, transparent);
+    }
+    .iv-question {
+      margin-top: 8px;
+      font-size: 0.92em;
+      line-height: 1.5;
+    }
+    .iv-context {
+      margin-top: 6px;
+      padding: 6px 9px;
+      border-radius: 6px;
+      font-size: 0.84em;
+      color: var(--cyan);
+      background: color-mix(in oklab, var(--cyan) 9%, transparent);
+      border: 1px solid color-mix(in oklab, var(--cyan) 28%, transparent);
+    }
+    .iv-tags {
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+      margin-inline-start: auto;
+    }
+    .iv-tag {
+      font-size: 0.74em;
+      color: var(--muted);
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: color-mix(in oklab, var(--border) 40%, transparent);
+    }
+    .iv-answer-box {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 0.88em;
+      line-height: 1.52;
+    }
+    .iv-wrong {
+      padding: 7px 10px;
+      border-radius: 6px;
+      border-left: 3px solid var(--red);
+      background: color-mix(in oklab, var(--red) 8%, transparent);
+    }
+    .iv-staff {
+      padding: 7px 10px;
+      border-radius: 6px;
+      border-left: 3px solid var(--green);
+      background: color-mix(in oklab, var(--green) 8%, transparent);
+    }
+    .iv-followup {
+      padding: 7px 10px;
+      border-radius: 6px;
+      border-left: 3px solid var(--gold);
+      background: color-mix(in oklab, var(--gold) 8%, transparent);
+    }
+    .iv-diagram {
+      margin: 4px 0;
+      padding: 10px 12px;
+      border-radius: 6px;
+      font-size: 0.82em;
+      line-height: 1.45;
+      overflow-x: auto;
+      background: color-mix(in oklab, var(--vscode-editor-background) 80%, #000 20%);
+      border: 1px solid var(--border);
+    }
+    .iv-stage-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 6px;
+    }
+    .iv-stage-item {
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+    }
+    .iv-stage-hdr {
+      font-weight: 600;
+      font-size: 0.9em;
+      margin-bottom: 3px;
+    }
+    .iv-stage-desc {
+      font-size: 0.85em;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .iv-stage-cache {
+      margin-top: 4px;
+      font-size: 0.82em;
+      color: var(--cyan);
+    }
+    .iv-stage-pitfall {
+      margin-top: 4px;
+      font-size: 0.82em;
+      color: var(--gold);
+    }

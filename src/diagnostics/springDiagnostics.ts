@@ -2,6 +2,14 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import { SpringIndex } from '../index/springIndex';
 import { findInvalidSpelParamRefs } from '../navigation/springCodeHelpers';
+import {
+  detectDeclaredBeanScopes,
+  findBeanScopeMismatches,
+  findEqualsHashCodeImbalances,
+  findJpaEagerRelationTraps,
+  findLiteConfigInterBeanCalls,
+  ScopeBeanMeta,
+} from '../navigation/springInternalsHelper';
 
 export const CODE_UNRESOLVED_PROP = 'spring-unresolved-property';
 export const CODE_DUPLICATE_ROUTE = 'spring-duplicate-route';
@@ -21,6 +29,11 @@ export const CODE_MODULITH_INTERNAL = 'spring-modulith-internal-import';
 export const CODE_AI_BLOCKING = 'spring-ai-blocking-call';
 export const CODE_AI_DEPRECATED_MODEL = 'spring-ai-deprecated-model';
 export const CODE_SPEL_UNKNOWN_PARAM = 'spring-spel-unknown-param';
+export const CODE_BEAN_SCOPE_MISMATCH = 'spring-bean-scope-mismatch';
+export const CODE_EQUALS_HASHCODE = 'java-equals-hashcode-contract';
+export const CODE_JPA_EAGER_FETCH = 'jpa-eager-fetch-trap';
+export const CODE_CONFIG_LITE_INTERBEAN = 'spring-config-lite-interbean';
+export const CODE_JPA_OSIV = 'jpa-osiv-enabled';
 
 function normalizeRoutePath(routePath: string): string {
   return routePath.replace(/\{[^}]+\}/g, '{*}').replace(/\/+$/, '') || '/';
@@ -335,13 +348,17 @@ export class SpringDiagnosticsManager implements vscode.Disposable {
       }
     }
 
-    // SpEL #paramName mismatch validation across @Cacheable/@CacheEvict/@PreAuthorize/etc. (#520)
+    // SpEL #paramName mismatch + interview-grade static trap checks across Java files
+    const allScopesByType = new Map<string, ScopeBeanMeta>();
     for (const jf of this.index.getAllJavaFiles()) {
       let content: string;
       try {
         content = fs.readFileSync(jf.uri.fsPath, 'utf8');
       } catch {
         continue;
+      }
+      for (const [k, v] of detectDeclaredBeanScopes(content).entries()) {
+        allScopesByType.set(k, v);
       }
       for (const w of findInvalidSpelParamRefs(content)) {
         const range = new vscode.Range(w.line, w.startCol, w.line, w.endCol);
@@ -353,6 +370,53 @@ export class SpringDiagnosticsManager implements vscode.Disposable {
         diag.source = 'Spring Ultimate';
         diag.code = CODE_SPEL_UNKNOWN_PARAM;
         pushDiag(jf.uri, diag);
+      }
+      const staticWarnings = [
+        ...findEqualsHashCodeImbalances(content),
+        ...findJpaEagerRelationTraps(content),
+        ...findLiteConfigInterBeanCalls(content),
+      ];
+      for (const sw of staticWarnings) {
+        const range = new vscode.Range(sw.line, 0, sw.line, 120);
+        const diag = new vscode.Diagnostic(
+          range,
+          sw.message,
+          sw.severity === 'warning'
+            ? vscode.DiagnosticSeverity.Warning
+            : vscode.DiagnosticSeverity.Information
+        );
+        diag.source = 'Spring Ultimate';
+        diag.code = sw.code;
+        pushDiag(jf.uri, diag);
+      }
+    }
+
+    // Bean scope mismatch detection (singleton injecting prototype/request/session bean directly)
+    if (allScopesByType.size > 0) {
+      for (const jf of this.index.getAllJavaFiles()) {
+        const mismatches = findBeanScopeMismatches(allScopesByType, jf.injections);
+        for (const sw of mismatches) {
+          const range = new vscode.Range(sw.line, 0, sw.line, 120);
+          const diag = new vscode.Diagnostic(range, sw.message, vscode.DiagnosticSeverity.Warning);
+          diag.source = 'Spring Ultimate';
+          diag.code = CODE_BEAN_SCOPE_MISMATCH;
+          pushDiag(jf.uri, diag);
+        }
+      }
+    }
+
+    // Warn on explicit spring.jpa.open-in-view=true in config files (OSIV connection-pool trap)
+    for (const propDef of this.index.getPropertyDefinitions('spring.jpa.open-in-view')) {
+      if (propDef.rawValue.trim().toLowerCase() === 'true') {
+        const range = new vscode.Range(propDef.line, propDef.startCol, propDef.line, propDef.endCol);
+        const diag = new vscode.Diagnostic(
+          range,
+          'spring.jpa.open-in-view is enabled (OSIV): JDBC connections remain open during controller & JSON serialization, risking HikariCP exhaustion and hidden N+1 lazy queries. Prefer setting it to false.',
+          vscode.DiagnosticSeverity.Information
+        );
+        diag.source = 'Spring Ultimate';
+        diag.code = CODE_JPA_OSIV;
+        pushDiag(propDef.uri, diag);
       }
     }
 

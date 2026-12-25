@@ -9,6 +9,21 @@ import {
   matchHelpTopicAtPosition,
 } from './jvmHelpCatalog';
 import { explainGenericInDocument } from './javaGenericsExplainer';
+import {
+  ALL_EXTRA_TRAP_TOPICS,
+  ALL_INTERVIEW_API_TOPICS,
+  matchInterviewApiOrTrapAtPosition,
+} from './javaInterviewApiCatalog';
+
+const COMBINED_HELP_TOPICS: HelpTopicEntry[] = [
+  ...ALL_HELP_TOPICS,
+  ...ALL_INTERVIEW_API_TOPICS,
+  ...ALL_EXTRA_TRAP_TOPICS,
+];
+
+function findAnyHelpTopicById(id: string): HelpTopicEntry | undefined {
+  return getHelpTopicById(id) ?? COMBINED_HELP_TOPICS.find((t) => t.id === id);
+}
 
 const DISMISSED_TOPICS_KEY = 'springUltimate.dismissedHelpTopics';
 const DISMISSED_CATEGORIES_KEY = 'springUltimate.dismissedHelpCategories';
@@ -147,12 +162,10 @@ export class JvmHelpTooltipProvider implements vscode.HoverProvider {
       }
     }
 
-    const matched = matchHelpTopicAtPosition(
-      lineText,
-      position.character,
-      document.languageId,
-      documentLines ? { documentLines, lineIndex: position.line } : undefined
-    );
+    const matchContext = documentLines ? { documentLines, lineIndex: position.line } : undefined;
+    const matched =
+      matchHelpTopicAtPosition(lineText, position.character, document.languageId, matchContext) ??
+      matchInterviewApiOrTrapAtPosition(lineText, position.character, document.languageId, matchContext);
     if (!matched) return undefined;
 
     const { topic, startCol, endCol } = matched;
@@ -192,7 +205,7 @@ export function registerTooltipCommands(store: TooltipDismissStore): vscode.Disp
     vscode.commands.registerCommand('springUltimate.dismissTooltip', async (topicId?: string) => {
       if (!topicId || typeof topicId !== 'string') return;
       await store.dismissTopic(topicId);
-      const topic = getHelpTopicById(topicId);
+      const topic = findAnyHelpTopicById(topicId);
       const label = topic ? topic.token : topicId;
       const choice = await vscode.window.showInformationMessage(
         `Hidden help tooltip for '${label}'. You can re-enable it anytime via "Spring Ultimate: Manage Help Tooltips".`,
@@ -258,7 +271,7 @@ export function registerTooltipCommands(store: TooltipDismissStore): vscode.Disp
       }
 
       for (const id of dismissedIds) {
-        const t = getHelpTopicById(id);
+        const t = findAnyHelpTopicById(id);
         picks.push({
           label: `$(eye) Re-enable: ${t ? t.token : id}`,
           description: t ? `${HELP_CATEGORY_LABELS[t.category]} • ${t.title}` : 'Hidden topic',
@@ -267,7 +280,7 @@ export function registerTooltipCommands(store: TooltipDismissStore): vscode.Disp
         });
       }
 
-      const activeTopics = ALL_HELP_TOPICS.filter((t) => !store.isTopicHidden(t));
+      const activeTopics = COMBINED_HELP_TOPICS.filter((t) => !store.isTopicHidden(t));
       for (const t of activeTopics) {
         picks.push({
           label: `$(check) Hide: ${t.token}`,
@@ -299,7 +312,7 @@ export function registerTooltipCommands(store: TooltipDismissStore): vscode.Disp
         );
       } else if (chosen.action === 'restoreTopic' && chosen.value) {
         await store.restoreTopic(chosen.value);
-        const t = getHelpTopicById(chosen.value);
+        const t = findAnyHelpTopicById(chosen.value);
         void vscode.window.showInformationMessage(`Re-enabled tooltip for '${t?.token ?? chosen.value}'.`);
       } else if (chosen.action === 'dismissTopic' && chosen.value) {
         await store.dismissTopic(chosen.value);

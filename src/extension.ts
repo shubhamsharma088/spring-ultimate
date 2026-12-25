@@ -585,6 +585,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       SpringWorkbenchPanel.openVisualizer(context, index, 'memory');
     }),
 
+    vscode.commands.registerCommand(
+      'springUltimate.openInterviewPrep',
+      (sub?: 'workspace' | 'bank' | 'lifecycle' | 'jvmlab') => {
+        SpringWorkbenchPanel.openInterviewPrep(context, index, sub ?? 'workspace');
+      }
+    ),
+
     vscode.commands.registerCommand('springUltimate.runSpringApp', async (node?: ServiceTreeNode) => {
       await servicesTree.runSpringBootApp(node?.payload?.app ?? index.getSpringBootApps()[0]);
     }),

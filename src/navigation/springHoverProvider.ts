@@ -1,6 +1,12 @@
 import * as vscode from 'vscode';
 import { SpringIndex } from '../index/springIndex';
 import { buildMiniBeanGraphDataUri } from './miniBeanGraphSvg';
+import {
+  explainConfigurationAnnotation,
+  explainScopeAnnotation,
+  explainTransactionalAnnotation,
+  explainWebPipelineSymbol,
+} from './springInternalsHelper';
 
 function jumpCmdUri(uri: vscode.Uri, line: number, col = 0): string {
   const args = encodeURIComponent(JSON.stringify([uri.toString(), line, col]));
@@ -269,10 +275,47 @@ export class SpringHoverProvider implements vscode.HoverProvider {
       return dependsOnHover;
     }
 
-    // 5. Beginner-friendly Spring annotation hover (explains what Spring does behind the scenes)
+    // 4e. Deep Spring Internals hovers (@Transactional matrix, @Configuration Full vs Lite, @Scope, Web Pipeline)
     const wordRange = document.getWordRangeAtPosition(position, /@[A-Za-z0-9_]+/);
     if (wordRange) {
       const annToken = document.getText(wordRange).slice(1);
+      if (annToken === 'Transactional') {
+        const block = this.extractAnnotationBlock(document, position.line, 'Transactional');
+        const info = explainTransactionalAnnotation(block ? `@Transactional(${block.args})` : '@Transactional');
+        const md = new vscode.MarkdownString(undefined, true);
+        md.isTrusted = true;
+        md.supportThemeIcons = true;
+        md.appendMarkdown(`${info.markdown}\n\n---\n[$(mortar-board) Open Interview Deep-Dive](command:springUltimate.openInterviewPrep)`);
+        return new vscode.Hover(md, wordRange);
+      }
+      if (annToken === 'Configuration') {
+        const block = this.extractAnnotationBlock(document, position.line, 'Configuration');
+        const info = explainConfigurationAnnotation(block ? `@Configuration(${block.args})` : '@Configuration');
+        const md = new vscode.MarkdownString(undefined, true);
+        md.isTrusted = true;
+        md.supportThemeIcons = true;
+        md.appendMarkdown(`${info.markdown}\n\n---\n[$(mortar-board) Open Interview Deep-Dive](command:springUltimate.openInterviewPrep)`);
+        return new vscode.Hover(md, wordRange);
+      }
+      if (annToken === 'Scope' || annToken === 'RequestScope' || annToken === 'SessionScope') {
+        const block = this.extractAnnotationBlock(document, position.line, annToken);
+        const info = explainScopeAnnotation(annToken, block ? `@${annToken}(${block.args})` : `@${annToken}`);
+        const md = new vscode.MarkdownString(undefined, true);
+        md.isTrusted = true;
+        md.supportThemeIcons = true;
+        md.appendMarkdown(`${info.markdown}\n\n---\n[$(mortar-board) Open Interview Deep-Dive](command:springUltimate.openInterviewPrep)`);
+        return new vscode.Hover(md, wordRange);
+      }
+      const webAnnInfo = explainWebPipelineSymbol(annToken);
+      if (webAnnInfo) {
+        const md = new vscode.MarkdownString(undefined, true);
+        md.isTrusted = true;
+        md.supportThemeIcons = true;
+        md.appendMarkdown(`${webAnnInfo.markdown}\n\n---\n[$(mortar-board) Open Request Pipeline Lab](command:springUltimate.openInterviewPrep)`);
+        return new vscode.Hover(md, wordRange);
+      }
+
+      // 5. Beginner-friendly Spring annotation hover (explains what Spring does behind the scenes)
       const help = SPRING_ANNOTATION_HELP[annToken];
       if (help) {
         const md = new vscode.MarkdownString(undefined, true);
@@ -280,6 +323,20 @@ export class SpringHoverProvider implements vscode.HoverProvider {
         md.appendMarkdown(`**Spring \`@${annToken}\`**\n\n${help}\n\n`);
         md.appendMarkdown(`[$(book) Open Spring Boot Visualizer](command:springUltimate.openVisualizer)`);
         return new vscode.Hover(md, wordRange);
+      }
+    }
+
+    // 4f. Web Pipeline interface/class symbols (OncePerRequestFilter, HandlerInterceptor, SecurityFilterChain)
+    const identRange = document.getWordRangeAtPosition(position, /\b[A-Z][A-Za-z0-9_]*\b/);
+    if (identRange) {
+      const ident = document.getText(identRange);
+      const webInfo = explainWebPipelineSymbol(ident);
+      if (webInfo) {
+        const md = new vscode.MarkdownString(undefined, true);
+        md.isTrusted = true;
+        md.supportThemeIcons = true;
+        md.appendMarkdown(`${webInfo.markdown}\n\n---\n[$(mortar-board) Open Request Pipeline Lab](command:springUltimate.openInterviewPrep)`);
+        return new vscode.Hover(md, identRange);
       }
     }
 

@@ -4,7 +4,10 @@ export type HelpTopicCategory =
   | 'kotlinKeyword'
   | 'threadState'
   | 'jvmMemory'
-  | 'javaGenerics';
+  | 'javaGenerics'
+  | 'javaApi'
+  | 'jpaHibernate'
+  | 'springInternals';
 
 export interface HelpTopicEntry {
   id: string;
@@ -24,6 +27,9 @@ export const HELP_CATEGORY_LABELS: Record<HelpTopicCategory, string> = {
   threadState: 'JVM Thread States',
   jvmMemory: 'JVM Memory Areas',
   javaGenerics: 'Java Generics',
+  javaApi: 'Java Concurrency & Core APIs',
+  jpaHibernate: 'JPA & Hibernate Internals',
+  springInternals: 'Spring Internals',
 };
 
 const JVM_FLAGS: Array<Omit<HelpTopicEntry, 'id' | 'category'> & { aliases?: string[] }> = [

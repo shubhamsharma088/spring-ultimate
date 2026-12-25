@@ -455,6 +455,11 @@
         "icon": "$(clear-all)"
       },
       {
+        "command": "springUltimate.openInterviewPrep",
+        "title": "Spring Ultimate: Open Java & Spring Interview Lab (Deep-Dive)",
+        "icon": "$(mortar-board)"
+      },
+      {
         "command": "springUltimate.locks.inspectSite",
         "title": "Spring Ultimate: Inspect Monitor Lock Site",
         "icon": "$(lock)"

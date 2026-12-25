@@ -63,6 +63,8 @@ export const ALLOWED_WEBVIEW_MESSAGE_TYPES = new Set([
   'exportLogs',
   'analyzeStackTrace',
   'openDependencyCard',
+  'toggleInterviewMastered',
+  'resetInterviewProgress',
 ] as const);
 
 export type WebviewMessageType =
@@ -95,9 +97,11 @@ export type WebviewToHostMessage =
   | { type: 'startDockerService'; composeFile?: string; serviceName?: string }
   | { type: 'setLoggerLevel'; logger: string; level: string }
   | { type: 'analyzeStackTrace'; raw: string }
-  | { type: 'openDependencyCard'; libId: string };
+  | { type: 'openDependencyCard'; libId: string }
+  | { type: 'toggleInterviewMastered'; questionId: string }
+  | { type: 'resetInterviewProgress' };
 
-const VALID_SECTIONS = new Set<WorkbenchSection>(['arch', 'java', 'magic', 'concurrency', 'http', 'logs']);
+const VALID_SECTIONS = new Set<WorkbenchSection>(['arch', 'java', 'magic', 'concurrency', 'interview', 'http', 'logs']);
 
 /**
  * Validates incoming postMessage payloads from the webview before host dispatch.
@@ -139,6 +143,9 @@ export function parseWebviewMessage(raw: unknown): Record<string, unknown> | und
       break;
     case 'dismissTooltip':
       if (typeof obj.topicId !== 'string' || !obj.topicId.trim()) return undefined;
+      break;
+    case 'toggleInterviewMastered':
+      if (typeof obj.questionId !== 'string' || !obj.questionId.trim()) return undefined;
       break;
     default:
       break;
