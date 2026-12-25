@@ -7,6 +7,7 @@ import {
   HelpTopicEntry,
   matchHelpTopicAtPosition,
 } from './jvmHelpCatalog';
+import { explainGenericAtPosition } from './javaGenericsExplainer';
 
 const DISMISSED_TOPICS_KEY = 'springUltimate.dismissedHelpTopics';
 const DISMISSED_CATEGORIES_KEY = 'springUltimate.dismissedHelpCategories';
@@ -110,6 +111,36 @@ export class JvmHelpTooltipProvider implements vscode.HoverProvider {
     if (!this.store.isGloballyEnabled()) return undefined;
 
     const lineText = document.lineAt(position.line).text;
+
+    // 1. Complex Java generics explainer (nested types, wildcards, bounds, PECS, multi-arg types)
+    if (
+      document.languageId === 'java' &&
+      !this.store.getDismissedCategories().has('javaGenerics')
+    ) {
+      const gen = explainGenericAtPosition(lineText, position.character);
+      if (gen) {
+        const md = new vscode.MarkdownString(undefined, true);
+        md.isTrusted = true;
+        md.supportThemeIcons = true;
+
+        md.appendMarkdown(`$(symbol-type-parameter) **${gen.title}**  \`Java Generics\`\n\n`);
+        md.appendMarkdown(`${gen.summary}\n\n`);
+        md.appendMarkdown(`\`\`\`text\n${gen.treeLines.join('\n')}\n\`\`\`\n\n`);
+        if (gen.pecsNotes.length > 0) {
+          for (const note of gen.pecsNotes) {
+            md.appendMarkdown(`$(sparkle) ${note}\n\n`);
+          }
+        }
+        const dismissCat = cmdUri('springUltimate.dismissTooltipCategory', ['javaGenerics']);
+        const manageCmd = 'command:springUltimate.manageTooltips';
+        md.appendMarkdown(
+          `---\n[$(eye-closed) Hide all Java Generics](${dismissCat} "Hide Java Generics tooltips") &nbsp;·&nbsp; [$(settings-gear) Manage](${manageCmd} "Re-enable hidden tooltips")`
+        );
+        const range = new vscode.Range(position.line, gen.startCol, position.line, gen.endCol);
+        return new vscode.Hover(md, range);
+      }
+    }
+
     const matched = matchHelpTopicAtPosition(lineText, position.character, document.languageId);
     if (!matched) return undefined;
 

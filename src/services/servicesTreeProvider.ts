@@ -5,6 +5,7 @@ import { SpringIndex } from '../index/springIndex';
 import { ComposeFileDef, ComposeServiceDef } from '../index/composeParser';
 import { SpringBootAppDef } from '../index/javaParser';
 import { SpringRuntimeSessionManager } from '../runtime/springRuntimeManager';
+import { TreeExpandState } from '../navigation/treeExpandHelper';
 
 function iconForDockerService(name: string, image?: string): vscode.ThemeIcon {
   const hay = `${name} ${image ?? ''}`.toLowerCase();
@@ -47,6 +48,7 @@ export class ServicesTreeProvider implements vscode.TreeDataProvider<ServiceTree
   public readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
   private readonly activeTerminals = new Map<string, vscode.Terminal>();
+  private readonly expandState = new TreeExpandState('springUltimate.services.allExpanded', true);
 
   constructor(
     private readonly index: SpringIndex,
@@ -65,8 +67,18 @@ export class ServicesTreeProvider implements vscode.TreeDataProvider<ServiceTree
     this._onDidChangeTreeData.fire();
   }
 
+  public expandAll(): void {
+    this.expandState.expandAll();
+    this._onDidChangeTreeData.fire();
+  }
+
+  public collapseAll(): void {
+    this.expandState.collapseAll();
+    this._onDidChangeTreeData.fire();
+  }
+
   public getTreeItem(element: ServiceTreeNode): vscode.TreeItem {
-    return element;
+    return this.expandState.apply(element);
   }
 
   public getChildren(element?: ServiceTreeNode): ServiceTreeNode[] {
@@ -124,6 +136,7 @@ export class ServicesTreeProvider implements vscode.TreeDataProvider<ServiceTree
           return item;
         })
     );
+    springGroup.id = 'svcGroup:springApps';
     springGroup.iconPath = new vscode.ThemeIcon('server-process');
     nodes.push(springGroup);
 
@@ -190,6 +203,7 @@ export class ServicesTreeProvider implements vscode.TreeDataProvider<ServiceTree
                   }),
                 { kind: 'composeService', composeFile: cf, composeService: svc }
               );
+              svcNode.id = `composeSvc:${cf.uri.toString()}:${svc.name}`;
               svcNode.description = [
                 svc.hostPorts.map((p) => `:${p}`).join(', '),
                 svc.image,
@@ -201,6 +215,7 @@ export class ServicesTreeProvider implements vscode.TreeDataProvider<ServiceTree
             }),
           { kind: 'composeFile', composeFile: cf }
         );
+        cfNode.id = `composeFile:${cf.uri.toString()}`;
         cfNode.description = `${cf.services.length} services`;
         cfNode.iconPath = new vscode.ThemeIcon('layers');
         nodes.push(cfNode);

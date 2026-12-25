@@ -3,6 +3,7 @@ import { SpringIndex } from '../index/springIndex';
 import { SpringBeanDef } from '../index/javaParser';
 import { AutoCreatedBeanDef, BeanFilterMode } from '../index/autoBeansCatalog';
 import { buildMiniBeanGraphDataUri } from './miniBeanGraphSvg';
+import { TreeExpandState } from './treeExpandHelper';
 
 export type { BeanFilterMode };
 
@@ -59,6 +60,7 @@ export class BeansTreeProvider implements vscode.TreeDataProvider<vscode.TreeIte
 
   private filterMode: BeanFilterMode = 'all';
   private searchQuery = '';
+  private readonly expandState = new TreeExpandState('springUltimate.beans.allExpanded', false);
 
   constructor(private readonly index: SpringIndex) {
     index.onDidChange(() => this._onDidChangeTreeData.fire());
@@ -82,8 +84,18 @@ export class BeansTreeProvider implements vscode.TreeDataProvider<vscode.TreeIte
     this._onDidChangeTreeData.fire();
   }
 
+  public expandAll(): void {
+    this.expandState.expandAll();
+    this._onDidChangeTreeData.fire();
+  }
+
+  public collapseAll(): void {
+    this.expandState.collapseAll();
+    this._onDidChangeTreeData.fire();
+  }
+
   public getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
-    return element;
+    return this.expandState.apply(element);
   }
 
   /** Lazily generates the tiny 1-hop SVG Bean Graph preview only while the user hovers a bean. */
@@ -126,7 +138,7 @@ export class BeansTreeProvider implements vscode.TreeDataProvider<vscode.TreeIte
     return haystack.toLowerCase().includes(this.searchQuery.toLowerCase());
   }
 
-  private renderAutoBeanNode(ab: AutoCreatedBeanDef): BeanSectionNode {
+  private renderAutoBeanNode(ab: AutoCreatedBeanDef, scopeKey: string): BeanSectionNode {
     const consumers = this.index.getConsumersOfAutoBean(ab);
     const descParts: string[] = [ab.beanName];
     if (consumers.length > 0) descParts.push(`in:${consumers.length}`);
@@ -157,6 +169,7 @@ export class BeansTreeProvider implements vscode.TreeDataProvider<vscode.TreeIte
       undefined,
       ab
     );
+    node.id = `auto:${scopeKey}:${ab.fqn}:${ab.beanName}`;
 
     node.command = {
       command: 'springUltimate.openBeanClass',
@@ -209,13 +222,13 @@ export class BeansTreeProvider implements vscode.TreeDataProvider<vscode.TreeIte
       }
 
       for (const [stereo, list] of byStereotype.entries()) {
-        items.push(
-          new BeanSectionNode(
+        const stereoNode = new BeanSectionNode(
             `@${stereo}`,
             `${list.length} user`,
             iconForStereotype(stereo),
             () =>
-              list.map((b) => {
+              list.map((b, bIdx) => {
+                const beanUniqueKey = `${b.uri.toString()}:${b.line}:${b.col}:${b.beanName}:${bIdx}`;
                 const consumers = this.index.getInjectionsOfBean(b);
                 const deps = this.index.getDependenciesOfBean(b);
                 const hasLinks = consumers.length > 0 || deps.length > 0;
@@ -231,8 +244,7 @@ export class BeansTreeProvider implements vscode.TreeDataProvider<vscode.TreeIte
                   () => {
                     const children: vscode.TreeItem[] = [];
                     if (consumers.length > 0) {
-                      children.push(
-                        new BeanSectionNode(
+                      const inNode = new BeanSectionNode(
                           `Injected Into (${consumers.length})`,
                           'consumers',
                           new vscode.ThemeIcon('arrow-left', new vscode.ThemeColor('charts.blue')),
@@ -252,12 +264,12 @@ export class BeansTreeProvider implements vscode.TreeDataProvider<vscode.TreeIte
                               return item;
                             }),
                           vscode.TreeItemCollapsibleState.Expanded
-                        )
-                      );
+                        );
+                      inNode.id = `bean:${beanUniqueKey}:in`;
+                      children.push(inNode);
                     }
                     if (deps.length > 0) {
-                      children.push(
-                        new BeanSectionNode(
+                      const outNode = new BeanSectionNode(
                           `Depends On (${deps.length})`,
                           'injected beans',
                           new vscode.ThemeIcon('arrow-right', new vscode.ThemeColor('charts.green')),
@@ -279,8 +291,9 @@ export class BeansTreeProvider implements vscode.TreeDataProvider<vscode.TreeIte
                               })
                             ),
                           vscode.TreeItemCollapsibleState.Expanded
-                        )
-                      );
+                        );
+                      outNode.id = `bean:${beanUniqueKey}:out`;
+                      children.push(outNode);
                     }
                     return children;
                   },
@@ -289,6 +302,7 @@ export class BeansTreeProvider implements vscode.TreeDataProvider<vscode.TreeIte
                     : vscode.TreeItemCollapsibleState.None,
                   b
                 );
+                beanNode.id = `bean:${beanUniqueKey}`;
                 beanNode.command = {
                   command: 'springUltimate.jumpToLocation',
                   title: 'Jump to Bean',
@@ -297,8 +311,9 @@ export class BeansTreeProvider implements vscode.TreeDataProvider<vscode.TreeIte
                 return beanNode;
               }),
             vscode.TreeItemCollapsibleState.Expanded
-          )
-        );
+          );
+        stereoNode.id = `stereo:${stereo}`;
+        items.push(stereoNode);
       }
     }
 
@@ -331,28 +346,28 @@ export class BeansTreeProvider implements vscode.TreeDataProvider<vscode.TreeIte
           () => {
             const groups: vscode.TreeItem[] = [];
             if (injectedAuto.length > 0 && !this.searchQuery) {
-              groups.push(
-                new BeanSectionNode(
-                  'Injected Into Your Code',
-                  `${injectedAuto.length}`,
-                  new vscode.ThemeIcon('plug', new vscode.ThemeColor('charts.green')),
-                  () => injectedAuto.map((ab) => this.renderAutoBeanNode(ab)),
-                  vscode.TreeItemCollapsibleState.Expanded
-                )
+              const injGroup = new BeanSectionNode(
+                'Injected Into Your Code',
+                `${injectedAuto.length}`,
+                new vscode.ThemeIcon('plug', new vscode.ThemeColor('charts.green')),
+                () => injectedAuto.map((ab, idx) => this.renderAutoBeanNode(ab, `inj:${idx}`)),
+                vscode.TreeItemCollapsibleState.Expanded
               );
+              injGroup.id = 'autoGroup:injected';
+              groups.push(injGroup);
             }
             for (const [cat, list] of byCat.entries()) {
-              groups.push(
-                new BeanSectionNode(
-                  AUTO_CATEGORY_LABELS[cat] || cat,
-                  `${list.length}`,
-                  new vscode.ThemeIcon('package', new vscode.ThemeColor('charts.blue')),
-                  () => list.slice(0, 120).map((ab) => this.renderAutoBeanNode(ab)),
-                  this.searchQuery || this.filterMode === 'auto'
-                    ? vscode.TreeItemCollapsibleState.Expanded
-                    : vscode.TreeItemCollapsibleState.Collapsed
-                )
+              const catGroup = new BeanSectionNode(
+                AUTO_CATEGORY_LABELS[cat] || cat,
+                `${list.length}`,
+                new vscode.ThemeIcon('package', new vscode.ThemeColor('charts.blue')),
+                () => list.slice(0, 120).map((ab, idx) => this.renderAutoBeanNode(ab, `cat:${cat}:${idx}`)),
+                this.searchQuery || this.filterMode === 'auto'
+                  ? vscode.TreeItemCollapsibleState.Expanded
+                  : vscode.TreeItemCollapsibleState.Collapsed
               );
+              catGroup.id = `autoGroup:cat:${cat}`;
+              groups.push(catGroup);
             }
             return groups;
           },
@@ -360,6 +375,7 @@ export class BeansTreeProvider implements vscode.TreeDataProvider<vscode.TreeIte
             ? vscode.TreeItemCollapsibleState.Expanded
             : vscode.TreeItemCollapsibleState.Collapsed
         );
+        autoRoot.id = 'autoGroup:root';
         items.push(autoRoot);
       }
     }

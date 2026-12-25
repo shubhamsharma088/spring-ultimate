@@ -428,6 +428,96 @@
         "command": "springUltimate.overrideDefaultProperty",
         "title": "Spring Ultimate: Override Spring Default Property in Config",
         "icon": "$(edit)"
+      },
+      {
+        "command": "springUltimate.locks.toggleStatic",
+        "title": "Spring Ultimate: Toggle Static Synchronized Lock Visualization",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "springUltimate.locks.toggleRuntime",
+        "title": "Spring Ultimate: Toggle Runtime Monitor Lock Correlation",
+        "icon": "$(zap)"
+      },
+      {
+        "command": "springUltimate.locks.importJstack",
+        "title": "Spring Ultimate: Import jstack / Thread.print Dump for Lock Overlay",
+        "icon": "$(file-text)"
+      },
+      {
+        "command": "springUltimate.locks.importJfr",
+        "title": "Spring Ultimate: Import JFR Recording or JSON for Lock Overlay",
+        "icon": "$(flame)"
+      },
+      {
+        "command": "springUltimate.locks.clearRuntime",
+        "title": "Spring Ultimate: Clear Runtime Lock Observations",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "springUltimate.locks.inspectSite",
+        "title": "Spring Ultimate: Inspect Monitor Lock Site",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "springUltimate.endpoints.expandAll",
+        "title": "Expand All Endpoints",
+        "icon": "$(expand-all)"
+      },
+      {
+        "command": "springUltimate.endpoints.collapseAll",
+        "title": "Collapse All Endpoints",
+        "icon": "$(collapse-all)"
+      },
+      {
+        "command": "springUltimate.actuator.expandAll",
+        "title": "Expand All Actuator Sections",
+        "icon": "$(expand-all)"
+      },
+      {
+        "command": "springUltimate.actuator.collapseAll",
+        "title": "Collapse All Actuator Sections",
+        "icon": "$(collapse-all)"
+      },
+      {
+        "command": "springUltimate.services.expandAll",
+        "title": "Expand All Services",
+        "icon": "$(expand-all)"
+      },
+      {
+        "command": "springUltimate.services.collapseAll",
+        "title": "Collapse All Services",
+        "icon": "$(collapse-all)"
+      },
+      {
+        "command": "springUltimate.beans.expandAll",
+        "title": "Expand All Beans",
+        "icon": "$(expand-all)"
+      },
+      {
+        "command": "springUltimate.beans.collapseAll",
+        "title": "Collapse All Beans",
+        "icon": "$(collapse-all)"
+      },
+      {
+        "command": "springUltimate.javaExplorer.expandAll",
+        "title": "Expand All JVM Sections",
+        "icon": "$(expand-all)"
+      },
+      {
+        "command": "springUltimate.javaExplorer.collapseAll",
+        "title": "Collapse All JVM Sections",
+        "icon": "$(collapse-all)"
+      },
+      {
+        "command": "springUltimate.properties.expandAll",
+        "title": "Expand All Properties",
+        "icon": "$(expand-all)"
+      },
+      {
+        "command": "springUltimate.properties.collapseAll",
+        "title": "Collapse All Properties",
+        "icon": "$(collapse-all)"
       }
     ],
     "menus": {
@@ -487,6 +577,58 @@
         {
           "command": "springUltimate.openGraphQlRunner",
           "when": "false"
+        },
+        {
+          "command": "springUltimate.locks.inspectSite",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.endpoints.expandAll",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.endpoints.collapseAll",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.actuator.expandAll",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.actuator.collapseAll",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.services.expandAll",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.services.collapseAll",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.beans.expandAll",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.beans.collapseAll",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.javaExplorer.expandAll",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.javaExplorer.collapseAll",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.properties.expandAll",
+          "when": "false"
+        },
+        {
+          "command": "springUltimate.properties.collapseAll",
+          "when": "false"
         }
       ],
       "editor/context": [
@@ -525,6 +667,16 @@
           "group": "navigation@3"
         },
         {
+          "command": "springUltimate.endpoints.expandAll",
+          "when": "view == springUltimate.endpoints && !springUltimate.endpoints.allExpanded",
+          "group": "navigation@9"
+        },
+        {
+          "command": "springUltimate.endpoints.collapseAll",
+          "when": "view == springUltimate.endpoints && springUltimate.endpoints.allExpanded",
+          "group": "navigation@9"
+        },
+        {
           "command": "springUltimate.searchBeans",
           "when": "view == springUltimate.beans",
           "group": "navigation@1"
@@ -540,6 +692,16 @@
           "group": "navigation@3"
         },
         {
+          "command": "springUltimate.beans.expandAll",
+          "when": "view == springUltimate.beans && !springUltimate.beans.allExpanded",
+          "group": "navigation@9"
+        },
+        {
+          "command": "springUltimate.beans.collapseAll",
+          "when": "view == springUltimate.beans && springUltimate.beans.allExpanded",
+          "group": "navigation@9"
+        },
+        {
           "command": "springUltimate.openJavaPanel",
           "when": "view == springUltimate.javaExplorer",
           "group": "navigation@1"
@@ -548,6 +710,16 @@
           "command": "springUltimate.refreshIndex",
           "when": "view == springUltimate.javaExplorer",
           "group": "navigation@2"
+        },
+        {
+          "command": "springUltimate.javaExplorer.expandAll",
+          "when": "view == springUltimate.javaExplorer && !springUltimate.javaExplorer.allExpanded",
+          "group": "navigation@9"
+        },
+        {
+          "command": "springUltimate.javaExplorer.collapseAll",
+          "when": "view == springUltimate.javaExplorer && springUltimate.javaExplorer.allExpanded",
+          "group": "navigation@9"
         },
         {
           "command": "springUltimate.openConcurrencyVisualizer",
@@ -585,6 +757,16 @@
           "group": "navigation@3"
         },
         {
+          "command": "springUltimate.properties.expandAll",
+          "when": "view == springUltimate.properties && !springUltimate.properties.allExpanded",
+          "group": "navigation@9"
+        },
+        {
+          "command": "springUltimate.properties.collapseAll",
+          "when": "view == springUltimate.properties && springUltimate.properties.allExpanded",
+          "group": "navigation@9"
+        },
+        {
           "command": "springUltimate.switchProfile",
           "when": "view == springUltimate.properties",
           "group": "secondary@1"
@@ -603,6 +785,16 @@
           "command": "springUltimate.openLogExplorer",
           "when": "view == springUltimate.actuator",
           "group": "navigation@2"
+        },
+        {
+          "command": "springUltimate.actuator.expandAll",
+          "when": "view == springUltimate.actuator && !springUltimate.actuator.allExpanded",
+          "group": "navigation@9"
+        },
+        {
+          "command": "springUltimate.actuator.collapseAll",
+          "when": "view == springUltimate.actuator && springUltimate.actuator.allExpanded",
+          "group": "navigation@9"
         },
         {
           "command": "springUltimate.openConcurrencyVisualizer",
@@ -643,6 +835,16 @@
           "command": "springUltimate.openLogExplorer",
           "when": "view == springUltimate.services",
           "group": "navigation@3"
+        },
+        {
+          "command": "springUltimate.services.expandAll",
+          "when": "view == springUltimate.services && !springUltimate.services.allExpanded",
+          "group": "navigation@9"
+        },
+        {
+          "command": "springUltimate.services.collapseAll",
+          "when": "view == springUltimate.services && springUltimate.services.allExpanded",
+          "group": "navigation@9"
         },
         {
           "command": "springUltimate.openDependenciesExplorer",
@@ -1069,6 +1271,26 @@
           ],
           "default": "auto",
           "description": "Extended live Actuator endpoints (/conditions, /scheduledtasks, /caches with Evict, /flyway, /liquibase, /httpexchanges)."
+        },
+        "springUltimate.locks.staticEnabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable opt-in static Java lock visualization (synchronized, ReentrantLock, ReentrantReadWriteLock, StampedLock, Semaphore, Condition, CountDownLatch/CyclicBarrier/Phaser), grouping borders/gutters, hovers, and safety diagnostics."
+        },
+        "springUltimate.locks.runtimeEnabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable opt-in runtime lock correlation from paused Java debug sessions (JDWP) and imported JFR (JavaMonitorEnter/Wait/ThreadPark) or jstack (-l) dumps."
+        },
+        "springUltimate.locks.showCodeLens": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show separate static (🔒) and runtime (⚡) CodeLens badges above Java lock declarations and acquisitions when lock visualization is enabled."
+        },
+        "springUltimate.locks.jfrPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to the JDK `jfr` executable used when importing binary .jfr recordings (leave empty to use `jfr` from PATH)."
         }
       }
     }

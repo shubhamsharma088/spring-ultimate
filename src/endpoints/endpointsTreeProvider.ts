@@ -4,6 +4,7 @@ import { AsyncTriggerKind, HttpMethod, SpringAsyncTrigger, SpringEndpoint } from
 import type { WebSocketEndpointDef } from '../index/webPipelineParser';
 import type { GraphQlOperationDef } from '../index/graphqlParser';
 import type { GrpcRpcDef, GrpcServiceImplDef } from '../index/grpcParser';
+import { TreeExpandState } from '../navigation/treeExpandHelper';
 
 class WebSocketGroupNode extends vscode.TreeItem {
   constructor(public readonly endpoints: WebSocketEndpointDef[]) {
@@ -175,6 +176,7 @@ type EndpointTreeNode =
 export class EndpointsTreeProvider implements vscode.TreeDataProvider<EndpointTreeNode> {
   private readonly _onDidChangeTreeData = new vscode.EventEmitter<EndpointTreeNode | undefined | void>();
   public readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
+  private readonly expandState = new TreeExpandState('springUltimate.endpoints.allExpanded', true);
 
   constructor(private readonly index: SpringIndex) {
     index.onDidChange(() => this._onDidChangeTreeData.fire());
@@ -184,8 +186,18 @@ export class EndpointsTreeProvider implements vscode.TreeDataProvider<EndpointTr
     this._onDidChangeTreeData.fire();
   }
 
+  public expandAll(): void {
+    this.expandState.expandAll();
+    this._onDidChangeTreeData.fire();
+  }
+
+  public collapseAll(): void {
+    this.expandState.collapseAll();
+    this._onDidChangeTreeData.fire();
+  }
+
   public getTreeItem(element: EndpointTreeNode): vscode.TreeItem {
-    return element;
+    return this.expandState.apply(element);
   }
 
   public getChildren(element?: EndpointTreeNode): EndpointTreeNode[] {
@@ -200,31 +212,43 @@ export class EndpointsTreeProvider implements vscode.TreeDataProvider<EndpointTr
       }
       const roots: EndpointTreeNode[] = [...grouped.entries()]
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([name, eps]) => new ControllerNode(name, eps));
+        .map(([name, eps], idx) => {
+          const node = new ControllerNode(name, eps);
+          node.id = `ctrl:${name}:${eps[0]?.uri.toString() ?? idx}:${idx}`;
+          return node;
+        });
 
       const wsEndpoints = this.index.isFeatureActive('webPipeline')
         ? this.index.getWebPipelineModel().webSockets
         : [];
       if (wsEndpoints.length > 0) {
-        roots.push(new WebSocketGroupNode(wsEndpoints));
+        const wsNode = new WebSocketGroupNode(wsEndpoints);
+        wsNode.id = 'epGroup:ws';
+        roots.push(wsNode);
       }
 
       const gqlOps = this.index.isFeatureActive('graphql')
         ? this.index.getGraphQlModel().operations
         : [];
       if (gqlOps.length > 0) {
-        roots.push(new GraphQlGroupNode(gqlOps));
+        const gqlNode = new GraphQlGroupNode(gqlOps);
+        gqlNode.id = 'epGroup:graphql';
+        roots.push(gqlNode);
       }
 
       const grpcModel = this.index.isFeatureActive('grpc')
         ? this.index.getGrpcModel()
         : { services: [], rpcs: [] };
       if (grpcModel.services.length > 0 || grpcModel.rpcs.length > 0) {
-        roots.push(new GrpcGroupNode(grpcModel.services, grpcModel.rpcs));
+        const grpcNode = new GrpcGroupNode(grpcModel.services, grpcModel.rpcs);
+        grpcNode.id = 'epGroup:grpc';
+        roots.push(grpcNode);
       }
 
       if (triggers.length > 0) {
-        roots.push(new AsyncTriggersGroupNode(triggers));
+        const asyncNode = new AsyncTriggersGroupNode(triggers);
+        asyncNode.id = 'epGroup:async';
+        roots.push(asyncNode);
       }
       return roots;
     }

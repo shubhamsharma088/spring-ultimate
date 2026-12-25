@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { SpringIndex } from '../index/springIndex';
 import { writeTempArtifact } from '../utils/tempFileStore';
 import { SpringRuntimeSessionManager } from '../runtime/springRuntimeManager';
+import { TreeExpandState } from '../navigation/treeExpandHelper';
 import {
   ActuatorSnapshot,
   fetchActuatorSnapshot,
@@ -38,6 +39,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
   private autoRefreshTimer: NodeJS.Timeout | undefined;
   private isRefreshing = false;
   private lastRuntimeStatus = 'idle';
+  private readonly expandState = new TreeExpandState('springUltimate.actuator.allExpanded', true);
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(
@@ -149,8 +151,18 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
     }
   }
 
+  public expandAll(): void {
+    this.expandState.expandAll();
+    this._onDidChangeTreeData.fire();
+  }
+
+  public collapseAll(): void {
+    this.expandState.collapseAll();
+    this._onDidChangeTreeData.fire();
+  }
+
   public getTreeItem(element: ActuatorNode): vscode.TreeItem {
-    return element;
+    return this.expandState.apply(element, element.contextValue === 'actuatorMetric');
   }
 
   public async getChildren(element?: ActuatorNode): Promise<ActuatorNode[]> {
@@ -227,6 +239,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
           }),
         { title: 'actuator-health.json', data: snap.health }
       );
+      healthNode.id = 'act:health';
       healthNode.description = statusText;
       healthNode.iconPath = new vscode.ThemeIcon('heart');
       nodes.push(healthNode);
@@ -241,6 +254,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
         vscode.TreeItemCollapsibleState.Expanded,
         () => this.buildResilienceChildren(snap)
       );
+      r4jNode.id = 'act:r4j';
       r4jNode.iconPath = new vscode.ThemeIcon('shield', new vscode.ThemeColor('charts.blue'));
       nodes.push(r4jNode);
     }
@@ -287,6 +301,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
             return item;
           })
       );
+      loggersNode.id = 'act:loggers';
       loggersNode.iconPath = new vscode.ThemeIcon('list-filter');
       nodes.push(loggersNode);
     }
@@ -335,11 +350,13 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
                 return leaf;
               });
             });
+            mNode.contextValue = 'actuatorMetric';
             mNode.iconPath = new vscode.ThemeIcon('graph');
             return mNode;
           });
         }
       );
+      metricsNode.id = 'act:metrics';
       metricsNode.iconPath = new vscode.ThemeIcon('pulse');
       nodes.push(metricsNode);
     }
@@ -396,6 +413,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
               () => projectBeans.map(mkBeanItem),
               { title: 'actuator-user-beans.json', data: projectBeans }
             );
+            uGroup.id = 'act:beans:user';
             uGroup.iconPath = new vscode.ThemeIcon('symbol-interface', new vscode.ThemeColor('charts.green'));
             groups.push(uGroup);
           }
@@ -406,6 +424,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
               () => autoBeans.slice(0, 200).map(mkBeanItem),
               { title: 'actuator-auto-beans.json', data: autoBeans }
             );
+            aGroup.id = 'act:beans:auto';
             aGroup.iconPath = new vscode.ThemeIcon('sparkle', new vscode.ThemeColor('charts.blue'));
             groups.push(aGroup);
           }
@@ -413,6 +432,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
         },
         { title: 'actuator-beans.json', data: snap.beans }
       );
+      beansNode.id = 'act:beans';
       beansNode.description = `${projectBeans.length} user • ${autoBeans.length} auto`;
       beansNode.iconPath = new vscode.ThemeIcon('symbol-namespace');
       nodes.push(beansNode);
@@ -442,6 +462,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
           }),
         { title: 'actuator-env.json', data: snap.env }
       );
+      envNode.id = 'act:env';
       envNode.description = `profiles: ${profiles}`;
       envNode.iconPath = new vscode.ThemeIcon('symbol-property');
       nodes.push(envNode);
@@ -474,6 +495,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
           }),
         { title: 'actuator-caches.json', data: snap.caches }
       );
+      cachesNode.id = 'act:caches';
       cachesNode.iconPath = new vscode.ThemeIcon('layers');
       nodes.push(cachesNode);
     }
@@ -506,6 +528,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
           }),
         { title: 'actuator-conditions.json', data: snap.conditions }
       );
+      condNode.id = 'act:conditions';
       condNode.iconPath = new vscode.ThemeIcon('checklist');
       nodes.push(condNode);
     }
@@ -533,6 +556,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
           }),
         { title: 'actuator-scheduledtasks.json', data: snap.scheduledTasks }
       );
+      schedNode.id = 'act:scheduled';
       schedNode.iconPath = new vscode.ThemeIcon('watch');
       nodes.push(schedNode);
     }
@@ -562,6 +586,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
           }),
         { title: 'actuator-migrations.json', data: snap.migrations }
       );
+      migNode.id = 'act:migrations';
       migNode.iconPath = new vscode.ThemeIcon('database');
       nodes.push(migNode);
     }
@@ -591,6 +616,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
           }),
         { title: 'actuator-httpexchanges.json', data: snap.httpExchanges }
       );
+      exNode.id = 'act:httpexchanges';
       exNode.iconPath = new vscode.ThemeIcon('history');
       nodes.push(exNode);
     }
@@ -659,6 +685,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
           }),
         { title: `r4j-${title.toLowerCase().replace(/\s+/g, '-')}.json`, data: entries }
       );
+      group.id = `act:r4j:${title.toLowerCase().replace(/\s+/g, '-')}`;
       group.iconPath = new vscode.ThemeIcon(iconName);
       groups.push(group);
     };

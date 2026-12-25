@@ -3,6 +3,7 @@ import { SpringIndex } from '../index/springIndex';
 import { SpringRuntimeSessionManager } from '../runtime/springRuntimeManager';
 import { fetchLiveJvmSnapshot, LiveJvmSnapshot } from '../actuator/jvmInspector';
 import { WorkspaceJvmIdentity } from '../runtime/workspaceJvmMatcher';
+import { TreeExpandState } from './treeExpandHelper';
 
 export class JavaExplorerNode extends vscode.TreeItem {
   constructor(
@@ -37,6 +38,7 @@ export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExp
   public readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
   private lastSnapshot: LiveJvmSnapshot | undefined;
   private fetching = false;
+  private readonly expandState = new TreeExpandState('springUltimate.javaExplorer.allExpanded', false);
 
   constructor(
     private readonly index: SpringIndex,
@@ -97,8 +99,18 @@ export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExp
     }
   }
 
+  public expandAll(): void {
+    this.expandState.expandAll();
+    this._onDidChangeTreeData.fire();
+  }
+
+  public collapseAll(): void {
+    this.expandState.collapseAll();
+    this._onDidChangeTreeData.fire();
+  }
+
   public getTreeItem(element: JavaExplorerNode): vscode.TreeItem {
-    return element;
+    return this.expandState.apply(element);
   }
 
   public async getChildren(element?: JavaExplorerNode): Promise<JavaExplorerNode[]> {
@@ -189,6 +201,7 @@ export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExp
         return items;
       }
     );
+    memNode.id = 'jvm:mem';
     memNode.description = heapDesc;
     memNode.iconPath = new vscode.ThemeIcon('graph', new vscode.ThemeColor('charts.purple'));
     nodes.push(memNode);
@@ -225,6 +238,7 @@ export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExp
             return fn;
           })
     );
+    flagsNode.id = 'jvm:flags';
     flagsNode.description = `${snap.systemProperties.length} sys props`;
     flagsNode.iconPath = new vscode.ThemeIcon('sliders', new vscode.ThemeColor('charts.blue'));
     nodes.push(flagsNode);
@@ -242,6 +256,7 @@ export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExp
           return cn;
         })
     );
+    rtNode.id = 'jvm:runtime';
     rtNode.description =
       snap.totalLoadedClasses !== undefined
         ? `${snap.totalLoadedClasses.toLocaleString()} classes`

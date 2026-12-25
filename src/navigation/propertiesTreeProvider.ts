@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { SpringIndex } from '../index/springIndex';
 import { SpringPropertyDef } from '../index/yamlParser';
 import { SpringPropertyMetadata } from '../index/metadataLoader';
+import { TreeExpandState } from './treeExpandHelper';
 
 export type PropertyFilterMode = 'all' | 'supplied' | 'overridden' | 'defaults';
 export type PropertyCopyFormat = 'yaml' | 'properties' | 'context';
@@ -118,6 +119,7 @@ export class PropertiesTreeProvider implements vscode.TreeDataProvider<vscode.Tr
 
   private searchQuery = '';
   private filterMode: PropertyFilterMode = 'all';
+  private readonly expandState = new TreeExpandState('springUltimate.properties.allExpanded', false);
 
   constructor(private readonly index: SpringIndex) {
     index.onDidChange(() => this._onDidChangeTreeData.fire());
@@ -141,8 +143,18 @@ export class PropertiesTreeProvider implements vscode.TreeDataProvider<vscode.Tr
     this._onDidChangeTreeData.fire();
   }
 
+  public expandAll(): void {
+    this.expandState.expandAll();
+    this._onDidChangeTreeData.fire();
+  }
+
+  public collapseAll(): void {
+    this.expandState.collapseAll();
+    this._onDidChangeTreeData.fire();
+  }
+
   public getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
-    return element;
+    return this.expandState.apply(element);
   }
 
   private buildUnifiedProperties(): UnifiedPropertyEntry[] {
@@ -245,7 +257,7 @@ export class PropertiesTreeProvider implements vscode.TreeDataProvider<vscode.Tr
         ? new vscode.ThemeIcon('symbol-namespace', new vscode.ThemeColor('charts.yellow'))
         : new vscode.ThemeIcon('symbol-namespace', new vscode.ThemeColor('charts.blue'));
 
-    return new PropBranchNode(
+    const branch = new PropBranchNode(
       label,
       parts.join(' • '),
       icon,
@@ -269,6 +281,8 @@ export class PropertiesTreeProvider implements vscode.TreeDataProvider<vscode.Tr
       },
       expandAll ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed
     );
+    branch.id = `prop:${target.fullPath}`;
+    return branch;
   }
 
   private renderPropertyLeaf(label: string, entry: UnifiedPropertyEntry): vscode.TreeItem {

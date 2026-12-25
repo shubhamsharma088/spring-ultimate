@@ -1,4 +1,10 @@
-export type HelpTopicCategory = 'jvmFlag' | 'javaKeyword' | 'kotlinKeyword' | 'threadState' | 'jvmMemory';
+export type HelpTopicCategory =
+  | 'jvmFlag'
+  | 'javaKeyword'
+  | 'kotlinKeyword'
+  | 'threadState'
+  | 'jvmMemory'
+  | 'javaGenerics';
 
 export interface HelpTopicEntry {
   id: string;
@@ -17,6 +23,7 @@ export const HELP_CATEGORY_LABELS: Record<HelpTopicCategory, string> = {
   kotlinKeyword: 'Kotlin Keywords',
   threadState: 'JVM Thread States',
   jvmMemory: 'JVM Memory Areas',
+  javaGenerics: 'Java Generics',
 };
 
 const JVM_FLAGS: Array<Omit<HelpTopicEntry, 'id' | 'category'> & { aliases?: string[] }> = [

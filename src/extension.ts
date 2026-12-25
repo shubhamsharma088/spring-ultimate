@@ -54,6 +54,7 @@ import {
 } from './commands/mcpConfigCommands';
 import { registerNavigationCommands } from './commands/navigationCommands';
 import { registerActuatorAndConfigCommands } from './commands/actuatorAndConfigCommands';
+import { LockController } from './locks/lockController';
 
 const JVM_LANGUAGES: vscode.DocumentSelector = [
   { language: 'java', scheme: 'file' },
@@ -161,6 +162,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const diagnosticsManager = new SpringDiagnosticsManager(index);
   const versionChecker = new SpringBootVersionChecker(context, index);
   const codeActionProvider = new SpringCodeActionProvider(index);
+  const lockController = new LockController();
 
   // Status bar active Spring profile switcher
   const profileStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
@@ -218,6 +220,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     modulithDecorationProvider,
     diagnosticsManager,
     versionChecker,
+    lockController,
     beanCodeLensProvider,
     aopCodeLensProvider,
     inlayHintsProvider,
@@ -231,6 +234,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.window.registerTreeDataProvider('springUltimate.beans', beansTree),
     vscode.window.registerTreeDataProvider('springUltimate.javaExplorer', javaExplorerTree),
     vscode.window.registerTreeDataProvider('springUltimate.properties', propertiesTree),
+    vscode.commands.registerCommand('springUltimate.endpoints.expandAll', () => endpointsTree.expandAll()),
+    vscode.commands.registerCommand('springUltimate.endpoints.collapseAll', () => endpointsTree.collapseAll()),
+    vscode.commands.registerCommand('springUltimate.actuator.expandAll', () => actuatorTree.expandAll()),
+    vscode.commands.registerCommand('springUltimate.actuator.collapseAll', () => actuatorTree.collapseAll()),
+    vscode.commands.registerCommand('springUltimate.services.expandAll', () => servicesTree.expandAll()),
+    vscode.commands.registerCommand('springUltimate.services.collapseAll', () => servicesTree.collapseAll()),
+    vscode.commands.registerCommand('springUltimate.beans.expandAll', () => beansTree.expandAll()),
+    vscode.commands.registerCommand('springUltimate.beans.collapseAll', () => beansTree.collapseAll()),
+    vscode.commands.registerCommand('springUltimate.javaExplorer.expandAll', () => javaExplorerTree.expandAll()),
+    vscode.commands.registerCommand('springUltimate.javaExplorer.collapseAll', () => javaExplorerTree.collapseAll()),
+    vscode.commands.registerCommand('springUltimate.properties.expandAll', () => propertiesTree.expandAll()),
+    vscode.commands.registerCommand('springUltimate.properties.collapseAll', () => propertiesTree.collapseAll()),
     vscode.window.registerFileDecorationProvider(modulithDecorationProvider),
     vscode.languages.registerCodeLensProvider(JVM_LANGUAGES, codeLensProvider),
     vscode.languages.registerCodeLensProvider(JVM_LANGUAGES, beanCodeLensProvider),
