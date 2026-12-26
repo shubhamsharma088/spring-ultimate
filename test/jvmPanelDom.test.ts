@@ -63,8 +63,9 @@ function makeNode(tagName: string, id = ''): MockNode {
     },
     _ownText: '',
     get textContent(): string {
-      if (node.children.length === 0) return (node as unknown as { _ownText: string })._ownText;
-      return node.children.map((c) => c.textContent).join('');
+      const own = (node as unknown as { _ownText: string })._ownText || '';
+      if (node.children.length === 0) return own;
+      return own + node.children.map((c) => c.textContent).join('');
     },
     set textContent(v: string) {
       node.children = [];
@@ -134,8 +135,22 @@ function makeNode(tagName: string, id = ''): MockNode {
       node.listeners.set(ev, list);
     },
     click: () => {
-      for (const fn of node.listeners.get('click') ?? []) {
-        fn({ target: node, currentTarget: node, preventDefault() {}, stopPropagation() {} });
+      let stopped = false;
+      const ev = {
+        target: node,
+        currentTarget: node,
+        preventDefault() {},
+        stopPropagation() {
+          stopped = true;
+        },
+      };
+      let cur: MockNode | null = node;
+      while (cur && !stopped) {
+        ev.currentTarget = cur;
+        for (const fn of cur.listeners.get('click') ?? []) {
+          fn(ev);
+        }
+        cur = cur.parentNode;
       }
     },
     focus: () => {},
@@ -160,12 +175,9 @@ function makeNode(tagName: string, id = ''): MockNode {
     collectText: () => {
       const parts: string[] = [];
       const walk = (cur: MockNode) => {
-        if (cur.children.length === 0) {
-          const t = cur.textContent.trim();
-          if (t) parts.push(t);
-        } else {
-          for (const ch of cur.children) walk(ch);
-        }
+        const own = ((cur as unknown as { _ownText: string })._ownText || '').trim();
+        if (own) parts.push(own);
+        for (const ch of cur.children) walk(ch);
       };
       walk(node);
       return parts.join(' | ');
@@ -219,6 +231,7 @@ function bootWorkbenchDom(initialRoute: { section: 'java'; sub: string }) {
 
   const postedMessages: unknown[] = [];
   const winListeners = new Map<string, Array<(ev: unknown) => void>>();
+  const docListeners = new Map<string, Array<(ev: unknown) => void>>();
   const docBody = makeNode('body');
   const shellEl = makeNode('div');
   shellEl.className = 'wb-shell';
@@ -235,7 +248,11 @@ function bootWorkbenchDom(initialRoute: { section: 'java'; sub: string }) {
     },
     querySelector: (sel: string) => (sel === '.wb-shell' ? shellEl : null),
     querySelectorAll: () => [],
-    addEventListener: () => {},
+    addEventListener: (ev: string, fn: (e: unknown) => void) => {
+      const list = docListeners.get(ev) ?? [];
+      list.push(fn);
+      docListeners.set(ev, list);
+    },
     startViewTransition: undefined,
   };
 
@@ -304,7 +321,13 @@ function bootWorkbenchDom(initialRoute: { section: 'java'; sub: string }) {
     }
   };
 
-  return { byId, postedMessages, sendFromHost };
+  const dispatchDocEvent = (ev: string, payload: unknown) => {
+    for (const fn of docListeners.get(ev) ?? []) {
+      fn(payload);
+    }
+  };
+
+  return { byId, docBody, postedMessages, sendFromHost, dispatchDocEvent };
 }
 
 beforeAll(async () => {
@@ -608,5 +631,86 @@ describe('JVM panel webview DOM regressions', () => {
       enabled: true,
       intervalMs: 1000,
     });
+  });
+
+  it('clicking Metaspace or other memory tooltips does not navigate the background view or leave the tooltip stuck', () => {
+    const { byId, docBody, dispatchDocEvent, sendFromHost } = bootWorkbenchDom({
+      section: 'java',
+      sub: 'memory',
+    });
+
+    sendFromHost({
+      type: 'tooltipPrefs',
+      prefs: { enabled: true, dismissedIds: [], dismissedCategories: [] },
+      memoryAreaHelp: {
+        metaspace: {
+          id: 'jvmMemory:metaspace',
+          title: 'Metaspace',
+          summary: 'Stores loaded class metadata in native memory.',
+          tip: 'Set -XX:MaxMetaspaceSize to cap growth.',
+        },
+        heap: {
+          id: 'jvmMemory:heap',
+          title: 'Java Heap',
+          summary: 'GC-managed object allocation space.',
+        },
+      },
+    });
+    sendFromHost({ type: 'jvmSnapshot', snapshot: fullSnapshot });
+
+    const javaBody = byId.get('java-body')!;
+    expect(javaBody.collectText()).toContain('NON-HEAP (CLASS METADATA & JIT COMPILER)');
+
+    // Click directly on the Metaspace "?" tooltip badge inside the clickable Metaspace box
+    const triggers = javaBody.querySelectorAll('.jvm-help-trigger');
+    const metaTrigger = triggers.find((t) => t.textContent.includes('Metaspace'));
+    expect(metaTrigger).toBeDefined();
+    const metaBadge = metaTrigger!.querySelector('.jvm-help-badge');
+    expect(metaBadge).not.toBeNull();
+    metaBadge!.click();
+
+    // Background view MUST remain on Heap, GC & Native Memory (not jump to ClassLoaders & JIT)
+    expect(javaBody.collectText()).toContain('NON-HEAP (CLASS METADATA & JIT COMPILER)');
+    expect(javaBody.collectText()).not.toContain('JIT Compiler CodeCache (Compiler.codecache)');
+
+    // Tooltip popover is open and shows Metaspace explanation + close button
+    const pop = docBody.querySelector('#jvm-help-pop');
+    expect(pop).not.toBeNull();
+    expect(pop!.hidden).toBe(false);
+    expect(pop!.collectText()).toContain('Stores loaded class metadata in native memory.');
+
+    // Background Live Watch tick while tooltip is open must NOT clobber the view or detach tooltip
+    sendFromHost({
+      type: 'jvmSnapshot',
+      isWatch: true,
+      snapshot: { ...fullSnapshot, fetchedAt: '11:20:06' },
+    });
+    expect(pop!.hidden).toBe(false);
+
+    // Pressing Escape dismisses the pinned tooltip cleanly
+    dispatchDocEvent('keydown', { key: 'Escape', preventDefault() {} });
+    expect(pop!.hidden).toBe(true);
+
+    // Re-open via click, then dismiss via outside pointerdown
+    metaTrigger!.click();
+    expect(pop!.hidden).toBe(false);
+    dispatchDocEvent('pointerdown', { target: javaBody });
+    expect(pop!.hidden).toBe(true);
+
+    // Re-open via click, then dismiss via the explicit × close button
+    metaTrigger!.click();
+    expect(pop!.hidden).toBe(false);
+    const closeBtn = pop!.querySelector('.jvm-help-pop-close');
+    expect(closeBtn).not.toBeNull();
+    closeBtn!.click();
+    expect(pop!.hidden).toBe(true);
+
+    // Clicking the Metaspace card itself (outside the tooltip trigger) still navigates cleanly and keeps tooltip hidden
+    const memBoxes = javaBody.querySelectorAll('.jvm-mem-box');
+    const metaBox = memBoxes.find((b) => b.collectText().includes('Metaspace'));
+    expect(metaBox).toBeDefined();
+    metaBox!.click();
+    expect(javaBody.collectText()).toContain('JIT Compiler CodeCache (Compiler.codecache)');
+    expect(pop!.hidden).toBe(true);
   });
 });

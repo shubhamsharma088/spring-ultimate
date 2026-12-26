@@ -202,6 +202,8 @@ const vscode = acquireVsCodeApi();
     }
 
     function pauseAllTimers() {
+      if (typeof hideJvmHelpPop === 'function') hideJvmHelpPop();
+      if (typeof hideHoverCard === 'function') hideHoverCard();
       if (playTimer) { clearInterval(playTimer); playTimer = null; }
       if (simTimer) {
         clearInterval(simTimer);
@@ -477,6 +479,9 @@ const vscode = acquireVsCodeApi();
       if (isWatch && isInteractiveInputFocusedInside(containerEl)) {
         return;
       }
+      if (isWatch && jvmHelpPopEl && !jvmHelpPopEl.hidden) {
+        return;
+      }
       const scroller =
         containerEl && typeof containerEl.closest === 'function'
           ? containerEl.closest('.ws-reading-scroll') || containerEl
@@ -572,6 +577,7 @@ const vscode = acquireVsCodeApi();
 
     function selectSection(key, moveFocus = false, notifyHost = true) {
       if (typeof hideHoverCard === 'function') hideHoverCard();
+      if (typeof hideJvmHelpPop === 'function') hideJvmHelpPop();
       if (key !== 'arch' && playTimer) { clearInterval(playTimer); playTimer = null; }
       if (key !== 'concurrency' && simTimer) pauseAllTimers();
       activeSection = key;
@@ -1996,6 +2002,63 @@ const vscode = acquireVsCodeApi();
     let tooltipPrefs = { enabled: true, dismissedIds: [], dismissedCategories: [] };
     let jvmHelpPopEl = null;
     let jvmHelpHideTimer = null;
+    let jvmHelpAnchorEl = null;
+    let jvmHelpTopicId = null;
+    let jvmHelpPinned = false;
+    let jvmHelpGlobalsBound = false;
+
+    function isNodeInside(container, target) {
+      if (!container || !target) return false;
+      if (container === target) return true;
+      if (typeof container.contains === 'function') return container.contains(target);
+      let cur = target;
+      while (cur) {
+        if (cur === container) return true;
+        cur = cur.parentNode || null;
+      }
+      return false;
+    }
+
+    function isTooltipTriggerTarget(target) {
+      if (!target) return false;
+      if (typeof target.closest === 'function') {
+        if (target.closest('.jvm-help-trigger, .jvm-help-badge, #jvm-help-pop')) return true;
+      }
+      let cur = target;
+      while (cur) {
+        if (
+          cur.id === 'jvm-help-pop' ||
+          (cur.classList &&
+            (cur.classList.contains('jvm-help-trigger') || cur.classList.contains('jvm-help-badge')))
+        ) {
+          return true;
+        }
+        cur = cur.parentNode || null;
+      }
+      return false;
+    }
+
+    function hideJvmHelpPop() {
+      if (jvmHelpHideTimer) { clearTimeout(jvmHelpHideTimer); jvmHelpHideTimer = null; }
+      jvmHelpPinned = false;
+      jvmHelpAnchorEl = null;
+      jvmHelpTopicId = null;
+      if (jvmHelpPopEl) jvmHelpPopEl.hidden = true;
+    }
+
+    function toggleJvmHelpPop(anchorEl, topic) {
+      if (
+        jvmHelpPopEl &&
+        !jvmHelpPopEl.hidden &&
+        jvmHelpPinned &&
+        jvmHelpTopicId === topic.id &&
+        jvmHelpAnchorEl === anchorEl
+      ) {
+        hideJvmHelpPop();
+        return;
+      }
+      showJvmHelpPop(anchorEl, topic, true);
+    }
 
     function resolveThreadStateHelp(state) {
       if (!tooltipPrefs.enabled) return null;
@@ -2007,7 +2070,7 @@ const vscode = acquireVsCodeApi();
       return entry;
     }
 
-    function attachThreadStateTooltip(el, state, showBadge) {
+    function attachThreadStateTooltip(el, state, showBadge, clickToggles) {
       const topic = resolveThreadStateHelp(state);
       if (!topic) return false;
       el.classList.add('jvm-help-trigger');
@@ -2015,9 +2078,25 @@ const vscode = acquireVsCodeApi();
         const badge = document.createElement('span');
         badge.className = 'jvm-help-badge';
         badge.textContent = '?';
+        badge.title = 'Explain ' + topic.title;
+        badge.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+        badge.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          toggleJvmHelpPop(badge, topic);
+        });
         el.appendChild(badge);
+      } else if (clickToggles) {
+        el.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+        el.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          toggleJvmHelpPop(el, topic);
+        });
       }
-      el.addEventListener('mouseenter', () => showJvmHelpPop(el, topic));
+      el.addEventListener('mouseenter', () => {
+        if (!jvmHelpPinned) showJvmHelpPop(el, topic, false);
+      });
       el.addEventListener('mouseleave', () => scheduleHideJvmHelpPop());
       return true;
     }
@@ -2048,32 +2127,74 @@ const vscode = acquireVsCodeApi();
       jvmHelpPopEl.className = 'jvm-help-pop';
       jvmHelpPopEl.setAttribute('role', 'tooltip');
       jvmHelpPopEl.hidden = true;
+      jvmHelpPopEl.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      jvmHelpPopEl.addEventListener('click', (ev) => ev.stopPropagation());
       jvmHelpPopEl.addEventListener('mouseenter', () => {
         if (jvmHelpHideTimer) { clearTimeout(jvmHelpHideTimer); jvmHelpHideTimer = null; }
       });
       jvmHelpPopEl.addEventListener('mouseleave', () => scheduleHideJvmHelpPop());
       document.body.appendChild(jvmHelpPopEl);
+
+      if (!jvmHelpGlobalsBound) {
+        jvmHelpGlobalsBound = true;
+        document.addEventListener('pointerdown', (ev) => {
+          if (!jvmHelpPopEl || jvmHelpPopEl.hidden) return;
+          if (isNodeInside(jvmHelpPopEl, ev.target) || isNodeInside(jvmHelpAnchorEl, ev.target)) return;
+          hideJvmHelpPop();
+        }, true);
+        document.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Escape' && jvmHelpPopEl && !jvmHelpPopEl.hidden) {
+            ev.preventDefault();
+            hideJvmHelpPop();
+          }
+        });
+        document.addEventListener('scroll', (ev) => {
+          if (!jvmHelpPopEl || jvmHelpPopEl.hidden) return;
+          if (isNodeInside(jvmHelpPopEl, ev.target)) return;
+          hideJvmHelpPop();
+        }, true);
+        window.addEventListener('blur', () => hideJvmHelpPop());
+      }
       return jvmHelpPopEl;
     }
 
     function scheduleHideJvmHelpPop() {
+      if (jvmHelpPinned) return;
       if (jvmHelpHideTimer) clearTimeout(jvmHelpHideTimer);
       jvmHelpHideTimer = setTimeout(() => {
-        if (jvmHelpPopEl) jvmHelpPopEl.hidden = true;
+        if (!jvmHelpPinned) hideJvmHelpPop();
       }, 220);
     }
 
-    function showJvmHelpPop(anchorEl, topic) {
+    function showJvmHelpPop(anchorEl, topic, pin) {
+      if (!anchorEl || (typeof anchorEl.isConnected === 'boolean' && !anchorEl.isConnected)) return;
       if (jvmHelpHideTimer) { clearTimeout(jvmHelpHideTimer); jvmHelpHideTimer = null; }
       const pop = ensureJvmHelpPop();
+      jvmHelpAnchorEl = anchorEl;
+      jvmHelpTopicId = topic.id;
+      if (pin) jvmHelpPinned = true;
       pop.textContent = '';
 
+      const head = document.createElement('div');
+      head.className = 'jvm-help-pop-head';
       const titleEl = document.createElement('div');
       titleEl.className = 'jvm-help-pop-title';
       titleEl.textContent = topic.title;
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'jvm-help-pop-close';
+      closeBtn.setAttribute('aria-label', 'Close help tooltip');
+      closeBtn.title = 'Close (Esc)';
+      closeBtn.textContent = '×';
+      closeBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        hideJvmHelpPop();
+      });
+      head.append(titleEl, closeBtn);
+
       const sumEl = document.createElement('div');
       sumEl.textContent = topic.summary;
-      pop.append(titleEl, sumEl);
+      pop.append(head, sumEl);
 
       if (topic.tip) {
         const tipEl = document.createElement('div');
@@ -2091,8 +2212,9 @@ const vscode = acquireVsCodeApi();
 
       const foot = document.createElement('div');
       foot.className = 'jvm-help-pop-foot';
-      const hideBtn = mkPill('✓ I know this — hide', () => {
-        pop.hidden = true;
+      const hideBtn = mkPill('✓ I know this — hide', (ev) => {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        hideJvmHelpPop();
         if (!tooltipPrefs.dismissedIds.includes(topic.id)) {
           tooltipPrefs.dismissedIds = [...tooltipPrefs.dismissedIds, topic.id];
         }
@@ -2102,8 +2224,9 @@ const vscode = acquireVsCodeApi();
           renderThreadRadarInto(document.getElementById('live-radar-host'));
         }
       }, 'Disable this help tooltip individually');
-      const manageBtn = mkPill('Manage', () => {
-        pop.hidden = true;
+      const manageBtn = mkPill('Manage', (ev) => {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        hideJvmHelpPop();
         vscode.postMessage({ type: 'manageTooltips' });
       }, 'Re-enable hidden tooltips');
       foot.append(hideBtn, manageBtn);
@@ -2112,10 +2235,12 @@ const vscode = acquireVsCodeApi();
       pop.hidden = false;
       const rect = anchorEl.getBoundingClientRect();
       const popRect = pop.getBoundingClientRect();
-      const left = Math.min(window.innerWidth - popRect.width - 12, Math.max(8, rect.left));
-      const top = rect.bottom + popRect.height + 10 < window.innerHeight
-        ? rect.bottom + 6
-        : Math.max(8, rect.top - popRect.height - 6);
+      const popW = popRect.width > 0 ? popRect.width : 320;
+      const popH = popRect.height > 0 ? popRect.height : 160;
+      const left = Math.min(Math.max(8, window.innerWidth - popW - 12), Math.max(8, rect.left));
+      const top = rect.bottom + popH + 10 < window.innerHeight
+        ? Math.max(8, rect.bottom + 6)
+        : Math.max(8, Math.min(window.innerHeight - popH - 8, rect.top - popH - 6));
       pop.style.left = left + 'px';
       pop.style.top = top + 'px';
     }
@@ -2128,9 +2253,16 @@ const vscode = acquireVsCodeApi();
       badge.className = 'jvm-help-badge';
       badge.textContent = '?';
       el.appendChild(badge);
-      el.addEventListener('mouseenter', () => showJvmHelpPop(el, topic));
+      el.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      el.addEventListener('mouseenter', () => {
+        if (!jvmHelpPinned) showJvmHelpPop(el, topic, false);
+      });
       el.addEventListener('mouseleave', () => scheduleHideJvmHelpPop());
-      el.addEventListener('click', (ev) => { ev.stopPropagation(); showJvmHelpPop(el, topic); });
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+        toggleJvmHelpPop(el, topic);
+      });
       return true;
     }
 
@@ -2150,9 +2282,18 @@ const vscode = acquireVsCodeApi();
       const badge = document.createElement('span');
       badge.className = 'jvm-help-badge';
       badge.textContent = '?';
+      badge.title = 'Explain ' + topic.title;
       el.appendChild(badge);
-      el.addEventListener('mouseenter', () => showJvmHelpPop(el, topic));
+      el.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      el.addEventListener('mouseenter', () => {
+        if (!jvmHelpPinned) showJvmHelpPop(el, topic, false);
+      });
       el.addEventListener('mouseleave', () => scheduleHideJvmHelpPop());
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+        toggleJvmHelpPop(el, topic);
+      });
       return true;
     }
 
@@ -2328,9 +2469,17 @@ const vscode = acquireVsCodeApi();
         if (opts.onClick) {
           box.tabIndex = 0;
           box.setAttribute('role', 'button');
-          box.addEventListener('click', opts.onClick);
+          box.addEventListener('click', (ev) => {
+            if (isTooltipTriggerTarget(ev && ev.target)) return;
+            hideJvmHelpPop();
+            opts.onClick();
+          });
           box.addEventListener('keydown', (ev) => {
-            if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); opts.onClick(); }
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              hideJvmHelpPop();
+              opts.onClick();
+            }
           });
         }
         const top = document.createElement('div');
@@ -2480,7 +2629,11 @@ const vscode = acquireVsCodeApi();
           pct: metaPct,
           barColor: 'var(--purple)',
           accent: 'var(--purple)',
-          onClick: () => { subView.java = 'runtime'; renderJavaWorkspace(); },
+          onClick: () => {
+            subView.java = 'runtime';
+            renderJavaWorkspace();
+            vscode.postMessage({ type: 'sectionChanged', section: 'java', sub: 'runtime' });
+          },
         })
       );
 
@@ -2496,7 +2649,11 @@ const vscode = acquireVsCodeApi();
           pct: ccsPct,
           barColor: 'var(--purple)',
           accent: 'var(--purple)',
-          onClick: () => { subView.java = 'runtime'; renderJavaWorkspace(); },
+          onClick: () => {
+            subView.java = 'runtime';
+            renderJavaWorkspace();
+            vscode.postMessage({ type: 'sectionChanged', section: 'java', sub: 'runtime' });
+          },
         })
       );
 
@@ -2515,7 +2672,11 @@ const vscode = acquireVsCodeApi();
           pct: ccPct,
           barColor: 'var(--cyan)',
           accent: 'var(--cyan)',
-          onClick: () => { subView.java = 'runtime'; renderJavaWorkspace(); },
+          onClick: () => {
+            subView.java = 'runtime';
+            renderJavaWorkspace();
+            vscode.postMessage({ type: 'sectionChanged', section: 'java', sub: 'runtime' });
+          },
         })
       );
 
@@ -3493,17 +3654,25 @@ const vscode = acquireVsCodeApi();
         }
         clHost.appendChild(
           mkResponsiveTable('JVM ClassLoader stats', ['ClassLoader', 'Loaded Classes', 'Chunk Memory', 'Block Memory'], (tbody, headers) => {
-            for (const c of rows) {
+            rows.slice(0, 200).forEach((c, idx) => {
               const tr = document.createElement('tr');
+              if (idx >= 12) tr.className = 'defer-row';
               const c1 = document.createElement('td'); c1.dataset.label = headers[0]; c1.className = 'mono'; c1.textContent = c.classLoader;
               const c2 = document.createElement('td'); c2.dataset.label = headers[1]; c2.style.fontWeight = '600'; c2.textContent = c.classes.toLocaleString();
               const c3 = document.createElement('td'); c3.dataset.label = headers[2]; c3.textContent = formatKb(c.chunkKb);
               const c4 = document.createElement('td'); c4.dataset.label = headers[3]; c4.textContent = formatKb(c.blockKb);
               tr.append(c1, c2, c3, c4);
               tbody.appendChild(tr);
-            }
+            });
           })
         );
+        if (rows.length > 200) {
+          const capNote = document.createElement('div');
+          capNote.className = 'muted';
+          capNote.style.marginTop = '6px';
+          capNote.textContent = 'Showing top 200 of ' + rows.length + ' ClassLoaders — refine the filter above to narrow results.';
+          clHost.appendChild(capNote);
+        }
       };
       clSearch.addEventListener('input', () => { jvmClSearch = clSearch.value; drawCl(); });
       drawCl();
@@ -5897,10 +6066,11 @@ const vscode = acquireVsCodeApi();
         seg.style.width = ((cnt / totalT) * 100) + '%';
         seg.style.cursor = 'pointer';
         seg.addEventListener('click', () => {
+          hideJvmHelpPop();
           threadStateFilter = threadStateFilter === lbl ? 'ALL' : lbl;
           renderThreadRadarInto(host);
         });
-        if (!attachThreadStateTooltip(seg, lbl, false)) {
+        if (!attachThreadStateTooltip(seg, lbl, false, false)) {
           seg.title = lbl + ': ' + cnt + ' (' + Math.round((cnt / totalT) * 100) + '%)';
         }
         distBar.appendChild(seg);
@@ -5921,9 +6091,11 @@ const vscode = acquireVsCodeApi();
         if (col) b.style.color = col;
         b.textContent = lbl;
         if (key !== 'ALL') {
-          attachThreadStateTooltip(b, key, true);
+          attachThreadStateTooltip(b, key, true, false);
         }
-        b.addEventListener('click', () => {
+        b.addEventListener('click', (ev) => {
+          if (ev && ev.target && ev.target.classList && ev.target.classList.contains('jvm-help-badge')) return;
+          hideJvmHelpPop();
           threadStateFilter = threadStateFilter === key ? 'ALL' : key;
           renderThreadRadarInto(host);
         });
@@ -6089,7 +6261,7 @@ const vscode = acquireVsCodeApi();
               const c2 = document.createElement('td'); c2.dataset.label = headers[1];
               const stCol = th.state === 'RUNNABLE' ? 'var(--green)' : th.state === 'BLOCKED' ? 'var(--red)' : th.state === 'TIMED_WAITING' ? 'var(--orange)' : 'var(--blue)';
               const stBadge = mkBadge(th.state, stCol);
-              attachThreadStateTooltip(stBadge, th.state, false);
+              attachThreadStateTooltip(stBadge, th.state, false, true);
               c2.appendChild(stBadge);
               if (th.activityLabel) {
                 const actSpan = document.createElement('div');
