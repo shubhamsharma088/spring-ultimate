@@ -25,7 +25,7 @@ jobs:
       - run: npm audit --audit-level=high
       - run: npm run package
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: spring-ultimate-vsix
           path: '*.vsix'
