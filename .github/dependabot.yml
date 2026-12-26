@@ -5,9 +5,20 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # Keep @types/node aligned with the Node 22 target (.nvmrc & CI)
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # Defer TypeScript 7 until typescript-eslint supports it
+      - dependency-name: "typescript"
+        versions: [">=7.0.0"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns:
+          - "*"

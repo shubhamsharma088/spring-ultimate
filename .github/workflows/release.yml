@@ -33,7 +33,11 @@ jobs:
           generate_release_notes: true
 
       - name: Publish to VS Code Marketplace (if VSCE_PAT is configured)
-        if: ${{ secrets.VSCE_PAT != '' }}
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: npx @vscode/vsce publish --no-dependencies -p "$VSCE_PAT"
+        run: |
+          if [ -n "$VSCE_PAT" ]; then
+            npx @vscode/vsce publish --no-dependencies -p "$VSCE_PAT"
+          else
+            echo "VSCE_PAT secret is not configured; skipping Marketplace publish."
+          fi
