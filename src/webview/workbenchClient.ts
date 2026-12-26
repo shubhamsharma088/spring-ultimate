@@ -1608,13 +1608,13 @@ const vscode = acquireVsCodeApi();
             label: sv.name,
             onClick: () => vscode.postMessage({ type: 'jump', uri: sv.uri, line: sv.line, col: sv.col }),
           })));
-          addLayer('Infra & Sidecars (User)', 'var(--orange)', '@Configuration, @Bean & Docker.', [
+          addLayer('Infra & Sidecars (User)', 'var(--orange)', '@Configuration, @Bean & OCI Containers.', [
             ...vizState.layers.infra.map((b) => ({
               label: '@' + b.stereotype + ' ' + b.name,
               onClick: () => vscode.postMessage({ type: 'jump', uri: b.uri, line: b.line, col: b.col }),
             })),
             ...s.dockerServices.map((ds) => ({
-              label: 'Docker: ' + ds.name + (ds.ports.length ? ' :' + ds.ports[0] : ''),
+              label: 'Container: ' + ds.name + (ds.ports.length ? ' :' + ds.ports[0] : ''),
               title: 'Open Live Logs Dock',
               onClick: () => openLogsDock(),
             })),
@@ -3038,7 +3038,7 @@ const vscode = acquireVsCodeApi();
           if ((j.flags || []).length === 0) {
             em.textContent =
               j.source === 'actuator'
-                ? 'Connected via Spring Actuator only (no local jcmd PID attached — e.g. Docker/remote JVM). VM.flags requires local jcmd attach.'
+                ? 'Connected via Spring Actuator only (no local jcmd PID attached — e.g. OCI container/remote JVM). VM.flags requires local jcmd attach.'
                 : 'No active JVM flags were returned by jcmd VM.flags (ensure jcmd is accessible for PID ' + (j.pid || '?') + ' and click Refresh or run VM.flags -all).';
             flagHost.appendChild(em);
             if (j.pid) {
@@ -4367,7 +4367,7 @@ const vscode = acquireVsCodeApi();
               const td3 = document.createElement('td'); td3.dataset.label = headers[2]; td3.className = 'muted mono';
               const bits = [];
               if (s.mockBeans.length) bits.push('mocks:' + s.mockBeans.join(','));
-              if (s.containers.length) bits.push('🐳' + s.containers.join(','));
+              if (s.containers.length) bits.push('OCI:' + s.containers.join(','));
               if (s.profiles.length) bits.push('profiles:' + s.profiles.join(','));
               td3.textContent = bits.join(' | ') || 'clean context';
               const td4 = document.createElement('td'); td4.dataset.label = headers[3];
@@ -4677,7 +4677,7 @@ const vscode = acquireVsCodeApi();
           }
           if (item.matchedDocker && item.matchedDocker.length) {
             for (const d of item.matchedDocker) {
-              liveStrip.appendChild(mkBadge('🐳 ' + d.name + (d.ports && d.ports.length ? ' :' + d.ports[0] : ''), 'var(--orange)'));
+              liveStrip.appendChild(mkBadge('OCI: ' + d.name + (d.ports && d.ports.length ? ' :' + d.ports[0] : ''), 'var(--orange)'));
             }
           }
           if (liveStrip.childElementCount > 0) card.appendChild(liveStrip);
@@ -7066,7 +7066,7 @@ const vscode = acquireVsCodeApi();
           lines.push('Services (' + vizState.layers.services.length + '): ' + vizState.layers.services.map((x) => x.name).join(', '));
           lines.push('Infra (' + vizState.layers.infra.length + '): ' + vizState.layers.infra.map((x) => '@' + x.stereotype + ' ' + x.name).join(', '));
           if (s.dockerServices && s.dockerServices.length) {
-            lines.push('Docker Sidecars: ' + s.dockerServices.map((d) => d.name + (d.ports.length ? ':' + d.ports[0] : '')).join(', '));
+            lines.push('OCI Container Sidecars: ' + s.dockerServices.map((d) => d.name + (d.ports.length ? ':' + d.ports[0] : '')).join(', '));
           }
         }
         if (appMapBeanOrigin !== 'user' && vizState.autoBeans && vizState.autoBeans.length) {
@@ -7568,10 +7568,10 @@ const vscode = acquireVsCodeApi();
         if (lokiBtn) lokiBtn.hidden = !msg.hasLoki;
         if (msg.composeServices && msg.composeServices.length > 0) {
           logDockerSelectEl.hidden = false; logDockerSelectEl.textContent = '';
-          const ph = document.createElement('option'); ph.value = ''; ph.textContent = 'Docker Service Logs...';
+          const ph = document.createElement('option'); ph.value = ''; ph.textContent = 'OCI Container Logs...';
           logDockerSelectEl.appendChild(ph);
           for (const s of msg.composeServices) {
-            const opt = document.createElement('option'); opt.value = s.file + '||' + s.name; opt.textContent = 'Docker: ' + s.name;
+            const opt = document.createElement('option'); opt.value = s.file + '||' + s.name; opt.textContent = 'Container: ' + s.name;
             logDockerSelectEl.appendChild(opt);
           }
         }

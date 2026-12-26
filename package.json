@@ -35,7 +35,11 @@
     "actuator",
     "resilience4j",
     "http-client",
-    "docker-compose",
+    "oci-containers",
+    "podman",
+    "containerd",
+    "compose",
+    "cncf",
     "mcp",
     "intellij"
   ],
@@ -71,9 +75,23 @@
           "title": "Spring Ultimate",
           "icon": "media/spring-ultimate-icon.svg"
         }
+      ],
+      "panel": [
+        {
+          "id": "spring-ultimate-panel",
+          "title": "Spring Ultimate",
+          "icon": "media/spring-ultimate-icon.svg"
+        }
       ]
     },
     "views": {
+      "spring-ultimate-panel": [
+        {
+          "type": "webview",
+          "id": "springUltimate.workbenchView",
+          "name": "Spring Ultimate"
+        }
+      ],
       "spring-ultimate": [
         {
           "id": "springUltimate.endpoints",
@@ -89,7 +107,7 @@
         },
         {
           "id": "springUltimate.services",
-          "name": "Services & Docker",
+          "name": "Services & OCI Containers",
           "contextualTitle": "Services",
           "icon": "media/tab-logs.svg"
         },
@@ -116,367 +134,490 @@
     "commands": [
       {
         "command": "springUltimate.openWorkbench",
-        "title": "Spring Ultimate: Open Unified Workbench",
+        "title": "Open Unified Workbench",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(layout)"
       },
       {
         "command": "springUltimate.openJavaPanel",
-        "title": "Spring Ultimate: Open Live JVM Inspector Panel",
+        "title": "Open Live JVM Inspector Panel",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(vm-running)"
       },
       {
+        "command": "springUltimate.openJcmdConsole",
+        "title": "Open Live jcmd Diagnostic Console",
+        "category": "spcli • Spring Ultimate",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "springUltimate.openJvmMemory",
+        "title": "Open JVM Heap, GC & Native Memory",
+        "category": "spcli • Spring Ultimate",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "springUltimate.openJvmFlags",
+        "title": "Open JVM Flags & System Properties",
+        "category": "spcli • Spring Ultimate",
+        "icon": "$(settings)"
+      },
+      {
+        "command": "springUltimate.captureClassHistogram",
+        "title": "Capture Live Class Histogram (GC.class_histogram)",
+        "category": "spcli • Spring Ultimate",
+        "icon": "$(graph)"
+      },
+      {
+        "command": "springUltimate.openActuatorDashboard",
+        "title": "Open Live Actuator, Health & Resilience4j Dashboard",
+        "category": "spcli • Spring Ultimate",
+        "icon": "$(heart)"
+      },
+      {
+        "command": "springUltimate.openRequestLifecycle",
+        "title": "Open Request Lifecycle & Middleware Pipeline",
+        "category": "spcli • Spring Ultimate",
+        "icon": "$(git-commit)"
+      },
+      {
+        "command": "springUltimate.popOutWorkbench",
+        "title": "Pop Out Workbench to Floating Window",
+        "category": "spcli • Spring Ultimate",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "springUltimate.enableLiveLogTap",
+        "title": "Attach Live JVM Log Tap (No Loki Required)",
+        "category": "spcli • Spring Ultimate",
+        "icon": "$(radio-tower)"
+      },
+      {
+        "command": "springUltimate.restartInAttachedTerminal",
+        "title": "Restart Spring Boot App in Auto-Attached Terminal",
+        "category": "spcli • Spring Ultimate",
+        "icon": "$(debug-restart)"
+      },
+      {
         "command": "springUltimate.showEnhancedStructure",
-        "title": "Spring Ultimate: Show Enhanced Java/Kotlin File Structure",
+        "title": "Show Enhanced Java/Kotlin File Structure",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(list-tree)"
       },
       {
         "command": "springUltimate.manageTooltips",
-        "title": "Spring Ultimate: Manage Help Tooltips (JVM Flags & Keywords)",
+        "title": "Manage Help Tooltips (JVM Flags & Keywords)",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(lightbulb)"
       },
       {
         "command": "springUltimate.openHttpRunner",
-        "title": "Spring Ultimate: Open HTTP Workbench",
+        "title": "Open HTTP Workbench",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(play)"
       },
       {
         "command": "springUltimate.openBurstRunner",
-        "title": "Spring Ultimate: Open Burst / Chaos Tester",
+        "title": "Open Burst / Chaos Tester",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(zap)"
       },
       {
         "command": "springUltimate.openSseRunner",
-        "title": "Spring Ultimate: Open SSE Stream Viewer",
+        "title": "Open SSE Stream Viewer",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(radio-tower)"
       },
       {
         "command": "springUltimate.copyCurl",
-        "title": "Spring Ultimate: Copy as cURL",
+        "title": "Copy as cURL",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(copy)"
       },
       {
         "command": "springUltimate.exportOpenApi",
-        "title": "Spring Ultimate: Export OpenAPI 3.1 YAML",
+        "title": "Export OpenAPI 3.1 YAML",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(file-code)"
       },
       {
         "command": "springUltimate.exportHttpCollection",
-        "title": "Spring Ultimate: Export .http Request Collection",
+        "title": "Export .http Request Collection",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(globe)"
       },
       {
         "command": "springUltimate.showProfileDiff",
-        "title": "Spring Ultimate: Compare Spring Profiles & Detect Hardcoded Secrets",
+        "title": "Compare Spring Profiles & Detect Hardcoded Secrets",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(diff)"
       },
       {
         "command": "springUltimate.showStartupBreakdown",
-        "title": "Spring Ultimate: Inspect Spring Boot Startup Bottlenecks (/actuator/startup)",
+        "title": "Inspect Spring Boot Startup Bottlenecks (/actuator/startup)",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(flame)"
       },
       {
         "command": "springUltimate.refreshIndex",
-        "title": "Spring Ultimate: Refresh Workspace Index",
+        "title": "Refresh Workspace Index",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(refresh)"
       },
       {
         "command": "springUltimate.refreshActuator",
-        "title": "Spring Ultimate: Refresh Actuator",
+        "title": "Refresh Actuator",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(refresh)"
       },
       {
         "command": "springUltimate.toggleActuatorAutoRefresh",
-        "title": "Spring Ultimate: Toggle Actuator Auto-Refresh",
+        "title": "Toggle Actuator Auto-Refresh",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(sync)"
       },
       {
         "command": "springUltimate.setBaseUrl",
-        "title": "Spring Ultimate: Set Base URL",
+        "title": "Set Base URL",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(globe)"
       },
       {
         "command": "springUltimate.setActuatorAuth",
-        "title": "Spring Ultimate: Set Actuator Auth Header (Bearer / Basic)",
+        "title": "Set Actuator Auth Header (Bearer / Basic)",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(lock)"
       },
       {
         "command": "springUltimate.switchProfile",
-        "title": "Spring Ultimate: Switch Active Spring Profile",
+        "title": "Switch Active Spring Profile",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(layers)"
       },
       {
         "command": "springUltimate.configureFeatures",
-        "title": "Spring Ultimate: Configure Feature Flags (Auto-Detect / Enable / Disable)",
+        "title": "Configure Feature Flags (Auto-Detect / Enable / Disable)",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(settings-gear)"
       },
       {
         "command": "springUltimate.evictActuatorCache",
-        "title": "Spring Ultimate: Evict Live Spring Cache",
+        "title": "Evict Live Spring Cache",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(trash)"
       },
       {
         "command": "springUltimate.openGraphQlRunner",
-        "title": "Spring Ultimate: Open GraphQL Runner",
+        "title": "Open GraphQL Runner",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(play)"
       },
       {
         "command": "springUltimate.runTest",
-        "title": "Spring Ultimate: Run Spring Test",
+        "title": "Run Spring Test",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(play)"
       },
       {
         "command": "springUltimate.setLiveLogLevel",
-        "title": "Spring Ultimate: Set Live Log Level (Actuator)",
+        "title": "Set Live Log Level (Actuator)",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(output)"
       },
       {
         "command": "springUltimate.captureThreadDump",
-        "title": "Spring Ultimate: Capture Live Thread Dump",
+        "title": "Capture Live Thread Dump",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(debug-stackframe)"
       },
       {
         "command": "springUltimate.inspectActuatorJson",
-        "title": "Spring Ultimate: Inspect Actuator Payload",
+        "title": "Inspect Actuator Payload",
         "icon": "$(json)"
       },
       {
         "command": "springUltimate.openBeanGraph",
-        "title": "Spring Ultimate: Show Bean Dependency Graph",
+        "title": "Show Bean Dependency Graph",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(type-hierarchy)"
       },
       {
         "command": "springUltimate.popOutBeanGraph",
-        "title": "Spring Ultimate: Pop Out Bean Dependency Graph to New Window",
+        "title": "Pop Out Bean Dependency Graph to New Window",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(empty-window)"
       },
       {
         "command": "springUltimate.navigateInterBean",
-        "title": "Spring Ultimate: Navigate Inter-Bean Dependencies (Incoming / Outgoing)",
+        "title": "Navigate Inter-Bean Dependencies (Incoming / Outgoing)",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(arrow-swap)"
       },
       {
         "command": "springUltimate.gutterAction",
-        "title": "Spring Ultimate: Jump / Run Spring Item at Line",
+        "title": "Jump / Run Spring Item at Line",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(play)"
       },
       {
         "command": "springUltimate.showBeanConsumers",
-        "title": "Spring Ultimate: Show Beans Injecting This Bean",
+        "title": "Show Beans Injecting This Bean",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(arrow-left)"
       },
       {
         "command": "springUltimate.showBeanDependencies",
-        "title": "Spring Ultimate: Show Injected Dependencies of This Bean",
+        "title": "Show Injected Dependencies of This Bean",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(arrow-right)"
       },
       {
         "command": "springUltimate.showPropertyUsages",
-        "title": "Spring Ultimate: Show Property Usages",
+        "title": "Show Property Usages",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(references)"
       },
       {
         "command": "springUltimate.openLogExplorer",
-        "title": "Spring Ultimate: Open Spring Log Explorer",
+        "title": "Open Spring Log Explorer",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(output)"
       },
       {
         "command": "springUltimate.openStackDetective",
-        "title": "Spring Ultimate: Open Stack Trace Detective",
+        "title": "Open Stack Trace Detective",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(bug)"
       },
       {
         "command": "springUltimate.openDependenciesExplorer",
-        "title": "Spring Ultimate: Open Java & Spring Dependencies & Connectors Explorer",
+        "title": "Open Java & Spring Dependencies & Connectors Explorer",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(package)"
       },
       {
         "command": "springUltimate.openVisualizer",
-        "title": "Spring Ultimate: Open Spring Boot Visualizer",
+        "title": "Open Spring Boot Visualizer",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(book)"
       },
       {
         "command": "springUltimate.openMagicVisualizer",
-        "title": "Spring Ultimate: Open Spring Magic (Profiles, Security & JPA)",
+        "title": "Open Spring Magic (Profiles, Security & JPA)",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(sparkle)"
       },
       {
         "command": "springUltimate.openConcurrencyVisualizer",
-        "title": "Spring Ultimate: Open Concurrency & Virtual Threads Visualizer",
+        "title": "Open Concurrency & Virtual Threads Visualizer",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(pulse)"
       },
       {
         "command": "springUltimate.openMemoryVisualizer",
-        "title": "Spring Ultimate: Open JVM Memory & GC Pulse",
+        "title": "Open JVM Memory & GC Pulse",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(dashboard)"
       },
       {
         "command": "springUltimate.runSpringApp",
-        "title": "Spring Ultimate: Start / Attach Spring Boot App",
+        "title": "Start / Attach Spring Boot App",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(play)"
       },
       {
         "command": "springUltimate.stopSpringApp",
-        "title": "Spring Ultimate: Stop Spring Boot App",
+        "title": "Stop Spring Boot App",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(debug-stop)"
       },
       {
         "command": "springUltimate.attachRunningApp",
-        "title": "Spring Ultimate: Attach to Running Spring App / Logs",
+        "title": "Attach to Running Spring App / Logs",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(plug)"
       },
       {
         "command": "springUltimate.focusSpringTerminal",
-        "title": "Spring Ultimate: Focus Attached Spring Terminal",
+        "title": "Focus Attached Spring Terminal",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(terminal)"
       },
       {
         "command": "springUltimate.composeUp",
-        "title": "Spring Ultimate: Docker Compose Up",
+        "title": "OCI Compose Up",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(play)"
       },
       {
         "command": "springUltimate.composeDown",
-        "title": "Spring Ultimate: Docker Compose Down",
+        "title": "OCI Compose Down",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(debug-stop)"
       },
       {
         "command": "springUltimate.composeServiceStart",
-        "title": "Spring Ultimate: Start Compose Service",
+        "title": "Start OCI Container Service",
         "icon": "$(play)"
       },
       {
         "command": "springUltimate.composeServiceStop",
-        "title": "Spring Ultimate: Stop Compose Service",
+        "title": "Stop OCI Container Service",
         "icon": "$(debug-stop)"
       },
       {
         "command": "springUltimate.composeServiceLogs",
-        "title": "Spring Ultimate: Tail Service Logs",
+        "title": "Tail OCI Container Logs",
         "icon": "$(terminal)"
       },
       {
         "command": "springUltimate.openExternalUrl",
-        "title": "Spring Ultimate: Open Service URL",
+        "title": "Open Service URL",
         "icon": "$(link-external)"
       },
       {
         "command": "springUltimate.copyMcpConfig",
-        "title": "Spring Ultimate: Setup / Copy MCP Server Config",
+        "title": "Setup / Copy MCP Server Config",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(plug)"
       },
       {
         "command": "springUltimate.goToEndpoint",
-        "title": "Spring Ultimate: Go to Endpoint...",
+        "title": "Go to Endpoint...",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(globe)"
       },
       {
         "command": "springUltimate.goToBean",
-        "title": "Spring Ultimate: Go to Spring Bean...",
+        "title": "Go to Spring Bean...",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(symbol-interface)"
       },
       {
         "command": "springUltimate.goToProperty",
-        "title": "Spring Ultimate: Go to Spring Property...",
+        "title": "Go to Spring Property...",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(symbol-property)"
       },
       {
         "command": "springUltimate.jumpToLocation",
-        "title": "Spring Ultimate: Jump to Source Location",
+        "title": "Jump to Source Location",
         "icon": "$(go-to-file)"
       },
       {
         "command": "springUltimate.openBeanClass",
-        "title": "Spring Ultimate: Open Bean Class Definition",
+        "title": "Open Bean Class Definition",
         "icon": "$(symbol-class)"
       },
       {
         "command": "springUltimate.addMissingProperty",
-        "title": "Spring Ultimate: Add Missing Property to Config",
+        "title": "Add Missing Property to Config",
         "icon": "$(add)"
       },
       {
         "command": "springUltimate.searchBeans",
-        "title": "Spring Ultimate: Search Spring Beans Tree",
+        "title": "Search Spring Beans Tree",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(search)"
       },
       {
         "command": "springUltimate.filterBeanMode",
-        "title": "Spring Ultimate: Filter Beans (All / User-Created / Auto-Created)",
+        "title": "Filter Beans (All / User-Created / Auto-Created)",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(filter)"
       },
       {
         "command": "springUltimate.clearBeanFilter",
-        "title": "Spring Ultimate: Clear Bean Tree Filter",
+        "title": "Clear Bean Tree Filter",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(clear-all)"
       },
       {
         "command": "springUltimate.searchProperties",
-        "title": "Spring Ultimate: Search Spring Properties Tree",
+        "title": "Search Spring Properties Tree",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(search)"
       },
       {
         "command": "springUltimate.filterPropertyMode",
-        "title": "Spring Ultimate: Filter Properties (Supplied / Defaults)",
+        "title": "Filter Properties (Supplied / Defaults)",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(filter)"
       },
       {
         "command": "springUltimate.clearPropertyFilter",
-        "title": "Spring Ultimate: Clear Property Tree Filter",
+        "title": "Clear Property Tree Filter",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(clear-all)"
       },
       {
         "command": "springUltimate.showLogs",
-        "title": "Spring Ultimate: Show Extension Logs",
+        "title": "Show Extension Logs",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(output)"
       },
       {
         "command": "springUltimate.copyDiagnostics",
-        "title": "Spring Ultimate: Copy Extension Diagnostics",
+        "title": "Copy Extension Diagnostics",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(bug)"
       },
       {
+        "command": "springUltimate.cleanupStaleData",
+        "title": "Clean Up Stale Temp Files & Caches",
+        "category": "spcli • Spring Ultimate",
+        "icon": "$(trash)"
+      },
+      {
         "command": "springUltimate.copyProperties",
-        "title": "Spring Ultimate: Copy Shown Spring Properties",
+        "title": "Copy Shown Spring Properties",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(copy)"
       },
       {
         "command": "springUltimate.overrideDefaultProperty",
-        "title": "Spring Ultimate: Override Spring Default Property in Config",
+        "title": "Override Spring Default Property in Config",
         "icon": "$(edit)"
       },
       {
         "command": "springUltimate.locks.toggleStatic",
-        "title": "Spring Ultimate: Toggle Static Synchronized Lock Visualization",
+        "title": "Toggle Static Synchronized Lock Visualization",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(lock)"
       },
       {
         "command": "springUltimate.locks.toggleRuntime",
-        "title": "Spring Ultimate: Toggle Runtime Monitor Lock Correlation",
+        "title": "Toggle Runtime Monitor Lock Correlation",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(zap)"
       },
       {
         "command": "springUltimate.locks.importJstack",
-        "title": "Spring Ultimate: Import jstack / Thread.print Dump for Lock Overlay",
+        "title": "Import jstack / Thread.print Dump for Lock Overlay",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(file-text)"
       },
       {
         "command": "springUltimate.locks.importJfr",
-        "title": "Spring Ultimate: Import JFR Recording or JSON for Lock Overlay",
+        "title": "Import JFR Recording or JSON for Lock Overlay",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(flame)"
       },
       {
         "command": "springUltimate.locks.clearRuntime",
-        "title": "Spring Ultimate: Clear Runtime Lock Observations",
+        "title": "Clear Runtime Lock Observations",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(clear-all)"
       },
       {
         "command": "springUltimate.openInterviewPrep",
-        "title": "Spring Ultimate: Open Java & Spring Interview Lab (Deep-Dive)",
+        "title": "Open Java & Spring Interview Lab (Deep-Dive)",
+        "category": "spcli • Spring Ultimate",
         "icon": "$(mortar-board)"
       },
       {
         "command": "springUltimate.locks.inspectSite",
-        "title": "Spring Ultimate: Inspect Monitor Lock Site",
+        "title": "Inspect Monitor Lock Site",
         "icon": "$(lock)"
       },
       {
@@ -563,18 +704,6 @@
           "when": "false"
         },
         {
-          "command": "springUltimate.showBeanConsumers",
-          "when": "false"
-        },
-        {
-          "command": "springUltimate.showBeanDependencies",
-          "when": "false"
-        },
-        {
-          "command": "springUltimate.showPropertyUsages",
-          "when": "false"
-        },
-        {
           "command": "springUltimate.inspectActuatorJson",
           "when": "false"
         },
@@ -592,14 +721,6 @@
         },
         {
           "command": "springUltimate.composeServiceLogs",
-          "when": "false"
-        },
-        {
-          "command": "springUltimate.runTest",
-          "when": "false"
-        },
-        {
-          "command": "springUltimate.openGraphQlRunner",
           "when": "false"
         },
         {
@@ -1109,12 +1230,13 @@
         "springUltimate.workbenchOpenMode": {
           "type": "string",
           "enum": [
+            "panel",
             "active",
             "newWindow",
             "beside"
           ],
-          "default": "active",
-          "description": "Where the Spring Ultimate Workbench & Visualizer opens: 'active' (full width in active editor group, recommended for readability), 'newWindow' (dedicated floating window), or 'beside' (split side-by-side)."
+          "default": "panel",
+          "description": "Where the Spring Ultimate Workbench & Visualizer opens: 'panel' (bottom panel alongside Terminal, Output & Problems — default), 'active' (editor tab in active group), 'newWindow' (dedicated floating window), or 'beside' (split editor tab)."
         },
         "springUltimate.index.exclude": {
           "type": "array",

@@ -7,7 +7,7 @@
       ],
       "title": "Maximum Java Heap Size (-Xmx / MaxHeapSize)",
       "summary": "Caps the maximum memory the JVM can allocate for the Java object heap.",
-      "tip": "In containers (Docker/K8s), prefer -XX:MaxRAMPercentage=75.0 over hardcoded -Xmx so heap scales with container limits.",
+      "tip": "In OCI containers (Kubernetes / Podman / containerd / Docker), prefer -XX:MaxRAMPercentage=75.0 over hardcoded -Xmx so heap scales with cgroup container limits.",
       "pitfall": "Leave 25–30% of container RAM outside the heap for Metaspace, thread stacks, JIT CodeCache, and direct NIO buffers to avoid Linux OOMKill (exit 137).",
       "example": "-Xmx1g  or  -XX:MaxRAMPercentage=75.0"
     },
@@ -166,7 +166,7 @@
     {
       "token": "UseContainerSupport",
       "title": "Container Cgroup Awareness (-XX:+UseContainerSupport)",
-      "summary": "Makes the JVM read Docker/Kubernetes CPU and memory cgroup limits instead of host specs (enabled by default)."
+      "summary": "Makes the JVM read OCI container / Kubernetes CPU and memory cgroup limits instead of host specs (enabled by default)."
     },
     {
       "token": "ActiveProcessorCount",

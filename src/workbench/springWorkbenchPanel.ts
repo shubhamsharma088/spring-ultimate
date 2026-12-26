@@ -59,11 +59,20 @@ import { TooltipDismissStore } from '../navigation/jvmHelpTooltipProvider';
 import { logger } from '../utils/logger';
 import { confirmMutatingAction, confirmTargetUrlIfRemote } from '../utils/vscodeSecurity';
 
+export const WORKBENCH_VIEW_ID = 'springUltimate.workbenchView';
+
+type WorkbenchHost =
+  | { kind: 'panel'; view: vscode.WebviewView }
+  | { kind: 'editor'; panel: vscode.WebviewPanel };
+
 export class SpringWorkbenchPanel {
-  private static currentPanel: SpringWorkbenchPanel | undefined;
+  private static viewInstance: SpringWorkbenchPanel | undefined;
+  private static editorInstance: SpringWorkbenchPanel | undefined;
+  private static pendingViewRoute: WorkbenchRoute | undefined;
+  private static pendingViewActions: Array<(inst: SpringWorkbenchPanel) => void | Promise<void>> = [];
   private static runtimeManager: SpringRuntimeSessionManager | undefined;
   private static tooltipStore: TooltipDismissStore | undefined;
-  private readonly panel: vscode.WebviewPanel;
+  private readonly host: WorkbenchHost;
   private readonly disposables: vscode.Disposable[] = [];
 
   private activeSection: WorkbenchSection = 'arch';
@@ -74,11 +83,16 @@ export class SpringWorkbenchPanel {
   private pendingActuatorInspect:
     | { title: string; data: unknown; filePath: string; capturedAt: string }
     | undefined;
+  private readonly pendingReadyActions: Array<() => void | Promise<void>> = [];
   private webviewReady = false;
   private dirty = false;
 
   // HTTP / SSE state
   private sseAbort: AbortController | undefined;
+
+  private get panel(): { readonly webview: vscode.Webview; readonly visible: boolean } {
+    return this.host.kind === 'panel' ? this.host.view : this.host.panel;
+  }
 
   public static setRuntimeManager(runtime: SpringRuntimeSessionManager): void {
     SpringWorkbenchPanel.runtimeManager = runtime;
@@ -88,28 +102,73 @@ export class SpringWorkbenchPanel {
     SpringWorkbenchPanel.tooltipStore = store;
   }
 
-  private static getOpenMode(): 'active' | 'beside' | 'newWindow' {
-    const raw = vscode.workspace
-      .getConfiguration('springUltimate')
-      .get<string>('workbenchOpenMode', 'active');
-    if (raw === 'beside' || raw === 'newWindow') return raw;
-    return 'active';
+  public static registerViewProvider(
+    context: vscode.ExtensionContext,
+    index: SpringIndex
+  ): vscode.Disposable {
+    const provider: vscode.WebviewViewProvider = {
+      resolveWebviewView(webviewView: vscode.WebviewView): void {
+        webviewView.webview.options = {
+          enableScripts: true,
+          localResourceRoots: [context.extensionUri],
+        };
+        const initialRoute = SpringWorkbenchPanel.pendingViewRoute ?? {
+          section: 'arch',
+          sub: 'graph',
+        };
+        SpringWorkbenchPanel.pendingViewRoute = undefined;
+        if (SpringWorkbenchPanel.viewInstance) {
+          SpringWorkbenchPanel.viewInstance.dispose();
+        }
+        const inst = new SpringWorkbenchPanel(
+          { kind: 'panel', view: webviewView },
+          context,
+          index,
+          initialRoute
+        );
+        SpringWorkbenchPanel.viewInstance = inst;
+        const queued = SpringWorkbenchPanel.pendingViewActions.splice(0);
+        for (const fn of queued) {
+          inst.runWhenReady(() => fn(inst));
+        }
+      },
+    };
+    return vscode.window.registerWebviewViewProvider(WORKBENCH_VIEW_ID, provider, {
+      webviewOptions: { retainContextWhenHidden: true },
+    });
   }
 
-  public static open(
+  private static getOpenMode(): 'panel' | 'active' | 'beside' | 'newWindow' {
+    const raw = vscode.workspace
+      .getConfiguration('springUltimate')
+      .get<string>('workbenchOpenMode', 'panel');
+    if (raw === 'active' || raw === 'beside' || raw === 'newWindow') return raw;
+    return 'panel';
+  }
+
+  private static getActiveInstance(): SpringWorkbenchPanel | undefined {
+    if (SpringWorkbenchPanel.getOpenMode() === 'panel') {
+      return SpringWorkbenchPanel.viewInstance ?? SpringWorkbenchPanel.editorInstance;
+    }
+    return SpringWorkbenchPanel.editorInstance ?? SpringWorkbenchPanel.viewInstance;
+  }
+
+  private static openEditorPanel(
     context: vscode.ExtensionContext,
     index: SpringIndex,
-    route: WorkbenchRoute = { section: 'arch', sub: 'graph' }
+    route: WorkbenchRoute,
+    openMode: 'active' | 'beside' | 'newWindow' = 'active'
   ): SpringWorkbenchPanel {
-    if (SpringWorkbenchPanel.currentPanel) {
-      const inst = SpringWorkbenchPanel.currentPanel;
-      // Preserve whichever column or floating window the user placed the Workbench in
-      inst.panel.reveal(undefined, false);
+    if (SpringWorkbenchPanel.editorInstance) {
+      const inst = SpringWorkbenchPanel.editorInstance;
+      inst.reveal();
       inst.applyRoute(route);
+      if (openMode === 'newWindow') {
+        void inst.moveToFloatingWindow();
+      }
       return inst;
     }
 
-    const openMode = SpringWorkbenchPanel.getOpenMode();
     const targetColumn =
       openMode === 'beside' ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active;
 
@@ -125,12 +184,50 @@ export class SpringWorkbenchPanel {
     );
     panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'media', 'tab-visualizer.svg');
 
-    const inst = new SpringWorkbenchPanel(panel, context, index, route);
-    SpringWorkbenchPanel.currentPanel = inst;
+    const inst = new SpringWorkbenchPanel({ kind: 'editor', panel }, context, index, route);
+    SpringWorkbenchPanel.editorInstance = inst;
     if (openMode === 'newWindow') {
       void inst.moveToFloatingWindow();
     }
     return inst;
+  }
+
+  public static open(
+    context: vscode.ExtensionContext,
+    index: SpringIndex,
+    route: WorkbenchRoute = { section: 'arch', sub: 'graph' }
+  ): SpringWorkbenchPanel | undefined {
+    const openMode = SpringWorkbenchPanel.getOpenMode();
+    if (openMode === 'panel') {
+      if (SpringWorkbenchPanel.viewInstance) {
+        const inst = SpringWorkbenchPanel.viewInstance;
+        inst.reveal();
+        inst.applyRoute(route);
+        return inst;
+      }
+      SpringWorkbenchPanel.pendingViewRoute = route;
+      void vscode.commands.executeCommand(`${WORKBENCH_VIEW_ID}.focus`);
+      return undefined;
+    }
+
+    return SpringWorkbenchPanel.openEditorPanel(context, index, route, openMode);
+  }
+
+  private static openAndRun(
+    context: vscode.ExtensionContext,
+    index: SpringIndex,
+    route: WorkbenchRoute,
+    action: (inst: SpringWorkbenchPanel) => void | Promise<void>
+  ): void {
+    const inst = SpringWorkbenchPanel.open(context, index, route);
+    if (inst) {
+      inst.runWhenReady(() => action(inst));
+    } else {
+      if (SpringWorkbenchPanel.pendingViewActions.length >= 8) {
+        SpringWorkbenchPanel.pendingViewActions.shift();
+      }
+      SpringWorkbenchPanel.pendingViewActions.push(action);
+    }
   }
 
   public static openVisualizer(
@@ -165,6 +262,24 @@ export class SpringWorkbenchPanel {
     });
   }
 
+  public static openStartupBreakdown(context: vscode.ExtensionContext, index: SpringIndex): void {
+    SpringWorkbenchPanel.openAndRun(
+      context,
+      index,
+      { section: 'java', sub: 'overview' },
+      (inst) => inst.refreshStartupBreakdown()
+    );
+  }
+
+  public static captureClassHistogram(context: vscode.ExtensionContext, index: SpringIndex): void {
+    SpringWorkbenchPanel.openAndRun(
+      context,
+      index,
+      { section: 'java', sub: 'memory' },
+      (inst) => inst.pushClassHistogram()
+    );
+  }
+
   public static async captureAndVisualizeThreadDump(
     context: vscode.ExtensionContext,
     index: SpringIndex
@@ -173,7 +288,11 @@ export class SpringWorkbenchPanel {
       section: 'concurrency',
       sub: 'live',
     });
-    await inst.captureThreadDump(true);
+    if (inst) {
+      await inst.captureThreadDump(true);
+    } else {
+      SpringWorkbenchPanel.pendingViewActions.push((resolved) => resolved.captureThreadDump(true));
+    }
   }
 
   public static inspectActuatorPayload(
@@ -189,15 +308,18 @@ export class SpringWorkbenchPanel {
       filePath,
       capturedAt: new Date().toLocaleTimeString(),
     };
-    const inst = SpringWorkbenchPanel.open(context, index, {
-      section: 'concurrency',
-      sub: 'health',
-    });
-    if (inst.webviewReady) {
-      void inst.panel.webview.postMessage({ type: 'actuatorInspect', payload });
-    } else {
-      inst.pendingActuatorInspect = payload;
-    }
+    SpringWorkbenchPanel.openAndRun(
+      context,
+      index,
+      { section: 'concurrency', sub: 'health' },
+      (inst) => {
+        if (inst.webviewReady) {
+          void inst.panel.webview.postMessage({ type: 'actuatorInspect', payload });
+        } else {
+          inst.pendingActuatorInspect = payload;
+        }
+      }
+    );
   }
 
   public static openHttp(
@@ -211,10 +333,11 @@ export class SpringWorkbenchPanel {
       mode ??
       (endpoint?.produces && /EVENT_STREAM|text\/event-stream/i.test(endpoint.produces) ? 'sse' : 'single');
 
-    if (preferDrawer && SpringWorkbenchPanel.currentPanel && SpringWorkbenchPanel.currentPanel.activeSection !== 'http') {
-      SpringWorkbenchPanel.currentPanel.panel.reveal(undefined, false);
-      SpringWorkbenchPanel.currentPanel.applyRoute({
-        section: SpringWorkbenchPanel.currentPanel.activeSection,
+    const activeInst = SpringWorkbenchPanel.getActiveInstance();
+    if (preferDrawer && activeInst && activeInst.activeSection !== 'http') {
+      activeInst.reveal();
+      activeInst.applyRoute({
+        section: activeInst.activeSection,
         endpoint,
         httpMode: resolvedMode,
         openDrawer: 'http',
@@ -235,10 +358,11 @@ export class SpringWorkbenchPanel {
     index: SpringIndex,
     preferDock = false
   ): void {
-    if (preferDock && SpringWorkbenchPanel.currentPanel && SpringWorkbenchPanel.currentPanel.activeSection !== 'logs') {
-      SpringWorkbenchPanel.currentPanel.panel.reveal(undefined, false);
-      SpringWorkbenchPanel.currentPanel.applyRoute({
-        section: SpringWorkbenchPanel.currentPanel.activeSection,
+    const activeInst = SpringWorkbenchPanel.getActiveInstance();
+    if (preferDock && activeInst && activeInst.activeSection !== 'logs') {
+      activeInst.reveal();
+      activeInst.applyRoute({
+        section: activeInst.activeSection,
         openDrawer: 'logs',
       });
       return;
@@ -291,11 +415,10 @@ export class SpringWorkbenchPanel {
     index: SpringIndex,
     route?: WorkbenchRoute
   ): Promise<void> {
-    const inst = SpringWorkbenchPanel.open(
-      context,
-      index,
-      route ?? { section: SpringWorkbenchPanel.currentPanel?.activeSection ?? 'arch', sub: 'graph' }
-    );
+    const activeInst = SpringWorkbenchPanel.getActiveInstance();
+    const resolvedRoute =
+      route ?? { section: activeInst?.activeSection ?? 'arch', sub: 'graph' };
+    const inst = SpringWorkbenchPanel.openEditorPanel(context, index, resolvedRoute, 'active');
     await inst.moveToFloatingWindow();
   }
 
@@ -314,12 +437,12 @@ export class SpringWorkbenchPanel {
   }
 
   private constructor(
-    panel: vscode.WebviewPanel,
+    host: WorkbenchHost,
     private readonly context: vscode.ExtensionContext,
     private readonly index: SpringIndex,
     initialRoute: WorkbenchRoute
   ) {
-    this.panel = panel;
+    this.host = host;
     this.activeSection = initialRoute.section;
     this.focusBean = initialRoute.focusBean;
     this.pendingRoute = initialRoute;
@@ -352,6 +475,12 @@ export class SpringWorkbenchPanel {
     );
 
     const rt = SpringWorkbenchPanel.runtimeManager;
+    const onVisibilityRestored = () => {
+      if (this.panel.visible && this.dirty && this.webviewReady) {
+        this.dirty = false;
+        void this.pushWorkspaceData();
+      }
+    };
     this.disposables.push(
       index.onDidChange(() => {
         if (this.panel.visible && this.webviewReady) {
@@ -360,13 +489,12 @@ export class SpringWorkbenchPanel {
           this.dirty = true;
         }
       }),
-      this.panel.onDidChangeViewState((e) => {
-        if (e.webviewPanel.visible && this.dirty && this.webviewReady) {
-          this.dirty = false;
-          void this.pushWorkspaceData();
-        }
-      }),
-      this.panel.onDidDispose(() => this.dispose()),
+      this.host.kind === 'panel'
+        ? this.host.view.onDidChangeVisibility(onVisibilityRestored)
+        : this.host.panel.onDidChangeViewState(onVisibilityRestored),
+      this.host.kind === 'panel'
+        ? this.host.view.onDidDispose(() => this.dispose())
+        : this.host.panel.onDidDispose(() => this.dispose()),
       this.panel.webview.onDidReceiveMessage((raw: unknown) => {
         const validated = parseWebviewMessage(raw);
         if (!validated) {
@@ -418,8 +546,37 @@ export class SpringWorkbenchPanel {
     }
   }
 
+  private reveal(): void {
+    if (this.host.kind === 'panel') {
+      this.host.view.show(false);
+      if (!this.host.view.visible) {
+        void vscode.commands.executeCommand(`${WORKBENCH_VIEW_ID}.focus`);
+      }
+    } else {
+      this.host.panel.reveal(undefined, false);
+    }
+  }
+
+  private runWhenReady(fn: () => void | Promise<void>): void {
+    if (this.webviewReady) {
+      void fn();
+    } else {
+      this.pendingReadyActions.push(fn);
+    }
+  }
+
   private async moveToFloatingWindow(): Promise<void> {
-    this.panel.reveal(undefined, false);
+    if (this.host.kind === 'panel') {
+      const editor = SpringWorkbenchPanel.openEditorPanel(
+        this.context,
+        this.index,
+        { section: this.activeSection, focusBean: this.focusBean },
+        'active'
+      );
+      await editor.moveToFloatingWindow();
+      return;
+    }
+    this.host.panel.reveal(undefined, false);
     try {
       await vscode.commands.executeCommand('workbench.action.moveEditorToNewWindow');
     } catch {
@@ -543,10 +700,19 @@ export class SpringWorkbenchPanel {
   }
 
   private async recordHistory(entry: HistoryEntry): Promise<HistoryEntry[]> {
+    const MAX_HISTORY_BODY_CHARS = 16_384;
+    const boundedEntry: HistoryEntry = {
+      ...entry,
+      headers: (entry.headers || []).slice(0, 32),
+      body:
+        entry.body && entry.body.length > MAX_HISTORY_BODY_CHARS
+          ? entry.body.slice(0, MAX_HISTORY_BODY_CHARS) + '\n…(truncated in history)'
+          : entry.body,
+    };
     const current = this.context.workspaceState.get<HistoryEntry[]>(HISTORY_KEY, []);
     const pinned = current.filter((h) => h.pinned);
     const unpinned = current.filter((h) => !h.pinned);
-    const next = [entry, ...pinned, ...unpinned].slice(0, 40);
+    const next = [boundedEntry, ...pinned, ...unpinned].slice(0, 40);
     await this.context.workspaceState.update(HISTORY_KEY, next);
     return next;
   }
@@ -576,6 +742,12 @@ export class SpringWorkbenchPanel {
         const payload = this.pendingActuatorInspect;
         this.pendingActuatorInspect = undefined;
         void this.panel.webview.postMessage({ type: 'actuatorInspect', payload });
+      }
+      if (this.pendingReadyActions.length > 0) {
+        const actions = this.pendingReadyActions.splice(0);
+        for (const fn of actions) {
+          void fn();
+        }
       }
       return;
     }
@@ -617,7 +789,11 @@ export class SpringWorkbenchPanel {
 
     if (type === 'toggleMaximize') {
       try {
-        await vscode.commands.executeCommand('workbench.action.toggleMaximizeEditorGroup');
+        await vscode.commands.executeCommand(
+          this.host.kind === 'panel'
+            ? 'workbench.action.toggleMaximizedPanel'
+            : 'workbench.action.toggleMaximizeEditorGroup'
+        );
       } catch {
         // fallback no-op on older builds
       }
@@ -1871,7 +2047,13 @@ export class SpringWorkbenchPanel {
 
   public dispose(): void {
     this.stopSseStream();
-    SpringWorkbenchPanel.currentPanel = undefined;
+    if (this.host.kind === 'panel') {
+      if (SpringWorkbenchPanel.viewInstance === this) {
+        SpringWorkbenchPanel.viewInstance = undefined;
+      }
+    } else if (SpringWorkbenchPanel.editorInstance === this) {
+      SpringWorkbenchPanel.editorInstance = undefined;
+    }
     this.disposables.forEach((d) => d.dispose());
   }
 }

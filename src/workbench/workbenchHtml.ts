@@ -83,7 +83,7 @@ export function buildWorkbenchHtml(
         <button id="btn-toggle-logs-dock" type="button" aria-pressed="false" title="Dock or close Live Logs at the bottom while working in other tabs">${renderWebviewIconSvg('terminal')}<span>Logs Dock</span></button>
         <button id="btn-copy-ai" class="primary" type="button" title="Copy token-efficient summary of the active view for agent chat">${renderWebviewIconSvg('copy')}<span>Copy AI</span></button>
         <span role="separator" aria-orientation="vertical"></span>
-        <button id="btn-maximize-wb" type="button" aria-label="Maximize or restore Workbench width" title="Toggle full-screen Workbench width">${renderWebviewIconSvg('maximize')}</button>
+        <button id="btn-maximize-wb" type="button" aria-label="Maximize or restore Workbench panel" title="Maximize or restore Workbench panel">${renderWebviewIconSvg('maximize')}</button>
         <button id="btn-more-menu" type="button" popovertarget="wb-more-pop" aria-haspopup="menu" aria-expanded="false" aria-label="More workbench actions" title="More workbench actions">${renderWebviewIconSvg('more')}</button>
       </div>
 
@@ -364,7 +364,7 @@ export function buildWorkbenchHtml(
                 <div role="toolbar" focusgroup="toolbar wrap" aria-label="Log stream controls" aria-controls="log-list">
                   <div role="group" aria-label="Stream source">
                     <button id="log-btn-run-spring" class="primary" type="button" title="Attach if Spring Boot is already running, otherwise start it in an auto-attached terminal">▶ Start / Attach</button>
-                    <button id="btn-logs-source" type="button" popovertarget="logs-source-pop" aria-haspopup="menu" aria-expanded="false" title="Attach to running app or pick log source (Actuator, Loki, Docker, File)">Source ▾</button>
+                    <button id="btn-logs-source" type="button" popovertarget="logs-source-pop" aria-haspopup="menu" aria-expanded="false" title="Attach to running app or pick log source (Actuator, Loki, OCI Containers, File)">Source ▾</button>
                   </div>
                   <span role="separator" aria-orientation="vertical"></span>
                   <div role="group" aria-label="Stream actions">
@@ -384,7 +384,7 @@ export function buildWorkbenchHtml(
                 <button id="log-btn-loki" type="button" role="menuitem" hidden>Loki Live</button>
                 <button id="log-btn-open-file" type="button" role="menuitem">Tail Local File…</button>
                 <button id="log-btn-active-editor" type="button" role="menuitem">Parse Active Editor Tab</button>
-                <select id="log-docker-select" aria-label="Docker Compose service" hidden></select>
+                <select id="log-docker-select" aria-label="OCI Compose container service" hidden></select>
               </div>
 
               <div class="logs-bar" role="toolbar" focusgroup="toolbar wrap" aria-label="Log level and stream filters" aria-controls="log-list">

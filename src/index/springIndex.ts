@@ -516,7 +516,7 @@ export class SpringIndex implements vscode.Disposable {
 
   public isComposeFile(uri: vscode.Uri): boolean {
     const lower = uri.fsPath.toLowerCase();
-    return /(?:^|[/\\])(?:docker-)?compose(?:-[^/\\]+)?\.ya?ml$/.test(lower);
+    return /(?:^|[/\\])(?:(?:docker|podman)-)?compose(?:-[^/\\]+)?\.ya?ml$/.test(lower);
   }
 
   public isMigrationFile(uri: vscode.Uri): boolean {
@@ -610,7 +610,7 @@ export class SpringIndex implements vscode.Disposable {
           vscode.workspace.findFiles('**/{application,bootstrap}*.{yml,yaml}', excl, maxFiles, token),
           vscode.workspace.findFiles('**/{application,bootstrap}*.properties', excl, maxFiles, token),
           vscode.workspace.findFiles('**/META-INF/*spring-configuration-metadata.json', excl, maxFiles, token),
-          vscode.workspace.findFiles('**/{docker-compose,compose}*.{yml,yaml}', excl, maxFiles, token),
+          vscode.workspace.findFiles('**/{compose,docker-compose,podman-compose}*.{yml,yaml}', excl, maxFiles, token),
           scanMigrations ? vscode.workspace.findFiles('**/db/migration/*.sql', excl, maxFiles, token) : emptyUris,
           scanMigrations
             ? vscode.workspace.findFiles('**/db/changelog/**/*.{xml,yml,yaml,sql}', excl, maxFiles, token)

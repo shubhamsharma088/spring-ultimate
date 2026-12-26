@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { execFileAsync } from '../utils/exec';
+import { OCI_CONTAINER_PROXY_PATTERN } from './containerRuntime';
 
 export { execFileAsync };
 
@@ -525,7 +526,7 @@ export async function discoverWorkspaceSpringJvms(
         !verified.some((v) => v.pid === lpid)
       ) {
         const fullArgs = await getProcessArgs(lpid);
-        const isContainerProxy = /docker|com\.docker|colima|orbstack|lima|vpnkit|ssh/i.test(fullArgs);
+        const isContainerProxy = OCI_CONTAINER_PROXY_PATTERN.test(fullArgs);
         if (!isContainerProxy) {
           const looksJava = /\bjava(?:\.exe)?\b/i.test(fullArgs);
           const sp = await getJvmSystemPropertiesBrief(lpid);
@@ -713,14 +714,14 @@ export async function verifyLocalPortOwnership(
     } as LocalPortOwnershipResult & { foreignPid?: string };
   }
 
-  // Non-Java process (e.g. Docker port-forward / nginx / ssh tunnel) — allow Actuator identity check to decide
-  if (/docker|com\.docker|colima|orbstack|lima|vpnkit|ssh/i.test(fullArgs)) {
+  // Non-Java process (e.g. OCI container runtime port-forward / nginx / ssh tunnel) — allow Actuator identity check to decide
+  if (OCI_CONTAINER_PROXY_PATTERN.test(fullArgs)) {
     return {
       isLocalhost: true,
       port,
       listeningPid: pid,
       ownedByWorkspace: true,
-      reason: `Port ${port} forwarded by container runtime (${path.basename(fullArgs.split(/\s+/)[0] || 'docker')})`,
+      reason: `Port ${port} forwarded by OCI container runtime (${path.basename(fullArgs.split(/\s+/)[0] || 'container')})`,
     };
   }
 

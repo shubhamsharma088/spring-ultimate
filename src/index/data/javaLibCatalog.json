@@ -1521,12 +1521,12 @@
     {
       "id": "testcontainers",
       "name": "Testcontainers",
-      "emoji": "🐳",
+      "emoji": "📦",
       "nickname": "The Real-Infra Throwaway Sandbox",
       "category": "testing",
       "categoryLabel": "Testing & Containers",
       "color": "#5e91b8",
-      "protocol": "Docker Engine API + @ServiceConnection",
+      "protocol": "OCI Container Runtime API + @ServiceConnection",
       "matchArtifacts": [
         "testcontainers",
         "spring-boot-testcontainers",
@@ -1540,10 +1540,10 @@
       "packagePrefixes": [
         "org.testcontainers."
       ],
-      "tagline": "Spins up real disposable Postgres, Kafka, Redis & Loki Docker containers inside JUnit tests.",
+      "tagline": "Spins up real disposable Postgres, Kafka, Redis & Loki OCI containers inside JUnit tests.",
       "underTheHood": "With Spring Boot 3.1+ @ServiceConnection, Testcontainers automatically wires dynamic container ports into DataSource/Kafka/Redis properties with zero manual @DynamicPropertySource boilerplate.",
       "gotchas": [
-        "Declare containers as static @Container (or singleton container pattern) so you do not boot a fresh Docker DB for every single test class."
+        "Declare containers as static @Container (or singleton container pattern) so you do not boot a fresh OCI database container for every single test class."
       ]
     },
     {
@@ -1818,11 +1818,11 @@
       "severity": "high",
       "plainEnglish": "An outbound socket or HTTP/DB/broker call could not connect or waited past its read timeout without getting a response.",
       "likelyCauses": [
-        "Target service/Docker container is down, wrong host/port, or overloaded.",
+        "Target service/OCI container is down, wrong host/port, or overloaded.",
         "Timeout budget is shorter than downstream p99 latency (or Chaos latency injection is active!)."
       ],
       "howToFix": [
-        "Check Services & Docker sidebar to confirm downstream containers are running on expected ports.",
+        "Check Services & OCI Containers sidebar to confirm downstream containers are running on expected ports.",
         "Pair tight connect/read timeouts with Resilience4j Retry (with jitter) + CircuitBreaker."
       ],
       "relatedLibIds": [
@@ -1949,7 +1949,7 @@
         "Poison-pill message payload cannot be deserialized by consumer."
       ],
       "howToFix": [
-        "Verify broker health in Services & Docker sidebar.",
+        "Verify broker health in Services & OCI Containers sidebar.",
         "Configure ErrorHandlingDeserializer + Dead-Letter Topic (DLT/DLQ) for bad payloads."
       ],
       "relatedLibIds": [

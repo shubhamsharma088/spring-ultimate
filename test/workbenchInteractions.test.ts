@@ -11,6 +11,13 @@ import {
   describeMissingLocalJvmError,
   verifyActuatorMatchesWorkspace,
 } from '../src/runtime/workspaceJvmMatcher';
+import {
+  buildOciComposeShellCommand,
+  buildOciComposeSpawnArgs,
+  OCI_CONTAINER_PROXY_PATTERN,
+  resolveOciComposeRuntime,
+} from '../src/runtime/containerRuntime';
+import { formatBytesCompact, sweepStaleTempData } from '../src/utils/staleDataJanitor';
 import { SpringLogStreamParser } from '../src/logs/logParser';
 import { buildWorkbenchHtml } from '../src/workbench/workbenchHtml';
 import { parseWebviewMessage } from '../src/workbench/workbenchProtocol';
@@ -709,5 +716,266 @@ describe('GC.class_histogram parser across JDK 8-25', () => {
     const parsed = parseClassHistogramOutput(errOut);
     expect(parsed.entries).toHaveLength(0);
     expect(parsed.totalMb).toBeUndefined();
+  });
+});
+
+describe('Bottom Panel WebviewView manifest & wiring', () => {
+  it('contributes Spring Ultimate to the VS Code bottom panel alongside Terminal/Output and defaults workbenchOpenMode to panel', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+      contributes: {
+        viewsContainers: { panel?: Array<{ id: string; title: string; icon: string }> };
+        views: Record<string, Array<{ id: string; name: string; type?: string }>>;
+        configuration: { properties: Record<string, { default?: string; enum?: string[] }> };
+      };
+    };
+
+    const panelContainers = pkg.contributes.viewsContainers.panel ?? [];
+    expect(panelContainers).toContainEqual(
+      expect.objectContaining({ id: 'spring-ultimate-panel', title: 'Spring Ultimate' })
+    );
+
+    const panelViews = pkg.contributes.views['spring-ultimate-panel'] ?? [];
+    expect(panelViews).toContainEqual(
+      expect.objectContaining({
+        id: 'springUltimate.workbenchView',
+        type: 'webview',
+        name: 'Spring Ultimate',
+      })
+    );
+
+    const openMode = pkg.contributes.configuration.properties['springUltimate.workbenchOpenMode'];
+    expect(openMode.default).toBe('panel');
+    expect(openMode.enum).toContain('panel');
+    expect(openMode.enum).toContain('active');
+  });
+
+  it('registers WebviewViewProvider with retainContextWhenHidden, focuses bottom panel by default, and toggles maximized panel', () => {
+    const panelSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/workbench/springWorkbenchPanel.ts'),
+      'utf8'
+    );
+    const extSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/extension.ts'), 'utf8');
+
+    expect(panelSrc).toContain("export const WORKBENCH_VIEW_ID = 'springUltimate.workbenchView'");
+    expect(panelSrc).toContain('registerWebviewViewProvider(WORKBENCH_VIEW_ID');
+    expect(panelSrc).toContain('retainContextWhenHidden: true');
+    expect(panelSrc).toContain('`${WORKBENCH_VIEW_ID}.focus`');
+    expect(panelSrc).toContain("workbench.action.toggleMaximizedPanel");
+    expect(panelSrc).toContain("workbench.action.toggleMaximizeEditorGroup");
+    expect(extSrc).toContain('SpringWorkbenchPanel.registerViewProvider(context, index)');
+  });
+
+  it('exposes every user-facing feature in Command Palette (Cmd+Shift+P) under the spcli prefix and registers every declared command', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+      contributes: {
+        commands: Array<{ command: string; title: string; category?: string }>;
+        menus: { commandPalette?: Array<{ command: string; when?: string }> };
+      };
+    };
+
+    const hiddenInPalette = new Set(
+      (pkg.contributes.menus.commandPalette ?? [])
+        .filter((m) => m.when === 'false')
+        .map((m) => m.command)
+    );
+
+    const visibleCommands = pkg.contributes.commands.filter((c) => !hiddenInPalette.has(c.command));
+    expect(visibleCommands.length).toBeGreaterThanOrEqual(60);
+
+    // Every visible Command Palette entry must match "spcli" cleanly
+    for (const cmd of visibleCommands) {
+      const display = `${cmd.category ?? ''} ${cmd.title}`.toLowerCase();
+      expect(display, `Command ${cmd.command} must match "spcli" in Command Palette`).toContain('spcli');
+      expect(cmd.title).not.toMatch(/^Spring Ultimate:/i);
+    }
+
+    // Core features across every subsystem must be visible under spcli
+    const visibleIds = new Set(visibleCommands.map((c) => c.command));
+    for (const required of [
+      'springUltimate.openWorkbench',
+      'springUltimate.openJavaPanel',
+      'springUltimate.openJcmdConsole',
+      'springUltimate.openJvmMemory',
+      'springUltimate.openJvmFlags',
+      'springUltimate.captureClassHistogram',
+      'springUltimate.openActuatorDashboard',
+      'springUltimate.openRequestLifecycle',
+      'springUltimate.popOutWorkbench',
+      'springUltimate.enableLiveLogTap',
+      'springUltimate.restartInAttachedTerminal',
+      'springUltimate.openBeanGraph',
+      'springUltimate.openLogExplorer',
+      'springUltimate.openHttpRunner',
+      'springUltimate.openBurstRunner',
+      'springUltimate.openSseRunner',
+      'springUltimate.openGraphQlRunner',
+      'springUltimate.runTest',
+      'springUltimate.showBeanConsumers',
+      'springUltimate.showBeanDependencies',
+      'springUltimate.showPropertyUsages',
+      'springUltimate.openStackDetective',
+      'springUltimate.openDependenciesExplorer',
+      'springUltimate.openVisualizer',
+      'springUltimate.openMagicVisualizer',
+      'springUltimate.openConcurrencyVisualizer',
+      'springUltimate.openMemoryVisualizer',
+      'springUltimate.copyMcpConfig',
+      'springUltimate.manageTooltips',
+      'springUltimate.locks.toggleStatic',
+      'springUltimate.locks.toggleRuntime',
+      'springUltimate.cleanupStaleData',
+    ]) {
+      expect(visibleIds.has(required), `Missing required spcli command: ${required}`).toBe(true);
+    }
+
+    // Verify every contributed command ID in package.json is actually registered in src/
+    const srcRoot = path.resolve(process.cwd(), 'src');
+    const allSrc: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith('.ts')) allSrc.push(fs.readFileSync(full, 'utf8'));
+      }
+    };
+    walk(srcRoot);
+    const joinedSrc = allSrc.join('\n');
+    for (const cmd of pkg.contributes.commands) {
+      expect(
+        joinedSrc.includes(`'${cmd.command}'`) || joinedSrc.includes(`"${cmd.command}"`),
+        `Declared command ${cmd.command} is not registered in src/`
+      ).toBe(true);
+    }
+  });
+});
+
+describe('CNCF / OCI container runtime detection & vendor-neutral terminology', () => {
+  it('auto-detects Podman, nerdctl/containerd, Finch, Docker, and honors CONTAINER_RUNTIME override', () => {
+    const podman = resolveOciComposeRuntime({
+      env: {},
+      hasBinary: (b) => b === 'podman',
+    });
+    expect(podman.id).toBe('podman');
+    expect(buildOciComposeShellCommand(podman, 'compose.yml', ['up', '-d'])).toBe(
+      'podman compose -f "compose.yml" up -d'
+    );
+
+    const nerdctl = resolveOciComposeRuntime({
+      env: {},
+      hasBinary: (b) => b === 'nerdctl',
+    });
+    expect(nerdctl.id).toBe('nerdctl');
+    expect(buildOciComposeSpawnArgs(nerdctl, 'compose.yaml', ['logs', '-f', 'postgres'])).toEqual({
+      bin: 'nerdctl',
+      args: ['compose', '-f', 'compose.yaml', 'logs', '-f', 'postgres'],
+    });
+
+    const podmanStandalone = resolveOciComposeRuntime({
+      env: {},
+      hasBinary: (b) => b === 'podman-compose',
+    });
+    expect(buildOciComposeShellCommand(podmanStandalone, 'podman-compose.yml', ['down'])).toBe(
+      'podman-compose -f "podman-compose.yml" down'
+    );
+
+    const forced = resolveOciComposeRuntime({
+      env: { CONTAINER_RUNTIME: 'finch' },
+      hasBinary: (b) => b === 'docker',
+    });
+    expect(forced.id).toBe('finch');
+  });
+
+  it('recognizes port-forwarding proxies across Podman, containerd, Finch, Lima, Colima, OrbStack, Rancher, and Docker', () => {
+    for (const proc of [
+      '/usr/bin/gvproxy --listen-qemu',
+      '/usr/bin/rootlessport --net=pasta',
+      '/usr/libexec/podman/conmon -c abc',
+      '/opt/homebrew/bin/nerdctl compose up',
+      '/Applications/Finch.app/finch',
+      '/usr/local/bin/lima-guestagent',
+      '/Applications/OrbStack.app/Contents/MacOS/orbstack-helper',
+      'com.docker.backend',
+    ]) {
+      expect(OCI_CONTAINER_PROXY_PATTERN.test(proc), `Should match OCI proxy: ${proc}`).toBe(true);
+    }
+    expect(OCI_CONTAINER_PROXY_PATTERN.test('/usr/bin/java -jar order-service.jar')).toBe(false);
+  });
+
+  it('uses CNCF/OCI terminology instead of Docker branding in manifest views and commands', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+      contributes: {
+        views: Record<string, Array<{ id: string; name: string }>>;
+        commands: Array<{ command: string; title: string }>;
+      };
+    };
+    const servicesView = pkg.contributes.views['spring-ultimate'].find((v) => v.id === 'springUltimate.services');
+    expect(servicesView?.name).toBe('Services & OCI Containers');
+
+    for (const cmd of pkg.contributes.commands) {
+      expect(cmd.title).not.toMatch(/\bDocker\b/i);
+    }
+  });
+});
+
+describe('Stale data janitor (disk & cache retention)', () => {
+  it('sweeps expired artifacts, dumps, orphaned run/jfr/logtap files, and obsolete agent hashes while preserving active files', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'su-janitor-test-'));
+    try {
+      const now = Date.now();
+      const setAge = (filePath: string, ageMs: number) => {
+        const t = new Date(now - ageMs);
+        fs.utimesSync(filePath, t, t);
+      };
+      const writeAged = (relPath: string, content: string, ageMs: number) => {
+        const full = path.join(tmpRoot, relPath);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content, 'utf8');
+        setAge(full, ageMs);
+        return full;
+      };
+
+      const oldArtifact = writeAged('spring-ultimate-tmp/old-jcmd.txt', 'old-data', 36 * 60 * 60 * 1000);
+      const freshArtifact = writeAged('spring-ultimate-tmp/fresh-jcmd.txt', 'fresh', 60 * 1000);
+      const oldDump = writeAged('spring-ultimate-dumps/old-dump.txt', 'dump', 30 * 60 * 60 * 1000);
+      const oldTap = writeAged('spring-ultimate-logtaps/spring-ultimate-logtap-pid1-1.log', 'tap', 20 * 60 * 60 * 1000);
+      const activeTap = writeAged('spring-ultimate-logtaps/spring-ultimate-logtap-pid2-2.log', 'active', 20 * 60 * 60 * 1000);
+      const oldSession = writeAged('spring-ultimate-sessions/dead-ws.log', 'session', 10 * 24 * 60 * 60 * 1000);
+      const activeSession = writeAged('spring-ultimate-sessions/live-ws.log', 'live', 10 * 24 * 60 * 60 * 1000);
+      const oldRun = writeAged('spring-ultimate-run-123-1.log', 'run', 20 * 60 * 60 * 1000);
+      const oldJfr = writeAged('spring-ultimate-pin-123-1.jfr', 'jfr', 20 * 60 * 60 * 1000);
+      const unrelated = writeAged('other-tool-important.log', 'keep-me', 90 * 24 * 60 * 60 * 1000);
+
+      const obsoleteAgentJar = writeAged('spring-ultimate-agent/oldhash111111/agent.jar', 'old-jar', 1000);
+      const activeAgentJar = writeAged('spring-ultimate-agent/curhash222222/agent.jar', 'cur-jar', 1000);
+
+      const stats = await sweepStaleTempData({
+        tmpRoot,
+        nowMs: now,
+        activeAgentHash: 'curhash222222',
+        preservePaths: [activeTap, activeSession],
+      });
+
+      expect(stats.filesRemoved).toBe(6);
+      expect(stats.dirsRemoved).toBe(1);
+      expect(stats.bytesFreed).toBeGreaterThan(0);
+      expect(formatBytesCompact(stats.bytesFreed)).toMatch(/\d/);
+
+      expect(fs.existsSync(oldArtifact)).toBe(false);
+      expect(fs.existsSync(oldDump)).toBe(false);
+      expect(fs.existsSync(oldTap)).toBe(false);
+      expect(fs.existsSync(oldSession)).toBe(false);
+      expect(fs.existsSync(oldRun)).toBe(false);
+      expect(fs.existsSync(oldJfr)).toBe(false);
+      expect(fs.existsSync(obsoleteAgentJar)).toBe(false);
+
+      // Fresh, preserved, active-hash, and unrelated files MUST remain intact
+      expect(fs.existsSync(freshArtifact)).toBe(true);
+      expect(fs.existsSync(activeTap)).toBe(true);
+      expect(fs.existsSync(activeSession)).toBe(true);
+      expect(fs.existsSync(activeAgentJar)).toBe(true);
+      expect(fs.existsSync(unrelated)).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

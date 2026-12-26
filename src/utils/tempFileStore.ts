@@ -5,6 +5,7 @@ import { logger } from './logger';
 
 export const TEMP_ARTIFACTS_DIR = path.join(os.tmpdir(), 'spring-ultimate-tmp');
 const MAX_TEMP_ARTIFACTS = 24;
+const MAX_TEMP_ARTIFACT_AGE_MS = 24 * 60 * 60 * 1000;
 
 export function sanitizeTempSegment(raw: string): string {
   return (
@@ -24,7 +25,8 @@ function formatStamp(d = new Date()): string {
 async function pruneTempArtifactsAsync(): Promise<void> {
   try {
     const names = await fs.promises.readdir(TEMP_ARTIFACTS_DIR);
-    if (names.length <= MAX_TEMP_ARTIFACTS) return;
+    if (names.length === 0) return;
+    const cutoff = Date.now() - MAX_TEMP_ARTIFACT_AGE_MS;
     const entries = await Promise.all(
       names.map(async (name) => {
         const full = path.join(TEMP_ARTIFACTS_DIR, name);
@@ -39,8 +41,10 @@ async function pruneTempArtifactsAsync(): Promise<void> {
     const sorted = entries
       .filter((e): e is { full: string; mtimeMs: number } => Boolean(e))
       .sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (const stale of sorted.slice(MAX_TEMP_ARTIFACTS)) {
-      await fs.promises.unlink(stale.full).catch(() => undefined);
+    for (let i = 0; i < sorted.length; i++) {
+      if (i >= MAX_TEMP_ARTIFACTS || sorted[i].mtimeMs < cutoff) {
+        await fs.promises.unlink(sorted[i].full).catch(() => undefined);
+      }
     }
   } catch (err) {
     logger.debug('tempFileStore', 'Temp artifact prune failed', err);

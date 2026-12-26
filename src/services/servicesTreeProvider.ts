@@ -5,9 +5,13 @@ import { SpringIndex } from '../index/springIndex';
 import { ComposeFileDef, ComposeServiceDef } from '../index/composeParser';
 import { SpringBootAppDef } from '../index/javaParser';
 import { SpringRuntimeSessionManager } from '../runtime/springRuntimeManager';
+import {
+  buildOciComposeShellCommand,
+  resolveOciComposeRuntime,
+} from '../runtime/containerRuntime';
 import { TreeExpandState } from '../navigation/treeExpandHelper';
 
-function iconForDockerService(name: string, image?: string): vscode.ThemeIcon {
+function iconForContainerService(name: string, image?: string): vscode.ThemeIcon {
   const hay = `${name} ${image ?? ''}`.toLowerCase();
   if (hay.includes('prometheus')) return new vscode.ThemeIcon('flame', new vscode.ThemeColor('charts.orange'));
   if (hay.includes('grafana')) return new vscode.ThemeIcon('graph', new vscode.ThemeColor('charts.blue'));
@@ -178,13 +182,13 @@ export class ServicesTreeProvider implements vscode.TreeDataProvider<ServiceTree
       nodes.push(liveNode);
     }
 
-    // 2. Docker Compose Services
+    // 2. OCI Compose Services (Podman / containerd / nerdctl / Finch / Docker)
     const composeFiles = this.index.getComposeFiles();
     if (composeFiles.length > 0) {
       for (const cf of composeFiles) {
         const fileName = path.basename(cf.uri.fsPath);
         const cfNode = new ServiceTreeNode(
-          `Docker Compose: ${fileName}`,
+          `OCI Compose: ${fileName}`,
           vscode.TreeItemCollapsibleState.Expanded,
           () =>
             cf.services.map((svc) => {
@@ -218,7 +222,7 @@ export class ServicesTreeProvider implements vscode.TreeDataProvider<ServiceTree
               ]
                 .filter(Boolean)
                 .join(' • ');
-              svcNode.iconPath = iconForDockerService(svc.name, svc.image);
+              svcNode.iconPath = iconForContainerService(svc.name, svc.image);
               return svcNode;
             }),
           { kind: 'composeFile', composeFile: cf }
@@ -345,21 +349,22 @@ export class ServicesTreeProvider implements vscode.TreeDataProvider<ServiceTree
   ): void {
     const cwd = path.dirname(composeFile.uri.fsPath);
     const file = path.basename(composeFile.uri.fsPath);
+    const ociRt = resolveOciComposeRuntime();
     let cmd = '';
-    let label = `Docker Compose (${file})`;
+    let label = `OCI Compose (${file})`;
 
     if (action === 'up') {
-      cmd = `docker compose -f "${file}" up -d`;
+      cmd = buildOciComposeShellCommand(ociRt, file, ['up', '-d']);
     } else if (action === 'down') {
-      cmd = `docker compose -f "${file}" down`;
+      cmd = buildOciComposeShellCommand(ociRt, file, ['down']);
     } else if (action === 'startService' && serviceName) {
-      cmd = `docker compose -f "${file}" up -d ${serviceName}`;
-      label = `Docker: ${serviceName}`;
+      cmd = buildOciComposeShellCommand(ociRt, file, ['up', '-d', serviceName]);
+      label = `Container: ${serviceName}`;
     } else if (action === 'stopService' && serviceName) {
-      cmd = `docker compose -f "${file}" stop ${serviceName}`;
-      label = `Docker: ${serviceName}`;
+      cmd = buildOciComposeShellCommand(ociRt, file, ['stop', serviceName]);
+      label = `Container: ${serviceName}`;
     } else if (action === 'logsService' && serviceName) {
-      cmd = `docker compose -f "${file}" logs -f --tail=200 ${serviceName}`;
+      cmd = buildOciComposeShellCommand(ociRt, file, ['logs', '-f', '--tail=200', serviceName]);
       label = `Logs: ${serviceName}`;
     }
 

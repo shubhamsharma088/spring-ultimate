@@ -24,6 +24,7 @@ import {
   WorkspaceJvmIdentity,
 } from './workspaceJvmMatcher';
 import { attachJvmLogTap, detachJvmLogTap, JvmLogTapHandle } from './jvmLogTap';
+import { buildOciComposeSpawnArgs, resolveOciComposeRuntime } from './containerRuntime';
 import { resolveConfiguredLogFilePathAsync } from './logDiscovery';
 import { probeReachableLoki as probeLokiTarget } from './lokiClient';
 import { logger } from '../utils/logger';
@@ -407,10 +408,17 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     if (!samePid) {
       const prevKey = this.session.pid ? `pid:${this.session.pid}` : undefined;
       if (prevKey && this.logEntries.length > 0) {
+        // LRU-bound saved buffers (at most 5 PIDs × 1,000 entries) so switching PIDs never piles up RAM
+        this.savedServiceBuffers.delete(prevKey);
         this.savedServiceBuffers.set(prevKey, {
-          logs: [...this.logEntries],
+          logs: this.logEntries.slice(-1000),
           session: { ...this.session },
         });
+        while (this.savedServiceBuffers.size > 5) {
+          const oldestKey = this.savedServiceBuffers.keys().next().value;
+          if (oldestKey === undefined) break;
+          this.savedServiceBuffers.delete(oldestKey);
+        }
       }
 
       await this.detachActiveLogTapAsync();
@@ -556,7 +564,7 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     if (/^(?:\.?\/)?(?:mvnw?|gradlew?)\s+(?:clean|test|compile|verify|package|install|check|build|dependencies|help)\b/i.test(trimmed)) {
       return true;
     }
-    if (/^docker(?:\s+compose|-compose)\s+(?:ps|down|stop|rm|pull|build|images|exec)\b/i.test(trimmed)) {
+    if (/^(?:docker|podman|nerdctl|finch)(?:\s+compose|-compose)?\s+(?:ps|down|stop|rm|pull|build|images|exec|inspect|logs)\b/i.test(trimmed)) {
       return true;
     }
     return false;
@@ -1025,7 +1033,7 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     }
   }
 
-  // ==================== OTHER LOG SOURCES (DOCKER / LOKI / ACTUATOR / FILE / EDITOR) ====================
+  // ==================== OTHER LOG SOURCES (OCI CONTAINERS / LOKI / ACTUATOR / FILE / EDITOR) ====================
 
   public startDockerServiceLogs(composeFile: string, serviceName: string): void {
     this.stopAllStreams();
@@ -1033,17 +1041,19 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     const cwd = path.dirname(composeFile);
     const file = path.basename(composeFile);
     const token = ++this.activeStreamToken;
+    const ociRt = resolveOciComposeRuntime();
+    const spawnSpec = buildOciComposeSpawnArgs(ociRt, file, ['logs', '-f', '--tail=200', serviceName]);
 
     this.startNewSession({
       source: 'docker',
-      sourceLabel: `Docker: ${serviceName}`,
-      detail: `Streaming docker compose logs: ${serviceName}`,
+      sourceLabel: `Container: ${serviceName}`,
+      detail: `Streaming OCI Compose (${ociRt.displayName}) logs: ${serviceName}`,
       status: 'running',
       canStopProcess: false,
       canDetach: true,
     });
 
-    const proc = cp.spawn('docker', ['compose', '-f', file, 'logs', '-f', '--tail=200', serviceName], { cwd });
+    const proc = cp.spawn(spawnSpec.bin, spawnSpec.args, { cwd });
     this.activeChildProc = proc;
 
     let buf = '';
@@ -1059,7 +1069,7 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     proc.on('close', (code) => {
       if (this.activeStreamToken === token) {
         if (buf.trim()) this.ingestRawLines([normalizeTerminalLine(buf)]);
-        this.markStopped(`Docker logs stopped (code ${code ?? 0})`);
+        this.markStopped(`Container logs stopped (code ${code ?? 0})`);
       }
       if (this.activeChildProc === proc) this.activeChildProc = undefined;
     });
@@ -1208,6 +1218,10 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
           const key = `${ts}|${method}|${uri}|${status}`;
           if (seenKeys.has(key)) continue;
           seenKeys.add(key);
+          if (seenKeys.size > 2000) {
+            const oldest = seenKeys.values().next().value;
+            if (oldest !== undefined) seenKeys.delete(oldest);
+          }
           const timeStr = ts ? new Date(ts).toLocaleTimeString('en-GB', { hour12: false }) : new Date().toLocaleTimeString('en-GB', { hour12: false });
           const lvl = status >= 500 ? 'ERROR' : status >= 400 ? 'WARN' : 'INFO';
           const dur = ex.timeTaken ? ` (${ex.timeTaken})` : '';
@@ -1747,11 +1761,11 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
       });
     }
 
-    // Docker Compose services defined in THIS workspace
+    // OCI Compose container services defined in THIS workspace
     for (const cf of this.index.getComposeFiles()) {
       for (const svc of cf.services) {
         picks.push({
-          label: `$(layers) Docker Compose Logs: ${svc.name}`,
+          label: `$(layers) OCI Container Logs: ${svc.name}`,
           description: path.basename(cf.uri.fsPath),
           action: () => this.startDockerServiceLogs(cf.uri.fsPath, svc.name),
         });
@@ -2206,8 +2220,22 @@ export class SpringRuntimeSessionManager implements vscode.Disposable {
     }
   }
 
+  public getActivePreservePaths(): string[] {
+    const paths: string[] = [];
+    if (this.sessionLogPath) paths.push(this.sessionLogPath);
+    if (this.sessionMetaPath) paths.push(this.sessionMetaPath);
+    if (this.activeLogTap?.logFile) paths.push(this.activeLogTap.logFile);
+    for (const f of this.tempLogFiles) paths.push(f);
+    return paths;
+  }
+
+  public clearStaleBuffers(): void {
+    this.savedServiceBuffers.clear();
+  }
+
   public dispose(): void {
     this.stopAllStreams();
+    this.savedServiceBuffers.clear();
     for (const f of this.tempLogFiles) {
       this.safeUnlink(f);
     }

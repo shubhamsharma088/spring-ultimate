@@ -361,13 +361,13 @@ public final class SpringUltimateAttachCli {
 }
 `;
 
-const SOURCE_HASH = crypto
+export const AGENT_SOURCE_HASH = crypto
   .createHash('sha256')
   .update(AGENT_JAVA_SOURCE + ATTACH_CLI_JAVA_SOURCE)
   .digest('hex')
   .slice(0, 12);
 
-const AGENT_CACHE_DIR = path.join(os.tmpdir(), 'spring-ultimate-agent', SOURCE_HASH);
+const AGENT_CACHE_DIR = path.join(os.tmpdir(), 'spring-ultimate-agent', AGENT_SOURCE_HASH);
 const AGENT_JAR_PATH = path.join(AGENT_CACHE_DIR, 'spring-ultimate-log-tap.jar');
 const ATTACH_CLASS_PATH = path.join(AGENT_CACHE_DIR, 'SpringUltimateAttachCli.class');
 

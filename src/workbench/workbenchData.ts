@@ -51,7 +51,7 @@ export function defaultEnvStore(baseUrl: string): EnvStore {
     active: 'local',
     envs: {
       local: { baseUrl, token: '' },
-      docker: { baseUrl: 'http://localhost:8080', token: '' },
+      container: { baseUrl: 'http://localhost:8080', token: '' },
       staging: { baseUrl: 'https://staging.example.com', token: '' },
     },
   };

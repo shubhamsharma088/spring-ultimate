@@ -44,9 +44,10 @@ import {
 import { SpringBootVersionChecker } from './diagnostics/springVersionChecker';
 import { ServicesTreeProvider, ServiceTreeNode } from './services/servicesTreeProvider';
 import { SpringRuntimeSessionManager, RuntimeSessionInfo } from './runtime/springRuntimeManager';
-import { cleanupStaleLogTaps } from './runtime/jvmLogTap';
+import { AGENT_SOURCE_HASH } from './runtime/jvmLogTap';
 import { SpringWorkbenchPanel } from './workbench/springWorkbenchPanel';
 import { logger, LogSeverity } from './utils/logger';
+import { formatBytesCompact, sweepStaleTempData } from './utils/staleDataJanitor';
 import { VisualizerTab } from './workbench/workbenchTypes';
 import {
   registerMcpConfigCommands,
@@ -85,6 +86,8 @@ const JVM_HELP_LANGUAGES: vscode.DocumentSelector = [
   { language: 'xml' },
   { language: 'groovy' },
   { language: 'dockerfile' },
+  { pattern: '**/Containerfile*' },
+  { pattern: '**/Dockerfile*' },
   { language: 'yaml' },
   { language: 'properties' },
   { language: 'shellscript' },
@@ -109,7 +112,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   logger.init(outputChannel, readLogLevel());
   logger.info('extension', 'Activating Spring Ultimate');
-  cleanupStaleLogTaps();
   void vscode.commands.executeCommand('setContext', 'springUltimate.hasInterviewLab', INTERVIEW_ENABLED);
   context.subscriptions.push(
     outputChannel,
@@ -146,6 +148,42 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const tooltipStore = new TooltipDismissStore(context);
   SpringWorkbenchPanel.setRuntimeManager(runtime);
   SpringWorkbenchPanel.setTooltipStore(tooltipStore);
+
+  // Automatic stale-data janitor: runs non-blocking on activation and every 6 hours
+  const runStaleSweep = () =>
+    sweepStaleTempData({
+      activeAgentHash: AGENT_SOURCE_HASH,
+      preservePaths: runtime.getActivePreservePaths(),
+    });
+  void runStaleSweep().then((stats) => {
+    if (stats.filesRemoved > 0 || stats.dirsRemoved > 0) {
+      logger.info(
+        'staleDataJanitor',
+        `Cleaned ${stats.filesRemoved} stale file(s) & ${stats.dirsRemoved} dir(s) (${formatBytesCompact(stats.bytesFreed)})`
+      );
+    }
+  });
+  const janitorTimer = setInterval(() => void runStaleSweep(), 6 * 60 * 60 * 1000);
+  if (typeof janitorTimer.unref === 'function') janitorTimer.unref();
+  context.subscriptions.push(
+    new vscode.Disposable(() => clearInterval(janitorTimer)),
+    vscode.commands.registerCommand('springUltimate.cleanupStaleData', async () => {
+      runtime.clearStaleBuffers();
+      const stats = await sweepStaleTempData({
+        activeAgentHash: AGENT_SOURCE_HASH,
+        preservePaths: runtime.getActivePreservePaths(),
+        artifactMaxAgeMs: 0,
+        ephemeralMaxAgeMs: 0,
+        sessionMaxAgeMs: 24 * 60 * 60 * 1000,
+      });
+      const totalItems = stats.filesRemoved + stats.dirsRemoved;
+      void vscode.window.showInformationMessage(
+        totalItems > 0
+          ? `Spring Ultimate cleaned ${stats.filesRemoved} file(s) and ${stats.dirsRemoved} obsolete cache dir(s) (${formatBytesCompact(stats.bytesFreed)} freed).`
+          : 'Spring Ultimate: No stale temp files or caches to clean.'
+      );
+    })
+  );
 
   const endpointsTree = new EndpointsTreeProvider(index);
   const actuatorTree = new ActuatorTreeProvider(index, runtime);
@@ -295,6 +333,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   tryRegisterNativeMcpProvider(context);
   void tryOfferCursorMcpAutoConfig(context);
 
+  // Register bottom-panel WebviewView (alongside Terminal, Output, Problems & Debug Console)
+  context.subscriptions.push(SpringWorkbenchPanel.registerViewProvider(context, index));
+
   // Commands (all UI commands route into the single unified SpringWorkbenchPanel)
   context.subscriptions.push(
     vscode.commands.registerCommand('springUltimate.openWorkbench', () => {
@@ -303,6 +344,43 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     vscode.commands.registerCommand('springUltimate.openJavaPanel', (sub?: 'overview' | 'memory' | 'flags' | 'runtime' | 'jcmd') => {
       SpringWorkbenchPanel.openJavaPanel(context, index, sub ?? 'overview');
+    }),
+
+    vscode.commands.registerCommand('springUltimate.openJcmdConsole', () => {
+      SpringWorkbenchPanel.openJavaPanel(context, index, 'jcmd');
+    }),
+
+    vscode.commands.registerCommand('springUltimate.openJvmMemory', () => {
+      SpringWorkbenchPanel.openJavaPanel(context, index, 'memory');
+    }),
+
+    vscode.commands.registerCommand('springUltimate.openJvmFlags', () => {
+      SpringWorkbenchPanel.openJavaPanel(context, index, 'flags');
+    }),
+
+    vscode.commands.registerCommand('springUltimate.captureClassHistogram', () => {
+      SpringWorkbenchPanel.captureClassHistogram(context, index);
+    }),
+
+    vscode.commands.registerCommand('springUltimate.openActuatorDashboard', () => {
+      SpringWorkbenchPanel.open(context, index, { section: 'concurrency', sub: 'health' });
+    }),
+
+    vscode.commands.registerCommand('springUltimate.openRequestLifecycle', () => {
+      SpringWorkbenchPanel.open(context, index, { section: 'arch', sub: 'request' });
+    }),
+
+    vscode.commands.registerCommand('springUltimate.popOutWorkbench', async () => {
+      await SpringWorkbenchPanel.popOut(context, index);
+    }),
+
+    vscode.commands.registerCommand('springUltimate.enableLiveLogTap', async () => {
+      const res = await runtime.enableLiveLogTapForCurrentSession();
+      if (res.ok) {
+        SpringWorkbenchPanel.openLogs(context, index);
+      } else {
+        vscode.window.showWarningMessage(res.error || 'Could not attach live JVM log tap.');
+      }
     }),
 
     vscode.commands.registerCommand('springUltimate.showEnhancedStructure', async () => {
@@ -322,10 +400,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
 
     vscode.commands.registerCommand('springUltimate.copyCurl', async (arg?: unknown) => {
-      const ep = extractEndpoint(arg);
+      let ep = extractEndpoint(arg);
       if (!ep) {
-        vscode.window.showWarningMessage('Select a Spring endpoint to copy as cURL.');
-        return;
+        const endpoints = index.getEndpoints();
+        if (endpoints.length === 0) {
+          vscode.window.showWarningMessage('No Spring HTTP endpoints indexed in this workspace.');
+          return;
+        }
+        const pick = await vscode.window.showQuickPick(
+          endpoints.map((e) => ({
+            label: `${e.httpMethod} ${e.path}`,
+            description: `${e.controllerClass}.${e.methodName}()`,
+            ep: e,
+          })),
+          { placeHolder: 'Select a Spring endpoint to copy as cURL...' }
+        );
+        if (!pick) return;
+        ep = pick.ep;
       }
       const curl = buildCurlCommand(index, ep);
       await vscode.env.clipboard.writeText(curl);
@@ -357,18 +448,37 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ...registerNavigationCommands({ index, beansTree, propertiesTree }),
     ...registerMcpConfigCommands(context),
 
-    vscode.commands.registerCommand('springUltimate.openGraphQlRunner', (op?: GraphQlOperationDef) => {
-      const opType = op?.kind === 'Mutation' ? 'mutation' : 'query';
-      const opName = op?.operationName || 'hello';
+    vscode.commands.registerCommand('springUltimate.openGraphQlRunner', async (op?: GraphQlOperationDef) => {
+      let targetOp = op;
+      if (!targetOp) {
+        const ops = index.getGraphQlModel().operations;
+        if (ops.length > 0) {
+          const pick = await vscode.window.showQuickPick(
+            [
+              ...ops.map((o) => ({
+                label: `${o.kind}: ${o.operationName}`,
+                description: `${o.enclosingClass}.${o.methodName}()`,
+                op: o as GraphQlOperationDef | undefined,
+              })),
+              { label: '$(edit) Custom GraphQL Query', description: 'Open blank GraphQL runner', op: undefined },
+            ],
+            { placeHolder: 'Select a GraphQL operation to run...' }
+          );
+          if (!pick) return;
+          targetOp = pick.op;
+        }
+      }
+      const opType = targetOp?.kind === 'Mutation' ? 'mutation' : 'query';
+      const opName = targetOp?.operationName || 'hello';
       const syntheticEp: SpringEndpoint = {
         id: `GQL:${opName}`,
         httpMethod: 'POST',
         path: '/graphql',
-        controllerClass: op?.enclosingClass || 'GraphQL',
-        methodName: op?.methodName || opName,
-        uri: op?.uri ?? vscode.Uri.file('graphql'),
-        line: op?.line ?? 0,
-        methodLine: op?.line ?? 0,
+        controllerClass: targetOp?.enclosingClass || 'GraphQL',
+        methodName: targetOp?.methodName || opName,
+        uri: targetOp?.uri ?? vscode.Uri.file('graphql'),
+        line: targetOp?.line ?? 0,
+        methodLine: targetOp?.line ?? 0,
         params: [],
       };
       SpringWorkbenchPanel.open(context, index, {
@@ -380,9 +490,34 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       });
     }),
 
-    vscode.commands.registerCommand('springUltimate.runTest', async (className: string, methodName?: string, debug = false) => {
+    vscode.commands.registerCommand('springUltimate.runTest', async (className?: string, methodName?: string, debug = false) => {
       const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      if (!wsRoot || !className) return;
+      if (!wsRoot) return;
+      let targetClass = typeof className === 'string' && className.trim() ? className.trim() : undefined;
+      if (!targetClass) {
+        const suites = index.getTestContextAudit().suites;
+        if (suites.length === 0) {
+          const activeDoc = vscode.window.activeTextEditor?.document;
+          const activeName = activeDoc ? path.basename(activeDoc.uri.fsPath).replace(/\.(java|kt)$/i, '') : '';
+          if (activeName && /Test(s)?$/.test(activeName)) {
+            targetClass = activeName;
+          } else {
+            vscode.window.showInformationMessage('No Spring test classes indexed in this workspace.');
+            return;
+          }
+        } else {
+          const pick = await vscode.window.showQuickPick(
+            suites.map((s) => ({
+              label: s.className,
+              description: `@${s.sliceKind} (${s.testMethods.length} test${s.testMethods.length === 1 ? '' : 's'})`,
+              className: s.className,
+            })),
+            { placeHolder: 'Select a Spring test class to run...' }
+          );
+          if (!pick) return;
+          targetClass = pick.className;
+        }
+      }
       const exists = async (p: string): Promise<boolean> => {
         try {
           await fs.promises.access(p);
@@ -392,14 +527,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }
       };
       const hasMvn = await exists(path.join(wsRoot, 'pom.xml'));
-      const testArg = methodName ? `${className}#${methodName}` : className;
+      const testArg = methodName ? `${targetClass}#${methodName}` : targetClass;
       let cmd: string;
       if (hasMvn) {
         const mvnBin = (await exists(path.join(wsRoot, 'mvnw'))) ? './mvnw' : 'mvn';
         cmd = `${mvnBin} test -Dtest=${testArg}${debug ? ' -Dmaven.surefire.debug' : ''}`;
       } else {
         const gradleBin = (await exists(path.join(wsRoot, 'gradlew'))) ? './gradlew' : 'gradle';
-        const gTarget = methodName ? `${className}.${methodName}` : className;
+        const gTarget = methodName ? `${targetClass}.${methodName}` : targetClass;
         cmd = `${gradleBin} test --tests "${gTarget}"${debug ? ' --debug-jvm' : ''}`;
       }
       const term = vscode.window.createTerminal({ name: `Spring Test: ${testArg}`, cwd: wsRoot });
@@ -528,16 +663,64 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
 
     vscode.commands.registerCommand('springUltimate.showBeanConsumers', async (bean?: SpringBeanDef) => {
-      if (bean) await pickBeanConsumers(index, bean);
+      let target = bean;
+      if (!target) {
+        const beans = index.getBeans();
+        if (beans.length === 0) {
+          vscode.window.showInformationMessage('No Spring beans indexed in this workspace.');
+          return;
+        }
+        const pick = await vscode.window.showQuickPick(
+          beans.map((b) => ({
+            label: b.typeName,
+            description: `@${b.stereotype} • ${b.packageName}`,
+            bean: b,
+          })),
+          { placeHolder: 'Select a Spring bean to see beans injecting it...' }
+        );
+        if (!pick) return;
+        target = pick.bean;
+      }
+      await pickBeanConsumers(index, target);
     }),
 
     vscode.commands.registerCommand('springUltimate.showBeanDependencies', async (bean?: SpringBeanDef) => {
-      if (bean) await pickBeanDependencies(index, bean);
+      let target = bean;
+      if (!target) {
+        const beans = index.getBeans();
+        if (beans.length === 0) {
+          vscode.window.showInformationMessage('No Spring beans indexed in this workspace.');
+          return;
+        }
+        const pick = await vscode.window.showQuickPick(
+          beans.map((b) => ({
+            label: b.typeName,
+            description: `@${b.stereotype} • ${b.packageName}`,
+            bean: b,
+          })),
+          { placeHolder: 'Select a Spring bean to inspect its injected dependencies...' }
+        );
+        if (!pick) return;
+        target = pick.bean;
+      }
+      await pickBeanDependencies(index, target);
     }),
 
     vscode.commands.registerCommand('springUltimate.showPropertyUsages', async (propKey?: string) => {
-      if (!propKey) return;
-      const usages = index.getPropertyUsages(propKey);
+      let targetKey = typeof propKey === 'string' && propKey.trim() ? propKey.trim() : undefined;
+      if (!targetKey) {
+        const keys = [...new Set(index.getAllPropertyUsages().map((u) => u.key))].sort();
+        if (keys.length === 0) {
+          vscode.window.showInformationMessage('No Spring property usages indexed in this workspace.');
+          return;
+        }
+        const pick = await vscode.window.showQuickPick(keys, {
+          placeHolder: 'Select a Spring property key to inspect usages...',
+        });
+        if (!pick) return;
+        targetKey = pick;
+      }
+      const usages = index.getPropertyUsages(targetKey);
       if (usages.length === 1) {
         await vscode.commands.executeCommand(
           'springUltimate.jumpToLocation',
@@ -554,7 +737,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             description: u.kind,
             usage: u,
           })),
-          { placeHolder: `Usages of '${propKey}'...` }
+          { placeHolder: `Usages of '${targetKey}'...` }
         );
         if (pick) {
           await vscode.commands.executeCommand(
@@ -653,8 +836,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
 
     vscode.commands.registerCommand('springUltimate.showStartupBreakdown', () => {
-      const panel = SpringWorkbenchPanel.open(context, index, { section: 'java', sub: 'overview' });
-      void panel.refreshStartupBreakdown();
+      SpringWorkbenchPanel.openStartupBreakdown(context, index);
     }),
 
     vscode.commands.registerCommand(
