@@ -40,6 +40,15 @@ const vscode = acquireVsCodeApi();
     let profileDiffOnlyIssues = false;
     let latestActuatorInspect = null;
 
+    // Live Watch state & rolling telemetry buffers (for sparklines & deltas)
+    let liveWatchEnabled = true;
+    let liveWatchIntervalMs = 3000;
+    let liveWatchActive = false;
+    let liveWatchHistoryKey = '';
+    const MAX_LIVE_SAMPLES = 40;
+    let liveMetricHistory = [];
+    let liveThreadHistory = [];
+
     let interviewController = null;
 
     let activeSection = initialRoute.section || 'arch';
@@ -248,6 +257,237 @@ const vscode = acquireVsCodeApi();
       return sp;
     }
 
+    function recordJvmMetricSample(j) {
+      if (!j || !j.online) return;
+      const key = String(j.pid || j.source || 'jvm');
+      if (liveWatchHistoryKey && liveWatchHistoryKey !== key) {
+        liveMetricHistory = [];
+      }
+      liveWatchHistoryKey = key;
+      const mp = j.memoryPulse;
+      const heapRegion = (j.heapRegions || []).find((r) => !/metaspace|class space/i.test(r.name));
+      const heapUsedMb = mp
+        ? mp.heapUsedMb
+        : heapRegion && heapRegion.usedKb !== undefined
+          ? Number((heapRegion.usedKb / 1024).toFixed(1))
+          : undefined;
+      const heapPct = mp
+        ? mp.heapPct
+        : heapRegion && heapRegion.usedKb && j.maxHeapFlagMb
+          ? Math.min(100, Math.round((heapRegion.usedKb / (j.maxHeapFlagMb * 1024)) * 100))
+          : undefined;
+      liveMetricHistory.push({
+        fetchedAt: j.fetchedAt || '',
+        heapUsedMb,
+        heapPct,
+        nonHeapUsedMb: mp ? mp.nonHeapUsedMb : undefined,
+        processCpuPct: mp ? mp.processCpuPct : undefined,
+        gcPauseCount: mp ? mp.gcPauseCount : undefined,
+        liveThreads: j.liveThreadCount,
+      });
+      if (liveMetricHistory.length > MAX_LIVE_SAMPLES) {
+        liveMetricHistory.splice(0, liveMetricHistory.length - MAX_LIVE_SAMPLES);
+      }
+    }
+
+    function recordMemoryPulseSample(pulse) {
+      if (!pulse || !pulse.online) return;
+      liveMetricHistory.push({
+        fetchedAt: pulse.fetchedAt || '',
+        heapUsedMb: pulse.heapUsedMb,
+        heapPct: pulse.heapPct,
+        nonHeapUsedMb: pulse.nonHeapUsedMb,
+        processCpuPct: pulse.processCpuPct,
+        gcPauseCount: pulse.gcPauseCount,
+        liveThreads: undefined,
+      });
+      if (liveMetricHistory.length > MAX_LIVE_SAMPLES) {
+        liveMetricHistory.splice(0, liveMetricHistory.length - MAX_LIVE_SAMPLES);
+      }
+    }
+
+    function recordThreadRadarSample(radar) {
+      if (!radar || !radar.online) return;
+      const st = radar.stateTotals || {};
+      liveThreadHistory.push({
+        fetchedAt: radar.fetchedAt || '',
+        totalThreads: radar.totalThreads || 0,
+        runnable: st.RUNNABLE || 0,
+        blocked: st.BLOCKED || 0,
+        waiting: (st.WAITING || 0) + (st.TIMED_WAITING || 0),
+      });
+      if (liveThreadHistory.length > MAX_LIVE_SAMPLES) {
+        liveThreadHistory.splice(0, liveThreadHistory.length - MAX_LIVE_SAMPLES);
+      }
+    }
+
+    function formatSeriesDelta(values, unit, decimals) {
+      const nums = values.filter((v) => typeof v === 'number' && Number.isFinite(v));
+      if (nums.length < 2) return '';
+      const diff = nums[nums.length - 1] - nums[nums.length - 2];
+      if (Math.abs(diff) < 0.05) return '';
+      const sign = diff > 0 ? '+' : '';
+      const formatted = decimals > 0 ? diff.toFixed(decimals) : String(Math.round(diff));
+      return sign + formatted + (unit || '');
+    }
+
+    function mkSparklineSvg(values, opts) {
+      const nums = values.filter((v) => typeof v === 'number' && Number.isFinite(v));
+      if (nums.length < 2) return null;
+      const label = (opts && opts.label) || 'Metric';
+      const unit = (opts && opts.unit) || '';
+      const color = (opts && opts.color) || 'var(--green)';
+      const w = 120;
+      const h = 26;
+      const pad = 2.5;
+      let minV = opts && opts.min !== undefined ? opts.min : Math.min(...nums);
+      let maxV = opts && opts.max !== undefined ? opts.max : Math.max(...nums);
+      if (maxV <= minV) {
+        maxV = minV + 1;
+      }
+      const stepX = (w - pad * 2) / Math.max(1, nums.length - 1);
+      const pts = nums.map((v, idx) => {
+        const x = pad + idx * stepX;
+        const norm = Math.max(0, Math.min(1, (v - minV) / (maxV - minV)));
+        const y = h - pad - norm * (h - pad * 2);
+        return [Number(x.toFixed(1)), Number(y.toFixed(1))];
+      });
+      const linePts = pts.map(([x, y]) => x + ',' + y).join(' ');
+      const areaPts =
+        pts[0][0] + ',' + (h - pad) + ' ' + linePts + ' ' + pts[pts.length - 1][0] + ',' + (h - pad);
+
+      const NS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('class', 'wb-sparkline');
+      svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+      svg.setAttribute('preserveAspectRatio', 'none');
+      svg.setAttribute('role', 'img');
+      const actualMin = Math.min(...nums);
+      const actualMax = Math.max(...nums);
+      const latest = nums[nums.length - 1];
+      svg.setAttribute(
+        'aria-label',
+        label + ' trend: min ' + actualMin + unit + ', max ' + actualMax + unit + ', latest ' + latest + unit + ' (' + nums.length + ' samples)'
+      );
+
+      const area = document.createElementNS(NS, 'polygon');
+      area.setAttribute('points', areaPts);
+      area.setAttribute('fill', color);
+      area.setAttribute('fill-opacity', '0.16');
+      svg.appendChild(area);
+
+      const line = document.createElementNS(NS, 'polyline');
+      line.setAttribute('points', linePts);
+      line.setAttribute('fill', 'none');
+      line.setAttribute('stroke', color);
+      line.setAttribute('stroke-width', '1.6');
+      line.setAttribute('stroke-linecap', 'round');
+      line.setAttribute('stroke-linejoin', 'round');
+      svg.appendChild(line);
+
+      const last = pts[pts.length - 1];
+      const dot = document.createElementNS(NS, 'circle');
+      dot.setAttribute('cx', String(last[0]));
+      dot.setAttribute('cy', String(last[1]));
+      dot.setAttribute('r', '2.2');
+      dot.setAttribute('fill', color);
+      svg.appendChild(dot);
+
+      return svg;
+    }
+
+    function mkLiveWatchControls() {
+      const wrap = document.createElement('div');
+      wrap.className = 'live-watch-bar';
+      wrap.setAttribute('role', 'group');
+      wrap.setAttribute('aria-label', 'Live watch controls');
+
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'watch-toggle ' + (liveWatchEnabled ? 'is-live' : 'is-paused');
+      toggleBtn.setAttribute('aria-pressed', liveWatchEnabled ? 'true' : 'false');
+      toggleBtn.title = liveWatchEnabled
+        ? 'Pause automatic live polling (auto-pauses when panel is hidden)'
+        : 'Resume automatic live polling';
+      const dot = document.createElement('span');
+      dot.className = 'watch-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      toggleBtn.append(dot, document.createTextNode(liveWatchEnabled ? 'Live' : 'Paused'));
+      toggleBtn.addEventListener('click', () => {
+        liveWatchEnabled = !liveWatchEnabled;
+        vscode.postMessage({
+          type: 'setLiveWatch',
+          enabled: liveWatchEnabled,
+          intervalMs: liveWatchIntervalMs,
+        });
+        announceStatus(liveWatchEnabled ? 'Live watch resumed' : 'Live watch paused');
+        renderActiveSection();
+      });
+
+      const intSel = document.createElement('select');
+      intSel.className = 'watch-interval';
+      intSel.setAttribute('aria-label', 'Live watch refresh interval');
+      intSel.title = 'Live polling interval';
+      const presets = [
+        [1000, '1s'],
+        [2000, '2s'],
+        [3000, '3s'],
+        [5000, '5s'],
+        [10000, '10s'],
+      ];
+      if (!presets.some(([ms]) => ms === liveWatchIntervalMs)) {
+        presets.push([liveWatchIntervalMs, Math.round(liveWatchIntervalMs / 1000) + 's']);
+        presets.sort((a, b) => a[0] - b[0]);
+      }
+      for (const [ms, lbl] of presets) {
+        const opt = document.createElement('option');
+        opt.value = String(ms);
+        opt.textContent = lbl;
+        if (ms === liveWatchIntervalMs) opt.selected = true;
+        intSel.appendChild(opt);
+      }
+      intSel.addEventListener('change', () => {
+        const nextMs = Number(intSel.value) || 3000;
+        liveWatchIntervalMs = nextMs;
+        liveWatchEnabled = true;
+        vscode.postMessage({
+          type: 'setLiveWatch',
+          enabled: true,
+          intervalMs: nextMs,
+        });
+        announceStatus('Live watch interval set to ' + Math.round(nextMs / 1000) + ' seconds');
+      });
+
+      wrap.append(toggleBtn, intSel);
+      return wrap;
+    }
+
+    function isInteractiveInputFocusedInside(containerEl) {
+      if (!containerEl || typeof document === 'undefined' || !document.activeElement) return false;
+      const active = document.activeElement;
+      const tag = String(active.tagName || '').toUpperCase();
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return false;
+      if (typeof containerEl.contains === 'function') {
+        return containerEl.contains(active);
+      }
+      return false;
+    }
+
+    function redrawPreservingScroll(containerEl, drawFn, isWatch) {
+      if (isWatch && isInteractiveInputFocusedInside(containerEl)) {
+        return;
+      }
+      const scroller =
+        containerEl && typeof containerEl.closest === 'function'
+          ? containerEl.closest('.ws-reading-scroll') || containerEl
+          : containerEl;
+      const prevTop = scroller && typeof scroller.scrollTop === 'number' ? scroller.scrollTop : 0;
+      drawFn();
+      if (scroller && typeof scroller.scrollTop === 'number') {
+        scroller.scrollTop = prevTop;
+      }
+    }
+
     // Modern Web Guidance: Accessible, Container-Query Responsive Table Helper
     function mkResponsiveTable(ariaLabel, headers, buildRowsFn) {
       const wrap = document.createElement('div');
@@ -293,11 +533,7 @@ const vscode = acquireVsCodeApi();
             sectionKey === 'arch' && it.key !== 'graph' ? document.getElementById('arch-scroll-host') :
             null;
           runScopedTransition(scopeEl, () => renderActiveSection());
-          if (sectionKey === 'concurrency' && it.key === 'live' && !latestRadar) {
-            vscode.postMessage({ type: 'refreshThreads' });
-          } else if (sectionKey === 'concurrency' && (it.key === 'health' || it.key === 'memory') && !latestMemory) {
-            vscode.postMessage({ type: 'refreshLive' });
-          }
+          vscode.postMessage({ type: 'sectionChanged', section: sectionKey, sub: it.key });
         });
         el.appendChild(b);
       }
@@ -2520,6 +2756,7 @@ const vscode = acquireVsCodeApi();
 
       const actions = document.createElement('div');
       actions.className = 'row';
+      actions.appendChild(mkLiveWatchControls());
       const refBtn = mkPill(jvmLoading ? 'Refreshing…' : 'Refresh JVM', () => requestJvmRefresh(), 'Re-query live JVM via jcmd and Actuator', 'refresh');
       refBtn.className = 'primary';
       actions.appendChild(refBtn);
@@ -2611,16 +2848,26 @@ const vscode = acquireVsCodeApi();
       const kpiGrid = document.createElement('div');
       kpiGrid.className = 'metrics-grid';
 
+      const heapDelta = formatSeriesDelta(liveMetricHistory.map((s) => s.heapUsedMb), ' MB', 1);
       const heapCard = mkJvmKpi(
-        'Heap Memory',
+        'Heap Memory' + (heapDelta ? ' (' + heapDelta + ')' : ''),
         heapUsedLabel,
         heapPct !== undefined ? heapPct + '% used' + (mp ? ' • committed ' + mp.heapCommittedMb + ' MB' : '') : (j.maxHeapFlagMb ? '-Xmx ' + j.maxHeapFlagMb + ' MB' : 'Live via jcmd'),
         heapPct !== undefined && heapPct >= 85 ? 'var(--red)' : heapPct !== undefined && heapPct >= 70 ? 'var(--orange)' : 'var(--green)'
       );
       if (heapPct !== undefined) heapCard.appendChild(mkJvmMeterBar(heapPct));
+      const heapSpark = mkSparklineSvg(
+        liveMetricHistory.map((s) => s.heapPct),
+        { label: 'Heap usage', unit: '%', color: heapPct !== undefined && heapPct >= 85 ? 'var(--red)' : 'var(--green)', min: 0, max: 100 }
+      );
+      if (heapSpark) heapCard.appendChild(heapSpark);
       heapCard.style.cursor = 'pointer';
       heapCard.title = 'Open Heap, GC & Native Memory layout';
-      heapCard.addEventListener('click', () => { subView.java = 'memory'; renderJavaWorkspace(); });
+      heapCard.addEventListener('click', () => {
+        subView.java = 'memory';
+        renderJavaWorkspace();
+        vscode.postMessage({ type: 'sectionChanged', section: 'java', sub: 'memory' });
+      });
       kpiGrid.appendChild(heapCard);
 
       const metaCard = mkJvmKpi(
@@ -2629,37 +2876,61 @@ const vscode = acquireVsCodeApi();
         metaRegion && metaRegion.committedKb ? 'committed ' + formatKb(metaRegion.committedKb) : 'Metaspace + CodeCache',
         'var(--purple)'
       );
+      const metaSpark = mkSparklineSvg(
+        liveMetricHistory.map((s) => s.nonHeapUsedMb),
+        { label: 'Non-Heap usage', unit: ' MB', color: 'var(--purple)' }
+      );
+      if (metaSpark) metaCard.appendChild(metaSpark);
       metaCard.style.cursor = 'pointer';
       metaCard.title = 'Open Heap, GC & Native Memory layout';
-      metaCard.addEventListener('click', () => { subView.java = 'memory'; renderJavaWorkspace(); });
+      metaCard.addEventListener('click', () => {
+        subView.java = 'memory';
+        renderJavaWorkspace();
+        vscode.postMessage({ type: 'sectionChanged', section: 'java', sub: 'memory' });
+      });
       kpiGrid.appendChild(metaCard);
 
-      kpiGrid.appendChild(
-        mkJvmKpi(
-          'Process CPU',
-          mp && mp.processCpuPct !== undefined ? mp.processCpuPct + '%' : '—',
-          mp && mp.systemCpuPct !== undefined ? 'System CPU: ' + mp.systemCpuPct + '%' : 'Expose Actuator /metrics for CPU',
-          mp && mp.processCpuPct >= 80 ? 'var(--red)' : 'var(--cyan)'
-        )
+      const cpuCard = mkJvmKpi(
+        'Process CPU',
+        mp && mp.processCpuPct !== undefined ? mp.processCpuPct + '%' : '—',
+        mp && mp.systemCpuPct !== undefined ? 'System CPU: ' + mp.systemCpuPct + '%' : 'Expose Actuator /metrics for CPU',
+        mp && mp.processCpuPct >= 80 ? 'var(--red)' : 'var(--cyan)'
       );
+      const cpuSpark = mkSparklineSvg(
+        liveMetricHistory.map((s) => s.processCpuPct),
+        { label: 'Process CPU', unit: '%', color: 'var(--cyan)', min: 0, max: 100 }
+      );
+      if (cpuSpark) cpuCard.appendChild(cpuSpark);
+      kpiGrid.appendChild(cpuCard);
 
+      const gcDelta = formatSeriesDelta(liveMetricHistory.map((s) => s.gcPauseCount), '', 0);
       const gcCard = mkJvmKpi(
-        'GC (' + (j.gcAlgorithm || 'Default') + ')',
+        'GC (' + (j.gcAlgorithm || 'Default') + ')' + (gcDelta ? ' (' + gcDelta + ')' : ''),
         mp && mp.gcPauseCount !== undefined ? mp.gcPauseCount + ' pauses' : (j.gcAlgorithm || 'Active'),
         mp && mp.gcPauseMaxMs !== undefined ? 'max ' + mp.gcPauseMaxMs + ' ms • total ' + (mp.gcPauseTotalSec || 0) + 's' : 'Inspect Heap, GC & Memory tab',
         mp && mp.gcPauseMaxMs >= 200 ? 'var(--orange)' : 'var(--blue)'
       );
       gcCard.style.cursor = 'pointer';
       gcCard.title = 'Open Heap, GC & Native Memory';
-      gcCard.addEventListener('click', () => { subView.java = 'memory'; renderJavaWorkspace(); });
+      gcCard.addEventListener('click', () => {
+        subView.java = 'memory';
+        renderJavaWorkspace();
+        vscode.postMessage({ type: 'sectionChanged', section: 'java', sub: 'memory' });
+      });
       kpiGrid.appendChild(gcCard);
 
+      const threadDelta = formatSeriesDelta(liveMetricHistory.map((s) => s.liveThreads), '', 0);
       const threadCard = mkJvmKpi(
-        'Live Threads',
+        'Live Threads' + (threadDelta ? ' (' + threadDelta + ')' : ''),
         j.liveThreadCount !== undefined ? String(j.liveThreadCount) : '—',
         j.daemonThreadCount !== undefined ? j.daemonThreadCount + ' daemon • peak ' + (j.peakThreadCount ?? '?') : 'Open Concurrency → Live Threads',
         'var(--gold)'
       );
+      const threadSpark = mkSparklineSvg(
+        liveMetricHistory.map((s) => s.liveThreads),
+        { label: 'Live threads', unit: '', color: 'var(--gold)' }
+      );
+      if (threadSpark) threadCard.appendChild(threadSpark);
       threadCard.style.cursor = 'pointer';
       threadCard.title = 'Open Concurrency → Live Threads';
       threadCard.addEventListener('click', () => { subView.concurrency = 'live'; selectSection('concurrency', false, false); });
@@ -2673,10 +2944,33 @@ const vscode = acquireVsCodeApi();
       );
       clsCard.style.cursor = 'pointer';
       clsCard.title = 'Open ClassLoaders & JIT';
-      clsCard.addEventListener('click', () => { subView.java = 'runtime'; renderJavaWorkspace(); });
+      clsCard.addEventListener('click', () => {
+        subView.java = 'runtime';
+        renderJavaWorkspace();
+        vscode.postMessage({ type: 'sectionChanged', section: 'java', sub: 'runtime' });
+      });
       kpiGrid.appendChild(clsCard);
 
       body.appendChild(kpiGrid);
+
+      if (liveMetricHistory.length >= 2) {
+        const streamMeta = document.createElement('div');
+        streamMeta.className = 'live-stream-strip';
+        const firstTs = liveMetricHistory[0].fetchedAt || '';
+        const lastTs = liveMetricHistory[liveMetricHistory.length - 1].fetchedAt || '';
+        const info = document.createElement('span');
+        info.className = 'muted mono';
+        info.textContent =
+          'Live telemetry window: ' + liveMetricHistory.length + ' samples' +
+          (firstTs && lastTs ? ' (' + firstTs + ' → ' + lastTs + ')' : '') +
+          (liveWatchEnabled ? ' • polling every ' + Math.round(liveWatchIntervalMs / 1000) + 's' : ' • paused');
+        const clearBtn = mkPill('Reset Trend', () => {
+          liveMetricHistory = liveMetricHistory.slice(-1);
+          renderJavaWorkspace();
+        }, 'Clear rolling trend sparkline history');
+        streamMeta.append(info, clearBtn);
+        body.appendChild(streamMeta);
+      }
 
       // JVM Launch Arguments & Classpath summary
       const argCard = document.createElement('div');
@@ -5015,7 +5309,7 @@ const vscode = acquireVsCodeApi();
           diffBtn.disabled = true;
           vscode.postMessage({ type: 'diffThreadSnapshots', delayMs: 5000 });
         });
-        bar.append(capBtn, openBtn, jBtn, fBtn, diffBtn); card.appendChild(bar);
+        bar.append(mkLiveWatchControls(), capBtn, openBtn, jBtn, fBtn, diffBtn); card.appendChild(bar);
         const dHost = document.createElement('div'); dHost.id = 'thread-diff-host'; dHost.style.marginBottom = '10px';
         const rHost = document.createElement('div'); rHost.id = 'live-radar-host';
         const jHost = document.createElement('div'); jHost.id = 'jcmd-vt-host'; jHost.style.marginTop = '10px';
@@ -5029,7 +5323,7 @@ const vscode = acquireVsCodeApi();
         const runBtn = document.createElement('button'); runBtn.type = 'button'; runBtn.textContent = '▶ Start / Attach App';
         runBtn.title = 'Attach if the app is already running, otherwise start Spring Boot in an auto-attached terminal';
         runBtn.addEventListener('click', () => vscode.postMessage({ type: 'runSpringApp' }));
-        bar.append(rBtn, runBtn);
+        bar.append(mkLiveWatchControls(), rBtn, runBtn);
         if (subView.concurrency === 'memory') {
           const hBtn = document.createElement('button'); hBtn.id = 'btn-hist'; hBtn.type = 'button';
           setBtnContent(hBtn, histogramLoading ? 'Capturing…' : 'Heap Class Histogram (jcmd)', 'layers');
@@ -5168,7 +5462,39 @@ const vscode = acquireVsCodeApi();
             if (latestMemory.gcPauseCount !== undefined) badges.appendChild(mkBadge('GC Pauses: ' + latestMemory.gcPauseCount + ' (max ' + (latestMemory.gcPauseMaxMs || 0) + ' ms)', 'var(--orange)'));
             if (latestMemory.processCpuPct !== undefined) badges.appendChild(mkBadge('Process CPU: ' + latestMemory.processCpuPct + '%', 'var(--cyan)'));
             if (latestMemory.uptimeSec !== undefined) badges.appendChild(mkBadge('Uptime: ' + latestMemory.uptimeSec + 's', 'var(--muted)'));
-            card.append(h2, heapLbl, track, badges); body.appendChild(card);
+            card.append(h2, heapLbl, track, badges);
+            if (liveMetricHistory.length >= 2) {
+              const trendGrid = document.createElement('div');
+              trendGrid.className = 'sparkline-grid';
+              const hSpark = mkSparklineSvg(liveMetricHistory.map((s) => s.heapPct), {
+                label: 'Heap utilization',
+                unit: '%',
+                color: latestMemory.heapPct > 85 ? 'var(--red)' : 'var(--green)',
+                min: 0,
+                max: 100,
+              });
+              if (hSpark) {
+                const box = document.createElement('div'); box.className = 'sparkline-tile';
+                const lbl = document.createElement('div'); lbl.className = 'muted';
+                lbl.textContent = 'Heap % (' + liveMetricHistory.length + ' samples)';
+                box.append(lbl, hSpark); trendGrid.appendChild(box);
+              }
+              const cSpark = mkSparklineSvg(liveMetricHistory.map((s) => s.processCpuPct), {
+                label: 'Process CPU',
+                unit: '%',
+                color: 'var(--cyan)',
+                min: 0,
+                max: 100,
+              });
+              if (cSpark) {
+                const box = document.createElement('div'); box.className = 'sparkline-tile';
+                const lbl = document.createElement('div'); lbl.className = 'muted';
+                lbl.textContent = 'Process CPU %';
+                box.append(lbl, cSpark); trendGrid.appendChild(box);
+              }
+              if (trendGrid.children.length > 0) card.appendChild(trendGrid);
+            }
+            body.appendChild(card);
           }
           if (latestHistogram) {
             const hCard = document.createElement('div'); hCard.className = 'card';
@@ -5364,6 +5690,48 @@ const vscode = acquireVsCodeApi();
         right.append(openRawBtn, copyPathBtn);
         fBar.append(left, right);
         host.appendChild(fBar);
+      }
+
+      // 1a. Live Thread Trend Sparkline (when watching across multiple samples)
+      if (liveThreadHistory.length >= 2) {
+        const tStrip = document.createElement('div');
+        tStrip.className = 'sparkline-grid';
+        tStrip.style.marginBottom = '8px';
+        const totSpark = mkSparklineSvg(liveThreadHistory.map((s) => s.totalThreads), {
+          label: 'Total live threads',
+          unit: '',
+          color: 'var(--blue)',
+        });
+        const runSpark = mkSparklineSvg(liveThreadHistory.map((s) => s.runnable), {
+          label: 'Runnable threads',
+          unit: '',
+          color: 'var(--green)',
+        });
+        const blkSpark = mkSparklineSvg(liveThreadHistory.map((s) => s.blocked), {
+          label: 'Blocked threads',
+          unit: '',
+          color: 'var(--red)',
+          min: 0,
+        });
+        if (totSpark) {
+          const b1 = document.createElement('div'); b1.className = 'sparkline-tile';
+          const l1 = document.createElement('div'); l1.className = 'muted';
+          l1.textContent = 'Total Threads (' + liveThreadHistory.length + ' samples)';
+          b1.append(l1, totSpark); tStrip.appendChild(b1);
+        }
+        if (runSpark) {
+          const b2 = document.createElement('div'); b2.className = 'sparkline-tile';
+          const l2 = document.createElement('div'); l2.className = 'muted';
+          l2.textContent = 'RUNNABLE';
+          b2.append(l2, runSpark); tStrip.appendChild(b2);
+        }
+        if (blkSpark) {
+          const b3 = document.createElement('div'); b3.className = 'sparkline-tile';
+          const l3 = document.createElement('div'); l3.className = 'muted';
+          l3.textContent = 'BLOCKED';
+          b3.append(l3, blkSpark); tStrip.appendChild(b3);
+        }
+        if (tStrip.children.length > 0) host.appendChild(tStrip);
       }
 
       // 1b. Actionable Thread Health Diagnostics (turns raw thread states into concrete findings)
@@ -7401,9 +7769,23 @@ const vscode = acquireVsCodeApi();
         if (typeof applyStackAnalysis === 'function') applyStackAnalysis(msg.analysis);
       } else if (msg.type === 'openQuickHttp') {
         void openHttpDrawer(msg.payload, msg.mode);
+      } else if (msg.type === 'liveWatchState') {
+        if (typeof msg.enabled === 'boolean') liveWatchEnabled = msg.enabled;
+        if (typeof msg.intervalMs === 'number') liveWatchIntervalMs = msg.intervalMs;
+        if (typeof msg.active === 'boolean') liveWatchActive = msg.active;
+        if (activeSection === 'java') {
+          redrawPreservingScroll(document.getElementById('java-body'), renderJavaWorkspace, true);
+        } else if (
+          activeSection === 'concurrency' &&
+          (subView.concurrency === 'health' || subView.concurrency === 'memory' || subView.concurrency === 'live')
+        ) {
+          redrawPreservingScroll(document.getElementById('conc-body'), renderConcurrencyWorkspace, true);
+        }
       } else if (msg.type === 'liveSnapshot') {
         latestLive = msg.snap;
-        if (activeSection === 'concurrency' && subView.concurrency === 'health') renderConcurrencyWorkspace();
+        if (activeSection === 'concurrency' && subView.concurrency === 'health') {
+          redrawPreservingScroll(document.getElementById('conc-body'), renderConcurrencyWorkspace, Boolean(msg.isWatch));
+        }
       } else if (msg.type === 'actuatorInspect') {
         latestActuatorInspect = msg.payload;
         subView.concurrency = 'health';
@@ -7421,7 +7803,10 @@ const vscode = acquireVsCodeApi();
       } else if (msg.type === 'jvmSnapshot') {
         latestJvm = msg.snapshot;
         jvmLoading = false;
-        if (activeSection === 'java') renderJavaWorkspace();
+        recordJvmMetricSample(msg.snapshot);
+        if (activeSection === 'java') {
+          redrawPreservingScroll(document.getElementById('java-body'), renderJavaWorkspace, Boolean(msg.isWatch));
+        }
       } else if (msg.type === 'jvmCommandResult') {
         jvmCmdOutput = msg.result;
         jvmCmdRunning = '';
@@ -7434,7 +7819,10 @@ const vscode = acquireVsCodeApi();
         if (interviewController) interviewController.onMasteredUpdate(msg.masteredIds || []);
       } else if (msg.type === 'memoryPulse') {
         latestMemory = msg.pulse;
-        if (activeSection === 'concurrency' && subView.concurrency === 'memory') renderConcurrencyWorkspace();
+        recordMemoryPulseSample(msg.pulse);
+        if (activeSection === 'concurrency' && subView.concurrency === 'memory') {
+          redrawPreservingScroll(document.getElementById('conc-body'), renderConcurrencyWorkspace, Boolean(msg.isWatch));
+        }
       } else if (msg.type === 'classHistogram') {
         latestHistogram = msg.report;
         histogramLoading = false;
@@ -7442,7 +7830,11 @@ const vscode = acquireVsCodeApi();
         if (activeSection === 'java') renderJavaWorkspace();
       } else if (msg.type === 'threadRadar') {
         latestRadar = msg.radar;
-        if (activeSection === 'concurrency' && subView.concurrency === 'live') renderThreadRadarInto(document.getElementById('live-radar-host'));
+        recordThreadRadarSample(msg.radar);
+        if (activeSection === 'concurrency' && subView.concurrency === 'live') {
+          const rHost = document.getElementById('live-radar-host');
+          redrawPreservingScroll(rHost, () => renderThreadRadarInto(rHost), Boolean(msg.isWatch));
+        }
       } else if (msg.type === 'jcmdVtDump') {
         latestJcmd = msg.dump;
         if (activeSection === 'concurrency' && subView.concurrency === 'live') renderJcmdInto(document.getElementById('jcmd-vt-host'));

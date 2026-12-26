@@ -540,4 +540,73 @@ describe('JVM panel webview DOM regressions', () => {
     rawToggle!.click();
     expect(javaBody.collectText()).toContain('total reserved 1048576K');
   });
+
+  it('provides Live Watch toggle, cadence selector, rolling sparklines, and live deltas across JVM updates', () => {
+    const { byId, postedMessages, sendFromHost } = bootWorkbenchDom({ section: 'java', sub: 'overview' });
+
+    // Initial snapshot + second live watch pulse with changed Heap, CPU, GC, and Threads
+    sendFromHost({ type: 'jvmSnapshot', snapshot: fullSnapshot, isWatch: false });
+    sendFromHost({
+      type: 'jvmSnapshot',
+      isWatch: true,
+      snapshot: {
+        ...fullSnapshot,
+        fetchedAt: '11:20:03',
+        uptimeSec: 3603,
+        liveThreadCount: 38,
+        memoryPulse: {
+          ...fullSnapshot.memoryPulse,
+          fetchedAt: '11:20:03',
+          heapUsedMb: 220,
+          heapPct: 21,
+          gcPauseCount: 16,
+          processCpuPct: 19.4,
+          uptimeSec: 3603,
+        },
+      },
+    });
+
+    const javaBody = byId.get('java-body')!;
+    const text = javaBody.collectText();
+    expect(text).toContain('220 / 1024 MB');
+    expect(text).toContain('+40.0 MB');
+    expect(text).toContain('16 pauses');
+    expect(text).toContain('(+12)');
+    expect(text).toContain('Live Threads (+4)');
+    expect(text).toContain('Live telemetry window: 2 samples');
+
+    // Accessible inline SVG sparklines rendered with role="img" and descriptive aria-label
+    const sparklines = javaBody.querySelectorAll('.wb-sparkline');
+    expect(sparklines.length).toBeGreaterThanOrEqual(3);
+    expect(sparklines[0].getAttribute('role')).toBe('img');
+    expect(sparklines[0].getAttribute('aria-label')).toContain('2 samples');
+
+    // Live Watch toggle button toggles enabled state and posts setLiveWatch
+    const watchBtn = javaBody.querySelector('.watch-toggle');
+    expect(watchBtn).not.toBeNull();
+    expect(watchBtn!.getAttribute('aria-pressed')).toBe('true');
+    expect(watchBtn!.textContent).toContain('Live');
+    watchBtn!.click();
+    expect(postedMessages).toContainEqual({
+      type: 'setLiveWatch',
+      enabled: false,
+      intervalMs: 3000,
+    });
+    const pausedBtn = javaBody.querySelector('.watch-toggle');
+    expect(pausedBtn!.getAttribute('aria-pressed')).toBe('false');
+    expect(pausedBtn!.textContent).toContain('Paused');
+
+    // Changing refresh cadence select posts updated interval and resumes watch
+    const intervalSel = javaBody.querySelector('.watch-interval');
+    expect(intervalSel).not.toBeNull();
+    intervalSel!.value = '1000';
+    for (const fn of intervalSel!.listeners.get('change') ?? []) {
+      fn({ target: intervalSel });
+    }
+    expect(postedMessages).toContainEqual({
+      type: 'setLiveWatch',
+      enabled: true,
+      intervalMs: 1000,
+    });
+  });
 });

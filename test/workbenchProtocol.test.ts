@@ -17,6 +17,9 @@ describe('workbenchProtocol', () => {
     expect(parseWebviewMessage({ type: 'exportOpenApi' })).toBeDefined();
     expect(parseWebviewMessage({ type: 'exportHttpCollection' })).toBeDefined();
     expect(parseWebviewMessage({ type: 'selectJvmPid', pid: '4242' })).toBeDefined();
+    expect(parseWebviewMessage({ type: 'setLiveWatch', enabled: true, intervalMs: 2000 })).toBeDefined();
+    expect(parseWebviewMessage({ type: 'setLiveWatch', enabled: false })).toBeDefined();
+    expect(parseWebviewMessage({ type: 'setLiveWatch', intervalMs: 5000 })).toBeDefined();
   });
 
   it('rejects malformed, unknown, or invalid payloads', () => {
@@ -30,5 +33,9 @@ describe('workbenchProtocol', () => {
     expect(parseWebviewMessage({ type: 'setLoggerLevel', logger: 'ROOT' })).toBeUndefined();
     expect(parseWebviewMessage({ type: 'runJvmCommand', commandId: '' })).toBeUndefined();
     expect(parseWebviewMessage({ type: 'dismissTooltip', topicId: '' })).toBeUndefined();
+    expect(parseWebviewMessage({ type: 'setLiveWatch' })).toBeUndefined();
+    expect(parseWebviewMessage({ type: 'setLiveWatch', enabled: 'yes' })).toBeUndefined();
+    expect(parseWebviewMessage({ type: 'setLiveWatch', intervalMs: 200 })).toBeUndefined();
+    expect(parseWebviewMessage({ type: 'setLiveWatch', intervalMs: 999999 })).toBeUndefined();
   });
 });

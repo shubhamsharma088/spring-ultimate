@@ -255,6 +255,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     index.setRuntimeActuatorAuthHeader(storedAuth);
   }
 
+  const actuatorTreeView = vscode.window.createTreeView('springUltimate.actuator', {
+    treeDataProvider: actuatorTree,
+  });
+  actuatorTree.setVisible(actuatorTreeView.visible);
+
+  const javaExplorerTreeView = vscode.window.createTreeView('springUltimate.javaExplorer', {
+    treeDataProvider: javaExplorerTree,
+  });
+  javaExplorerTree.setVisible(javaExplorerTreeView.visible);
+
   context.subscriptions.push(
     index,
     runtime,
@@ -280,10 +290,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     index.onDidChange(updateProfileBar),
     runtime.onDidSessionChange(updateRuntimeBar),
     vscode.window.registerTreeDataProvider('springUltimate.endpoints', endpointsTree),
-    vscode.window.registerTreeDataProvider('springUltimate.actuator', actuatorTree),
+    actuatorTreeView,
+    actuatorTreeView.onDidChangeVisibility((e) => actuatorTree.setVisible(e.visible)),
     vscode.window.registerTreeDataProvider('springUltimate.services', servicesTree),
     vscode.window.registerTreeDataProvider('springUltimate.beans', beansTree),
-    vscode.window.registerTreeDataProvider('springUltimate.javaExplorer', javaExplorerTree),
+    javaExplorerTreeView,
+    javaExplorerTreeView.onDidChangeVisibility((e) => javaExplorerTree.setVisible(e.visible)),
     vscode.window.registerTreeDataProvider('springUltimate.properties', propertiesTree),
     vscode.commands.registerCommand('springUltimate.endpoints.expandAll', () => endpointsTree.expandAll()),
     vscode.commands.registerCommand('springUltimate.endpoints.collapseAll', () => endpointsTree.collapseAll()),
@@ -440,7 +452,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('springUltimate.toggleActuatorAutoRefresh', () => {
       const enabled = actuatorTree.toggleAutoRefresh();
       vscode.window.showInformationMessage(
-        enabled ? 'Spring Actuator auto-refresh enabled.' : 'Spring Actuator auto-refresh paused.'
+        enabled ? 'Live Actuator watch enabled.' : 'Live Actuator watch paused.'
+      );
+    }),
+
+    vscode.commands.registerCommand('springUltimate.toggleJvmAutoRefresh', () => {
+      const enabled = javaExplorerTree.toggleAutoRefresh();
+      vscode.window.showInformationMessage(
+        enabled ? 'Live JVM watch enabled.' : 'Live JVM watch paused.'
       );
     }),
 

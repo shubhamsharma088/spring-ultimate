@@ -36,8 +36,11 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
 
   private snapshot: ActuatorSnapshot | undefined;
   private foreignAppWarning: string | undefined;
+  private autoRefreshEnabled: boolean;
+  private visible = false;
   private autoRefreshTimer: NodeJS.Timeout | undefined;
   private isRefreshing = false;
+  private disposed = false;
   private lastRuntimeStatus = 'idle';
   private readonly expandState = new TreeExpandState('springUltimate.actuator.allExpanded', true);
   private readonly disposables: vscode.Disposable[] = [];
@@ -46,10 +49,28 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
     private readonly index: SpringIndex,
     private readonly runtime?: SpringRuntimeSessionManager
   ) {
+    this.autoRefreshEnabled = vscode.workspace
+      .getConfiguration('springUltimate')
+      .get<boolean>('liveWatchEnabled', true);
+    this.syncWatchContext();
+
     // Only re-probe Actuator when base URL / port config actually changes — never on Java edits
     this.disposables.push(
       index.onDidChangeEndpointConfig(() => {
         void this.refresh();
+      }),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (
+          e.affectsConfiguration('springUltimate.liveWatchEnabled') ||
+          e.affectsConfiguration('springUltimate.autoRefreshIntervalMs')
+        ) {
+          this.autoRefreshEnabled = vscode.workspace
+            .getConfiguration('springUltimate')
+            .get<boolean>('liveWatchEnabled', true);
+          this.syncWatchContext();
+          this.syncWatchTimer(false);
+          this._onDidChangeTreeData.fire();
+        }
       })
     );
 
@@ -73,25 +94,65 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
     }
   }
 
+  private syncWatchContext(): void {
+    void vscode.commands.executeCommand(
+      'setContext',
+      'springUltimate.actuator.watching',
+      this.autoRefreshEnabled
+    );
+  }
+
+  private clearWatchTimer(): void {
+    if (this.autoRefreshTimer) {
+      clearTimeout(this.autoRefreshTimer);
+      this.autoRefreshTimer = undefined;
+    }
+  }
+
+  private getWatchDelayMs(): number {
+    const interval = Math.max(
+      1000,
+      vscode.workspace
+        .getConfiguration('springUltimate')
+        .get<number>('autoRefreshIntervalMs', 3000)
+    );
+    return this.snapshot?.online ? interval : Math.max(interval, 5000);
+  }
+
+  private syncWatchTimer(triggerImmediate: boolean): void {
+    this.clearWatchTimer();
+    if (this.disposed || !this.visible || !this.autoRefreshEnabled) return;
+    if (triggerImmediate) {
+      void this.runWatchTick();
+      return;
+    }
+    this.autoRefreshTimer = setTimeout(() => {
+      this.autoRefreshTimer = undefined;
+      void this.runWatchTick();
+    }, this.getWatchDelayMs());
+  }
+
+  private async runWatchTick(): Promise<void> {
+    if (this.disposed || !this.visible || !this.autoRefreshEnabled) return;
+    await this.refresh();
+    this.syncWatchTimer(false);
+  }
+
   public isAutoRefreshEnabled(): boolean {
-    return this.autoRefreshTimer !== undefined;
+    return this.autoRefreshEnabled;
   }
 
   public toggleAutoRefresh(): boolean {
-    if (this.autoRefreshTimer) {
-      clearInterval(this.autoRefreshTimer);
-      this.autoRefreshTimer = undefined;
-      this._onDidChangeTreeData.fire();
-      return false;
-    }
-    const interval = vscode.workspace
-      .getConfiguration('springUltimate')
-      .get<number>('autoRefreshIntervalMs', 3000);
-    this.autoRefreshTimer = setInterval(() => {
-      void this.refresh();
-    }, Math.max(1000, interval));
-    void this.refresh();
-    return true;
+    this.autoRefreshEnabled = !this.autoRefreshEnabled;
+    this.syncWatchContext();
+    this.syncWatchTimer(this.autoRefreshEnabled);
+    this._onDidChangeTreeData.fire();
+    return this.autoRefreshEnabled;
+  }
+
+  public setVisible(visible: boolean): void {
+    this.visible = visible;
+    this.syncWatchTimer(visible && this.autoRefreshEnabled);
   }
 
   public async refresh(): Promise<void> {
@@ -207,7 +268,7 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
       undefined,
       { title: 'actuator-health.json', data: snap.health ?? { status: statusText } }
     );
-    statusNode.description = `${this.isAutoRefreshEnabled() ? 'Auto-refresh ON • ' : ''}${snap.fetchedAt}`;
+    statusNode.description = `${this.isAutoRefreshEnabled() ? '● LIVE • ' : ''}${snap.fetchedAt}`;
     statusNode.iconPath = new vscode.ThemeIcon(
       statusText === 'UP' ? 'pass-filled' : 'error',
       new vscode.ThemeColor(statusText === 'UP' ? 'charts.green' : 'charts.red')
@@ -732,9 +793,8 @@ export class ActuatorTreeProvider implements vscode.TreeDataProvider<ActuatorNod
   }
 
   public dispose(): void {
-    if (this.autoRefreshTimer) {
-      clearInterval(this.autoRefreshTimer);
-    }
+    this.disposed = true;
+    this.clearWatchTimer();
     this.disposables.forEach((d) => d.dispose());
     this._onDidChangeTreeData.dispose();
   }

@@ -743,6 +743,20 @@ async function fetchActuatorEnvAndSystemProperties(
   }
 }
 
+export interface JvmSnapshotOptions {
+  /**
+   * 'full' (default) runs all jcmd & Actuator queries.
+   * 'pulse' reuses immutable per-PID metadata from `previousSnapshot` and only refreshes
+   * dynamic live metrics so multi-second live watch loops stay lightweight.
+   */
+  mode?: 'full' | 'pulse';
+  previousSnapshot?: LiveJvmSnapshot;
+  /** In pulse mode, refresh GC.heap_info and (if enabled) Native Memory summary. */
+  includeHeapRegions?: boolean;
+  /** In pulse mode, refresh Compiler.codecache (and classloader stats when Actuator is absent). */
+  includeRuntimeStats?: boolean;
+}
+
 /**
  * Fetches a comprehensive live JVM snapshot combining workspace-isolated `jcmd` diagnostics
  * and workspace-verified Spring Boot Actuator JVM metrics.
@@ -751,9 +765,12 @@ export async function fetchLiveJvmSnapshot(
   actuatorBaseUrl: string,
   authHeader: string | undefined,
   workspaceIdentity: WorkspaceJvmIdentity,
-  preferredPid?: string
+  preferredPid?: string,
+  options?: JvmSnapshotOptions
 ): Promise<LiveJvmSnapshot> {
   const fetchedAt = new Date().toLocaleTimeString();
+  const isPulse = options?.mode === 'pulse';
+  const prev = options?.previousSnapshot;
 
   const effectiveIdentity: WorkspaceJvmIdentity =
     actuatorBaseUrl && !workspaceIdentity.actuatorUrl
@@ -798,36 +815,50 @@ export async function fetchLiveJvmSnapshot(
 
   if (!chosen) {
     if (hasActuator && memoryPulse) {
-      const { env, sysProps: actSysProps } = await fetchActuatorEnvAndSystemProperties(
-        actuatorBaseUrl,
-        authHeader
-      );
-      // Secondary identity verification via /actuator/env (catches Windows / container / non-lsof foreign apps)
-      if (env) {
-        const matchCheck = verifyActuatorMatchesWorkspace({ online: true, env }, workspaceIdentity);
-        if (!matchCheck.matches) {
-          return {
-            online: false,
-            fetchedAt,
-            source: 'offline',
-            jvmArgs: [],
-            classPathCount: 0,
-            flags: [],
-            systemProperties: [],
-            memoryPools: [],
-            heapRegions: [],
-            codeCache: [],
-            classLoaders: [],
-            bufferPools: [],
-            nativeMemory: { enabled: false, categories: [] },
-            availableJvms: [],
-            error: `Ignored Actuator at ${actuatorBaseUrl}: ${matchCheck.reason}. Start this workspace's Spring Boot app to inspect its JVM.`,
-          };
+      const canReuseActuatorMeta =
+        isPulse && prev?.online && prev.source === 'actuator' && prev.systemProperties.length > 0;
+      let actSysProps: JvmSysPropEntry[];
+      if (canReuseActuatorMeta) {
+        actSysProps = prev.systemProperties;
+      } else {
+        const { env, sysProps } = await fetchActuatorEnvAndSystemProperties(
+          actuatorBaseUrl,
+          authHeader
+        );
+        // Secondary identity verification via /actuator/env (catches Windows / container / non-lsof foreign apps)
+        if (env) {
+          const matchCheck = verifyActuatorMatchesWorkspace({ online: true, env }, workspaceIdentity);
+          if (!matchCheck.matches) {
+            return {
+              online: false,
+              fetchedAt,
+              source: 'offline',
+              jvmArgs: [],
+              classPathCount: 0,
+              flags: [],
+              systemProperties: [],
+              memoryPools: [],
+              heapRegions: [],
+              codeCache: [],
+              classLoaders: [],
+              bufferPools: [],
+              nativeMemory: { enabled: false, categories: [] },
+              availableJvms: [],
+              error: `Ignored Actuator at ${actuatorBaseUrl}: ${matchCheck.reason}. Start this workspace's Spring Boot app to inspect its JVM.`,
+            };
+          }
         }
+        actSysProps = sysProps;
       }
-      const jdkVersion = actSysProps.find((p) => p.key === 'java.version')?.value;
-      const vmName = actSysProps.find((p) => p.key === 'java.vm.name')?.value;
-      const vmVendor = actSysProps.find((p) => p.key === 'java.vm.vendor')?.value;
+      const jdkVersion = canReuseActuatorMeta
+        ? prev.jdkVersion
+        : actSysProps.find((p) => p.key === 'java.version')?.value;
+      const vmName = canReuseActuatorMeta
+        ? prev.vmName
+        : actSysProps.find((p) => p.key === 'java.vm.name')?.value;
+      const vmVendor = canReuseActuatorMeta
+        ? prev.vmVendor
+        : actSysProps.find((p) => p.key === 'java.vm.vendor')?.value;
       return {
         online: true,
         fetchedAt,
@@ -882,6 +913,55 @@ export async function fetchLiveJvmSnapshot(
       timeoutMs,
       maxBuffer: 8 * 1024 * 1024,
     }).catch(() => '');
+
+  // Lightweight pulse mode: reuse immutable per-PID metadata and only re-query changing telemetry
+  if (isPulse && prev?.online && prev.pid === chosen.pid) {
+    const needUptime = !hasActuator || memoryPulse?.uptimeSec === undefined;
+    const needHeap = !hasActuator || Boolean(options?.includeHeapRegions);
+    const needNmt = Boolean(options?.includeHeapRegions && prev.nativeMemory.enabled);
+    const needCodeCache = Boolean(options?.includeRuntimeStats);
+    const needClassLoaders = Boolean(options?.includeRuntimeStats && !hasActuator);
+
+    const [uptimeOut, heapOut, codeCacheOut, nmtOut, clOut] = await Promise.all([
+      needUptime ? runSafeJcmd(['VM.uptime'], 4000) : Promise.resolve(''),
+      needHeap ? runSafeJcmd(['GC.heap_info'], 4500) : Promise.resolve(''),
+      needCodeCache ? runSafeJcmd(['Compiler.codecache'], 4500) : Promise.resolve(''),
+      needNmt ? runSafeJcmd(['VM.native_memory', 'summary'], 4500) : Promise.resolve(''),
+      needClassLoaders ? runSafeJcmd(['VM.classloader_stats'], 5500) : Promise.resolve(''),
+    ]);
+
+    const uptimeSec =
+      memoryPulse?.uptimeSec ??
+      (uptimeOut ? parseVmUptimeOutput(uptimeOut) : undefined) ??
+      prev.uptimeSec;
+    const heapRegions = heapOut ? parseHeapInfoOutput(heapOut) : prev.heapRegions;
+    const codeCache = codeCacheOut ? parseCodeCacheOutput(codeCacheOut) : prev.codeCache;
+    const nativeMemory = nmtOut ? parseNativeMemoryOutput(nmtOut) : prev.nativeMemory;
+    const clStats = clOut ? parseClassLoaderStatsOutput(clOut) : undefined;
+
+    return {
+      ...prev,
+      online: true,
+      fetchedAt,
+      source: hasActuator ? 'jcmd+actuator' : 'jcmd',
+      uptimeSec,
+      memoryPulse: hasActuator ? memoryPulse : undefined,
+      memoryPools: hasActuator ? actuatorExtras.memoryPools : prev.memoryPools,
+      heapRegions,
+      rawHeapInfo: heapOut.trim() || prev.rawHeapInfo,
+      codeCache,
+      classLoaders: clStats ? clStats.loaders : prev.classLoaders,
+      totalLoadedClasses:
+        clStats?.totalClasses ?? actuatorExtras.loadedClasses ?? prev.totalLoadedClasses,
+      unloadedClasses: actuatorExtras.unloadedClasses ?? prev.unloadedClasses,
+      liveThreadCount: actuatorExtras.liveThreads ?? prev.liveThreadCount,
+      daemonThreadCount: actuatorExtras.daemonThreads ?? prev.daemonThreadCount,
+      peakThreadCount: actuatorExtras.peakThreads ?? prev.peakThreadCount,
+      bufferPools: hasActuator ? actuatorExtras.bufferPools : prev.bufferPools,
+      nativeMemory,
+      availableJvms: jvms.map((j) => ({ pid: j.pid, cmd: j.cmd, matchReason: j.matchReason })),
+    };
+  }
 
   // Run jcmd in small batches of 3 (instead of 9 concurrent attaches) to avoid HotSpot Attach Listener contention/timeouts
   const [verOut, uptimeOut, cmdLineOut] = await Promise.all([

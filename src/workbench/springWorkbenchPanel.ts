@@ -19,6 +19,7 @@ import { diffThreadDumpSnapshots, DiffableThread } from '../actuator/threadDiff'
 import { fetchActuatorStartupBreakdown } from '../actuator/startupInspector';
 import {
   fetchLiveJvmSnapshot,
+  LiveJvmSnapshot,
   runJvmDiagnosticCommand,
   triggerJvmGc,
 } from '../actuator/jvmInspector';
@@ -76,6 +77,7 @@ export class SpringWorkbenchPanel {
   private readonly disposables: vscode.Disposable[] = [];
 
   private activeSection: WorkbenchSection = 'arch';
+  private activeSub: string | undefined;
   private focusBean: string | undefined;
   private selectedJvmPid: string | undefined;
   private pendingRoute: WorkbenchRoute | undefined;
@@ -86,6 +88,15 @@ export class SpringWorkbenchPanel {
   private readonly pendingReadyActions: Array<() => void | Promise<void>> = [];
   private webviewReady = false;
   private dirty = false;
+
+  // Live Watch state (host-driven, auto-pauses when hidden or on static views)
+  private liveWatchEnabled = true;
+  private liveWatchIntervalMs = 3000;
+  private watchTimer: NodeJS.Timeout | undefined;
+  private watchInFlight = false;
+  private lastWatchOnline = true;
+  private lastJvmSnapshot: LiveJvmSnapshot | undefined;
+  private disposed = false;
 
   // HTTP / SSE state
   private sseAbort: AbortController | undefined;
@@ -444,8 +455,16 @@ export class SpringWorkbenchPanel {
   ) {
     this.host = host;
     this.activeSection = initialRoute.section;
+    this.activeSub = initialRoute.sub;
     this.focusBean = initialRoute.focusBean;
     this.pendingRoute = initialRoute;
+
+    const cfg = vscode.workspace.getConfiguration('springUltimate');
+    this.liveWatchEnabled = cfg.get<boolean>('liveWatchEnabled', true);
+    this.liveWatchIntervalMs = Math.max(
+      1000,
+      Math.min(30000, Math.round(cfg.get<number>('autoRefreshIntervalMs', 3000)))
+    );
 
     const initialHttp = buildHttpPayload(
       context,
@@ -475,11 +494,12 @@ export class SpringWorkbenchPanel {
     );
 
     const rt = SpringWorkbenchPanel.runtimeManager;
-    const onVisibilityRestored = () => {
+    const onVisibilityChanged = () => {
       if (this.panel.visible && this.dirty && this.webviewReady) {
         this.dirty = false;
         void this.pushWorkspaceData();
       }
+      this.syncLiveWatch(this.panel.visible);
     };
     this.disposables.push(
       index.onDidChange(() => {
@@ -489,9 +509,23 @@ export class SpringWorkbenchPanel {
           this.dirty = true;
         }
       }),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (
+          e.affectsConfiguration('springUltimate.liveWatchEnabled') ||
+          e.affectsConfiguration('springUltimate.autoRefreshIntervalMs')
+        ) {
+          const nextCfg = vscode.workspace.getConfiguration('springUltimate');
+          this.liveWatchEnabled = nextCfg.get<boolean>('liveWatchEnabled', true);
+          this.liveWatchIntervalMs = Math.max(
+            1000,
+            Math.min(30000, Math.round(nextCfg.get<number>('autoRefreshIntervalMs', 3000)))
+          );
+          this.syncLiveWatch(false);
+        }
+      }),
       this.host.kind === 'panel'
-        ? this.host.view.onDidChangeVisibility(onVisibilityRestored)
-        : this.host.panel.onDidChangeViewState(onVisibilityRestored),
+        ? this.host.view.onDidChangeVisibility(onVisibilityChanged)
+        : this.host.panel.onDidChangeViewState(onVisibilityChanged),
       this.host.kind === 'panel'
         ? this.host.view.onDidDispose(() => this.dispose())
         : this.host.panel.onDidDispose(() => this.dispose()),
@@ -534,13 +568,16 @@ export class SpringWorkbenchPanel {
         }),
         rt.onDidAppBecomeReady(() => {
           if (!this.webviewReady) return;
+          this.lastWatchOnline = true;
+          this.lastJvmSnapshot = undefined;
           void Promise.all([this.pushLiveSnapshot(), this.pushMemoryPulse()]);
           if (this.activeSection === 'java') {
-            void this.pushJvmSnapshot();
+            void this.pushJvmSnapshot('full');
           }
           if (this.activeSection === 'concurrency') {
             void this.pushThreadRadar();
           }
+          this.syncLiveWatch(false);
         })
       );
     }
@@ -588,6 +625,9 @@ export class SpringWorkbenchPanel {
 
   private applyRoute(route: WorkbenchRoute): void {
     this.activeSection = route.section;
+    if (route.sub !== undefined) {
+      this.activeSub = route.sub;
+    }
     if (route.focusBean !== undefined) {
       this.focusBean = route.focusBean;
     }
@@ -650,6 +690,8 @@ export class SpringWorkbenchPanel {
         void rt.tryAutoAttachExternal();
       }
     }
+
+    this.syncLiveWatch(false);
   }
 
   private async pushWorkspaceData(): Promise<void> {
@@ -749,13 +791,14 @@ export class SpringWorkbenchPanel {
           void fn();
         }
       }
+      this.syncLiveWatch(false);
       return;
     }
 
     if (type === 'refresh') {
       await this.pushWorkspaceData();
       if (this.activeSection === 'java') {
-        await this.pushJvmSnapshot();
+        await this.pushJvmSnapshot('full');
       }
       if (this.activeSection === 'concurrency') {
         await Promise.all([this.pushLiveSnapshot(), this.pushMemoryPulse()]);
@@ -763,10 +806,29 @@ export class SpringWorkbenchPanel {
       return;
     }
 
+    if (type === 'setLiveWatch') {
+      if (typeof msg.enabled === 'boolean') {
+        this.liveWatchEnabled = msg.enabled;
+      }
+      if (typeof msg.intervalMs === 'number' && Number.isFinite(msg.intervalMs)) {
+        this.liveWatchIntervalMs = Math.max(1000, Math.min(30000, Math.round(msg.intervalMs)));
+      }
+      this.syncLiveWatch(this.liveWatchEnabled);
+      return;
+    }
+
     if (type === 'sectionChanged' && typeof msg.section === 'string') {
+      const prevSection = this.activeSection;
       this.activeSection = msg.section as WorkbenchSection;
+      if (typeof msg.sub === 'string') {
+        this.activeSub = msg.sub;
+      }
       if (this.activeSection === 'java') {
-        await this.pushJvmSnapshot();
+        const needFull = prevSection !== 'java' || !this.lastJvmSnapshot?.online;
+        await this.pushJvmSnapshot(needFull ? 'full' : 'pulse', {
+          includeHeapRegions: this.activeSub === 'memory',
+          includeRuntimeStats: this.activeSub === 'runtime',
+        });
       } else if (this.activeSection === 'concurrency') {
         if (msg.sub === 'health' || msg.sub === 'memory') {
           await Promise.all([this.pushLiveSnapshot(), this.pushMemoryPulse()]);
@@ -779,6 +841,7 @@ export class SpringWorkbenchPanel {
           void rt.tryAutoAttachExternal();
         }
       }
+      this.syncLiveWatch(false);
       return;
     }
 
@@ -842,14 +905,15 @@ export class SpringWorkbenchPanel {
     if (type === 'selectJvmPid' && typeof msg.pid === 'string') {
       const targetPid = msg.pid.trim() || undefined;
       this.selectedJvmPid = targetPid;
+      this.lastJvmSnapshot = undefined;
       const rt = SpringWorkbenchPanel.runtimeManager;
       if (rt && targetPid) {
         await rt.selectJvmPid(targetPid);
         await this.pushWorkspaceData();
         this.hydrateLogsFromRuntime();
-        await Promise.all([this.pushJvmSnapshot(), this.pushLiveSnapshot(), this.pushMemoryPulse()]);
+        await Promise.all([this.pushJvmSnapshot('full'), this.pushLiveSnapshot(), this.pushMemoryPulse()]);
       } else {
-        await this.pushJvmSnapshot();
+        await this.pushJvmSnapshot('full');
       }
       return;
     }
@@ -992,7 +1056,7 @@ export class SpringWorkbenchPanel {
       return;
     }
     if (type === 'refreshJvm') {
-      await this.pushJvmSnapshot();
+      await this.pushJvmSnapshot('full');
       return;
     }
     if (type === 'runJvmCommand' && typeof msg.commandId === 'string') {
@@ -1369,16 +1433,146 @@ export class SpringWorkbenchPanel {
     });
   }
 
-  private async pushJvmSnapshot(): Promise<void> {
+  private getWatchTarget():
+    | 'jvm-overview'
+    | 'jvm-memory'
+    | 'jvm-runtime'
+    | 'health'
+    | 'memory'
+    | 'threads'
+    | undefined {
+    if (this.activeSection === 'java') {
+      const sub = this.activeSub || 'overview';
+      if (sub === 'memory') return 'jvm-memory';
+      if (sub === 'runtime') return 'jvm-runtime';
+      if (sub === 'flags' || sub === 'jcmd') return undefined;
+      return 'jvm-overview';
+    }
+    if (this.activeSection === 'concurrency') {
+      if (this.activeSub === 'health') return 'health';
+      if (this.activeSub === 'memory') return 'memory';
+      if (this.activeSub === 'live') return 'threads';
+    }
+    return undefined;
+  }
+
+  private clearWatchTimer(): void {
+    if (this.watchTimer) {
+      clearTimeout(this.watchTimer);
+      this.watchTimer = undefined;
+    }
+  }
+
+  private syncLiveWatch(triggerImmediate = false): void {
+    this.clearWatchTimer();
+    const target = this.getWatchTarget();
+    const shouldRun =
+      !this.disposed &&
+      this.webviewReady &&
+      this.panel.visible &&
+      this.liveWatchEnabled &&
+      Boolean(target);
+
+    if (this.webviewReady && !this.disposed) {
+      void this.panel.webview.postMessage({
+        type: 'liveWatchState',
+        enabled: this.liveWatchEnabled,
+        intervalMs: this.liveWatchIntervalMs,
+        active: shouldRun,
+        target: target ?? null,
+      });
+    }
+
+    if (!shouldRun) return;
+
+    if (triggerImmediate) {
+      void this.runWatchTick();
+    } else {
+      this.scheduleNextWatchTick();
+    }
+  }
+
+  private scheduleNextWatchTick(): void {
+    this.clearWatchTimer();
+    if (
+      this.disposed ||
+      !this.webviewReady ||
+      !this.panel.visible ||
+      !this.liveWatchEnabled ||
+      !this.getWatchTarget()
+    ) {
+      return;
+    }
+    const delay = this.lastWatchOnline
+      ? this.liveWatchIntervalMs
+      : Math.max(this.liveWatchIntervalMs, 5000);
+    this.watchTimer = setTimeout(() => {
+      this.watchTimer = undefined;
+      void this.runWatchTick();
+    }, delay);
+  }
+
+  private async runWatchTick(): Promise<void> {
+    if (
+      this.disposed ||
+      this.watchInFlight ||
+      !this.webviewReady ||
+      !this.panel.visible ||
+      !this.liveWatchEnabled
+    ) {
+      return;
+    }
+    const target = this.getWatchTarget();
+    if (!target) return;
+
+    this.watchInFlight = true;
+    try {
+      if (target === 'jvm-overview') {
+        await this.pushJvmSnapshot('pulse', { includeHeapRegions: false, includeRuntimeStats: false });
+      } else if (target === 'jvm-memory') {
+        await this.pushJvmSnapshot('pulse', { includeHeapRegions: true, includeRuntimeStats: false });
+      } else if (target === 'jvm-runtime') {
+        await this.pushJvmSnapshot('pulse', { includeHeapRegions: false, includeRuntimeStats: true });
+      } else if (target === 'health') {
+        await this.pushLiveSnapshot(true);
+      } else if (target === 'memory') {
+        await this.pushMemoryPulse(true);
+      } else if (target === 'threads') {
+        await this.pushThreadRadar(true);
+      }
+    } catch (err) {
+      logger.debug('workbenchPanel', 'Live watch tick failed', err);
+    } finally {
+      this.watchInFlight = false;
+      this.scheduleNextWatchTick();
+    }
+  }
+
+  private async pushJvmSnapshot(
+    mode: 'full' | 'pulse' = 'full',
+    opts?: { includeHeapRegions?: boolean; includeRuntimeStats?: boolean }
+  ): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
     const identity = rt ? rt.getWorkspaceIdentity() : this.buildFallbackWorkspaceIdentity();
     const snapshot = await fetchLiveJvmSnapshot(
       this.index.getActuatorBaseUrl(),
       this.index.getActuatorAuthHeader(),
       identity,
-      this.selectedJvmPid ?? rt?.getPreferredPid()
+      this.selectedJvmPid ?? rt?.getPreferredPid(),
+      mode === 'pulse'
+        ? {
+            mode: 'pulse',
+            previousSnapshot: this.lastJvmSnapshot,
+            includeHeapRegions: opts?.includeHeapRegions,
+            includeRuntimeStats: opts?.includeRuntimeStats,
+          }
+        : undefined
     );
-    void this.panel.webview.postMessage({ type: 'jvmSnapshot', snapshot });
+    this.lastJvmSnapshot = snapshot;
+    this.lastWatchOnline = snapshot.online;
+    if (!this.disposed) {
+      void this.panel.webview.postMessage({ type: 'jvmSnapshot', snapshot, isWatch: mode === 'pulse' });
+    }
   }
 
   public async refreshStartupBreakdown(): Promise<void> {
@@ -1462,15 +1656,17 @@ export class SpringWorkbenchPanel {
     void this.panel.webview.postMessage({ type: 'threadDiffResult', diff });
   }
 
-  private async pushLiveSnapshot(): Promise<void> {
+  private async pushLiveSnapshot(isWatch = false): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
     const actuatorUrl = this.index.getActuatorBaseUrl();
     if (rt) {
       const portCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl);
       if (!portCheck.ok) {
+        this.lastWatchOnline = false;
         this.index.setLiveRuntimeBeans(undefined);
         void this.panel.webview.postMessage({
           type: 'liveSnapshot',
+          isWatch,
           snap: {
             online: false,
             baseUrl: actuatorUrl,
@@ -1493,9 +1689,11 @@ export class SpringWorkbenchPanel {
     if (snap.online && rt) {
       const actCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl, snap);
       if (!actCheck.ok) {
+        this.lastWatchOnline = false;
         this.index.setLiveRuntimeBeans(undefined);
         void this.panel.webview.postMessage({
           type: 'liveSnapshot',
+          isWatch,
           snap: {
             online: false,
             baseUrl: actuatorUrl,
@@ -1507,20 +1705,23 @@ export class SpringWorkbenchPanel {
         return;
       }
     }
+    this.lastWatchOnline = snap.online;
     if (snap.online && snap.beans) {
       this.index.setLiveRuntimeBeans(snap.beans);
     }
-    void this.panel.webview.postMessage({ type: 'liveSnapshot', snap });
+    void this.panel.webview.postMessage({ type: 'liveSnapshot', snap, isWatch });
   }
 
-  private async pushMemoryPulse(): Promise<void> {
+  private async pushMemoryPulse(isWatch = false): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
     const actuatorUrl = this.index.getActuatorBaseUrl();
     if (rt) {
       const portCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl);
       if (!portCheck.ok) {
+        this.lastWatchOnline = false;
         void this.panel.webview.postMessage({
           type: 'memoryPulse',
+          isWatch,
           pulse: {
             online: false,
             fetchedAt: new Date().toLocaleTimeString(),
@@ -1539,7 +1740,8 @@ export class SpringWorkbenchPanel {
       actuatorUrl,
       this.index.getActuatorAuthHeader()
     );
-    void this.panel.webview.postMessage({ type: 'memoryPulse', pulse });
+    this.lastWatchOnline = pulse.online;
+    void this.panel.webview.postMessage({ type: 'memoryPulse', pulse, isWatch });
   }
 
   private async pushClassHistogram(): Promise<void> {
@@ -1565,12 +1767,13 @@ export class SpringWorkbenchPanel {
     }
   }
 
-  private async pushThreadRadar(): Promise<void> {
+  private async pushThreadRadar(isWatch = false): Promise<void> {
     const rt = SpringWorkbenchPanel.runtimeManager;
     const actuatorUrl = this.index.getActuatorBaseUrl();
     if (rt) {
       const portCheck = await rt.verifyTargetBelongsToWorkspace(actuatorUrl);
       if (!portCheck.ok) {
+        this.lastWatchOnline = false;
         const offlineRadar: LiveThreadRadar = {
           online: false,
           fetchedAt: new Date().toLocaleTimeString(),
@@ -1582,7 +1785,7 @@ export class SpringWorkbenchPanel {
           deadlocks: [],
           metrics: {},
         };
-        if (this.webviewReady) void this.panel.webview.postMessage({ type: 'threadRadar', radar: offlineRadar });
+        if (this.webviewReady) void this.panel.webview.postMessage({ type: 'threadRadar', radar: offlineRadar, isWatch });
         else this.pendingThreadRadar = offlineRadar;
         return;
       }
@@ -1592,8 +1795,9 @@ export class SpringWorkbenchPanel {
       this.index.getActuatorAuthHeader(),
       this.getAppPackagePrefixes()
     );
+    this.lastWatchOnline = radar.online;
     if (this.webviewReady) {
-      void this.panel.webview.postMessage({ type: 'threadRadar', radar });
+      void this.panel.webview.postMessage({ type: 'threadRadar', radar, isWatch });
     } else {
       this.pendingThreadRadar = radar;
     }
@@ -2046,6 +2250,8 @@ export class SpringWorkbenchPanel {
   }
 
   public dispose(): void {
+    this.disposed = true;
+    this.clearWatchTimer();
     this.stopSseStream();
     if (this.host.kind === 'panel') {
       if (SpringWorkbenchPanel.viewInstance === this) {

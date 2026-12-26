@@ -25,6 +25,7 @@ export const ALLOWED_WEBVIEW_MESSAGE_TYPES = new Set([
   'refreshLive',
   'refreshMemory',
   'refreshJvm',
+  'setLiveWatch',
   'runJvmCommand',
   'triggerJvmGc',
   'dismissTooltip',
@@ -77,6 +78,7 @@ export type WebviewMessageType =
 export type WebviewToHostMessage =
   | { type: 'ready' | 'refresh' | 'popOut' | 'toggleMaximize' | 'switchProfile' | 'configureFeatures' | 'runSpringApp' | 'clearFocus' | 'refreshLive' | 'refreshMemory' | 'refreshJvm' | 'triggerJvmGc' | 'manageTooltips' | 'captureHistogram' | 'refreshThreads' | 'refreshStartup' | 'exportOpenApi' | 'exportHttpCollection' | 'captureThreadDump' | 'openDumpFile' | 'captureJcmdVt' | 'clearHistory' | 'stopSse' | 'logClear' | 'logStop' | 'attachRunningApp' | 'focusSpringTerminal' | 'startSpringAppLogs' | 'restartInAttachedTerminal' | 'enableLiveLogTap' | 'startActuatorLogfile' | 'openLogFile' | 'loadActiveEditorLogs' }
   | { type: 'diffThreadSnapshots'; delayMs?: number }
+  | { type: 'setLiveWatch'; enabled?: boolean; intervalMs?: number }
   | { type: 'runJvmCommand'; commandId: string }
   | { type: 'selectJvmPid'; pid: string }
   | { type: 'dismissTooltip'; topicId: string }
@@ -150,6 +152,22 @@ export function parseWebviewMessage(raw: unknown): Record<string, unknown> | und
     case 'selectJvmPid':
       if (typeof obj.pid !== 'string') return undefined;
       break;
+    case 'setLiveWatch': {
+      const hasEnabled = obj.enabled !== undefined;
+      const hasInterval = obj.intervalMs !== undefined;
+      if (!hasEnabled && !hasInterval) return undefined;
+      if (hasEnabled && typeof obj.enabled !== 'boolean') return undefined;
+      if (
+        hasInterval &&
+        (typeof obj.intervalMs !== 'number' ||
+          !Number.isFinite(obj.intervalMs) ||
+          obj.intervalMs < 1000 ||
+          obj.intervalMs > 60000)
+      ) {
+        return undefined;
+      }
+      break;
+    }
     case 'dismissTooltip':
       if (typeof obj.topicId !== 'string' || !obj.topicId.trim()) return undefined;
       break;

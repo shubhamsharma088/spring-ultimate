@@ -39,12 +39,21 @@ export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExp
   private readonly disposables: vscode.Disposable[] = [];
   private lastSnapshot: LiveJvmSnapshot | undefined;
   private fetching = false;
+  private autoRefreshEnabled: boolean;
+  private visible = false;
+  private autoRefreshTimer: NodeJS.Timeout | undefined;
+  private disposed = false;
   private readonly expandState = new TreeExpandState('springUltimate.javaExplorer.allExpanded', false);
 
   constructor(
     private readonly index: SpringIndex,
     private readonly runtime?: SpringRuntimeSessionManager
   ) {
+    this.autoRefreshEnabled = vscode.workspace
+      .getConfiguration('springUltimate')
+      .get<boolean>('liveWatchEnabled', true);
+    this.syncWatchContext();
+
     this.disposables.push(
       index.onDidChange(() => {
         if (!this.lastSnapshot?.online) {
@@ -52,30 +61,106 @@ export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExp
         }
       }),
       index.onDidChangeEndpointConfig(() => {
-        void this.refreshLive();
+        void this.refreshLive('full');
+      }),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (
+          e.affectsConfiguration('springUltimate.liveWatchEnabled') ||
+          e.affectsConfiguration('springUltimate.autoRefreshIntervalMs')
+        ) {
+          this.autoRefreshEnabled = vscode.workspace
+            .getConfiguration('springUltimate')
+            .get<boolean>('liveWatchEnabled', true);
+          this.syncWatchContext();
+          this.syncWatchTimer(false);
+          this._onDidChangeTreeData.fire();
+        }
       })
     );
     if (runtime) {
       this.disposables.push(
         runtime.onDidAppBecomeReady(() => {
-          void this.refreshLive();
+          void this.refreshLive('full');
         }),
         runtime.onDidSessionChange((sess) => {
           if (sess.status === 'running' || sess.status === 'stopped') {
-            void this.refreshLive();
+            void this.refreshLive('full');
           }
         })
       );
     }
   }
 
+  private syncWatchContext(): void {
+    void vscode.commands.executeCommand(
+      'setContext',
+      'springUltimate.javaExplorer.watching',
+      this.autoRefreshEnabled
+    );
+  }
+
+  private clearWatchTimer(): void {
+    if (this.autoRefreshTimer) {
+      clearTimeout(this.autoRefreshTimer);
+      this.autoRefreshTimer = undefined;
+    }
+  }
+
+  private getWatchDelayMs(): number {
+    const configured = Math.max(
+      1000,
+      vscode.workspace
+        .getConfiguration('springUltimate')
+        .get<number>('autoRefreshIntervalMs', 3000)
+    );
+    return this.lastSnapshot?.online ? configured : Math.max(configured, 5000);
+  }
+
+  private syncWatchTimer(triggerImmediate: boolean): void {
+    this.clearWatchTimer();
+    if (this.disposed || !this.visible || !this.autoRefreshEnabled) return;
+    if (triggerImmediate) {
+      void this.runWatchTick();
+      return;
+    }
+    this.autoRefreshTimer = setTimeout(() => {
+      this.autoRefreshTimer = undefined;
+      void this.runWatchTick();
+    }, this.getWatchDelayMs());
+  }
+
+  private async runWatchTick(): Promise<void> {
+    if (this.disposed || !this.visible || !this.autoRefreshEnabled) return;
+    await this.refreshLive(this.lastSnapshot?.online ? 'pulse' : 'full');
+    this.syncWatchTimer(false);
+  }
+
+  public isAutoRefreshEnabled(): boolean {
+    return this.autoRefreshEnabled;
+  }
+
+  public toggleAutoRefresh(): boolean {
+    this.autoRefreshEnabled = !this.autoRefreshEnabled;
+    this.syncWatchContext();
+    this.syncWatchTimer(this.autoRefreshEnabled);
+    this._onDidChangeTreeData.fire();
+    return this.autoRefreshEnabled;
+  }
+
+  public setVisible(visible: boolean): void {
+    this.visible = visible;
+    this.syncWatchTimer(visible && this.autoRefreshEnabled);
+  }
+
   public dispose(): void {
+    this.disposed = true;
+    this.clearWatchTimer();
     this.disposables.forEach((d) => d.dispose());
     this._onDidChangeTreeData.dispose();
   }
 
   public refresh(): void {
-    void this.refreshLive();
+    void this.refreshLive('full');
   }
 
   private buildWorkspaceIdentity(): WorkspaceJvmIdentity {
@@ -99,7 +184,7 @@ export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExp
     };
   }
 
-  public async refreshLive(): Promise<void> {
+  public async refreshLive(mode: 'full' | 'pulse' = 'full'): Promise<void> {
     if (this.fetching) return;
     this.fetching = true;
     try {
@@ -107,7 +192,15 @@ export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExp
         this.index.getActuatorBaseUrl(),
         this.index.getActuatorAuthHeader(),
         this.buildWorkspaceIdentity(),
-        this.runtime?.getPreferredPid()
+        this.runtime?.getPreferredPid(),
+        mode === 'pulse'
+          ? {
+              mode: 'pulse',
+              previousSnapshot: this.lastSnapshot,
+              includeHeapRegions: true,
+              includeRuntimeStats: false,
+            }
+          : undefined
       );
     } finally {
       this.fetching = false;
@@ -170,7 +263,7 @@ export class JavaExplorerTreeProvider implements vscode.TreeDataProvider<JavaExp
       `JVM PID ${snap.pid ?? 'Live'} • JDK ${snap.jdkVersion ?? '?'}`,
       vscode.TreeItemCollapsibleState.None
     );
-    openPanel.description = `${snap.gcAlgorithm ?? 'GC'} • up ${formatUptimeShort(snap.uptimeSec)}`;
+    openPanel.description = `${this.autoRefreshEnabled ? '● LIVE • ' : ''}${snap.gcAlgorithm ?? 'GC'} • up ${formatUptimeShort(snap.uptimeSec)} • ${snap.fetchedAt}`;
     openPanel.tooltip = [snap.vmName, snap.vmVendor, snap.javaCommand].filter(Boolean).join('\n');
     openPanel.iconPath = new vscode.ThemeIcon('vm-running', new vscode.ThemeColor('charts.green'));
     openPanel.command = {

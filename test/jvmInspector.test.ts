@@ -446,4 +446,84 @@ describe('fetchLiveJvmSnapshot orchestration & resolveJdkTool', () => {
     expect(snap.memoryPulse).toBeUndefined();
     expect(fetchMemoryPulseMock).not.toHaveBeenCalled();
   });
+
+  it('pulse mode reuses immutable per-PID metadata and skips redundant static jcmd queries', async () => {
+    discoverJvmsMock.mockResolvedValue([
+      { pid: '4242', cmd: 'com.example.DemoApplication', matchReason: 'workspace cwd', score: 100 },
+    ]);
+    verifyPortMock.mockResolvedValue({
+      isLocalhost: true,
+      port: 8080,
+      listeningPid: '4242',
+      ownedByWorkspace: true,
+      reason: 'Port 8080 owned by workspace PID 4242',
+    });
+    fetchMemoryPulseMock
+      .mockResolvedValueOnce({
+        online: true,
+        fetchedAt: '12:00:00',
+        heapUsedMb: 180,
+        heapMaxMb: 1024,
+        heapCommittedMb: 320,
+        heapPct: 18,
+        nonHeapUsedMb: 70,
+        gcPauseCount: 4,
+        gcPauseMaxMs: 12,
+        processCpuPct: 8.5,
+        uptimeSec: 100,
+      })
+      .mockResolvedValueOnce({
+        online: true,
+        fetchedAt: '12:00:03',
+        heapUsedMb: 215,
+        heapMaxMb: 1024,
+        heapCommittedMb: 320,
+        heapPct: 21,
+        nonHeapUsedMb: 71,
+        gcPauseCount: 5,
+        gcPauseMaxMs: 14,
+        processCpuPct: 14.2,
+        uptimeSec: 103,
+      });
+    fetchMetricDetailMock.mockResolvedValue(undefined);
+
+    const invokedSubcommands: string[] = [];
+    execFileMock.mockImplementation(async (_cmd: string, args: string[]) => {
+      const sub = args.slice(1).join(' ');
+      invokedSubcommands.push(sub);
+      if (sub === 'VM.version') return '4242:\nOpenJDK 64-Bit Server VM version 25.0.5+2-LTS';
+      if (sub === 'VM.uptime') return '4242:\n100.0 s';
+      if (sub === 'VM.command_line') return '4242:\njava_command: com.example.DemoApplication';
+      if (sub === 'VM.flags') return '4242:\n-XX:+UseG1GC -XX:MaxHeapSize=1073741824';
+      if (sub === 'VM.system_properties') return '4242:\njava.version=25.0.5\njava.vm.vendor=Eclipse Adoptium';
+      if (sub === 'GC.heap_info') return '4242:\n garbage-first heap total 327680K, used 184320K';
+      return '';
+    });
+
+    const fullSnap = await fetchLiveJvmSnapshot('http://localhost:8080/actuator', undefined, DUMMY_IDENTITY);
+    expect(fullSnap.online).toBe(true);
+    expect(fullSnap.gcAlgorithm).toBe('G1GC');
+    expect(fullSnap.flags.length).toBeGreaterThan(0);
+
+    invokedSubcommands.length = 0;
+
+    // Pulse tick on Overview with Actuator online: should NOT re-run any static jcmd queries
+    const pulseSnap = await fetchLiveJvmSnapshot(
+      'http://localhost:8080/actuator',
+      undefined,
+      DUMMY_IDENTITY,
+      '4242',
+      { mode: 'pulse', previousSnapshot: fullSnap, includeHeapRegions: false, includeRuntimeStats: false }
+    );
+
+    expect(pulseSnap.online).toBe(true);
+    expect(pulseSnap.pid).toBe('4242');
+    expect(pulseSnap.jdkVersion).toBe('25.0.5');
+    expect(pulseSnap.gcAlgorithm).toBe('G1GC');
+    expect(pulseSnap.flags).toEqual(fullSnap.flags);
+    expect(pulseSnap.memoryPulse?.heapUsedMb).toBe(215);
+    expect(pulseSnap.memoryPulse?.gcPauseCount).toBe(5);
+    expect(pulseSnap.uptimeSec).toBe(103);
+    expect(invokedSubcommands).toEqual([]);
+  });
 });

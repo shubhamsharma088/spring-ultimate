@@ -272,7 +272,13 @@
       },
       {
         "command": "springUltimate.toggleActuatorAutoRefresh",
-        "title": "Toggle Actuator Auto-Refresh",
+        "title": "Toggle Live Actuator Watch",
+        "category": "spcli • Spring Ultimate",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "springUltimate.toggleJvmAutoRefresh",
+        "title": "Toggle Live JVM Watch",
         "category": "spcli • Spring Ultimate",
         "icon": "$(sync)"
       },
@@ -857,6 +863,11 @@
           "group": "navigation@2"
         },
         {
+          "command": "springUltimate.toggleJvmAutoRefresh",
+          "when": "view == springUltimate.javaExplorer",
+          "group": "navigation@3"
+        },
+        {
           "command": "springUltimate.javaExplorer.expandAll",
           "when": "view == springUltimate.javaExplorer && !springUltimate.javaExplorer.allExpanded",
           "group": "navigation@9"
@@ -932,6 +943,11 @@
           "group": "navigation@2"
         },
         {
+          "command": "springUltimate.toggleActuatorAutoRefresh",
+          "when": "view == springUltimate.actuator",
+          "group": "navigation@3"
+        },
+        {
           "command": "springUltimate.actuator.expandAll",
           "when": "view == springUltimate.actuator && !springUltimate.actuator.allExpanded",
           "group": "navigation@9"
@@ -947,24 +963,19 @@
           "group": "secondary@1"
         },
         {
-          "command": "springUltimate.toggleActuatorAutoRefresh",
+          "command": "springUltimate.setLiveLogLevel",
           "when": "view == springUltimate.actuator",
           "group": "secondary@2"
         },
         {
-          "command": "springUltimate.setLiveLogLevel",
-          "when": "view == springUltimate.actuator",
-          "group": "secondary@3"
-        },
-        {
           "command": "springUltimate.setBaseUrl",
           "when": "view == springUltimate.actuator || view == springUltimate.endpoints",
-          "group": "secondary@4"
+          "group": "secondary@3"
         },
         {
           "command": "springUltimate.setActuatorAuth",
           "when": "view == springUltimate.actuator",
-          "group": "secondary@5"
+          "group": "secondary@4"
         },
         {
           "command": "springUltimate.refreshIndex",
@@ -1171,11 +1182,16 @@
           "default": "",
           "description": "Optional Authorization header value for secured Actuator endpoints (prefer the 'Set Actuator Auth Header' command to store secrets in SecretStorage)."
         },
+        "springUltimate.liveWatchEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically watch changing live runtime telemetry (JVM metrics, Heap/GC, Actuator health, and Live Threads) while views are visible, pausing automatically when hidden."
+        },
         "springUltimate.autoRefreshIntervalMs": {
           "type": "number",
           "default": 3000,
           "minimum": 1000,
-          "description": "Polling interval in milliseconds when Actuator auto-refresh is enabled."
+          "description": "Polling interval in milliseconds for live watch telemetry (JVM metrics, Actuator health, Memory/GC, and Live Threads)."
         },
         "springUltimate.showCodeLens": {
           "type": "boolean",
